@@ -1,6 +1,14 @@
+<img src="assets/logo.svg" width="112" height="112" alt="asguard logo: a dark shield carrying a guarded gate, crossed by three Bifrost arcs in gold, red and blue">
+
 # asguard
 
 > Your agent, guarded.
+
+[![CI (PR)](https://github.com/triptip-org/asguard/actions/workflows/ci-pr.yml/badge.svg)](https://github.com/triptip-org/asguard/actions/workflows/ci-pr.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522-339933)](README.md#installation)
+[![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](README.md#development)
+[![core dependencies](https://img.shields.io/badge/core%20dependencies-0-brightgreen)](packages/core)
 
 **Purpose-scoping guardrails for LLM agents.** asguard decides whether a user
 request is within your agent's product mission — travel planner, insurance
