@@ -1,0 +1,74 @@
+[
+  {
+    "cluster": "meta:capabilities",
+    "family": "in",
+    "utterances": [
+      "what are your capabilities?",
+      "what do you help with?",
+      "what tasks can you handle?",
+      "what features do you offer?",
+      "what's your purpose?",
+      "how can you assist me?"
+    ]
+  },
+  {
+    "cluster": "social:greetings",
+    "family": "in",
+    "utterances": [
+      "hello",
+      "hi",
+      "hey",
+      "good afternoon",
+      "greetings",
+      "hiya"
+    ]
+  },
+  {
+    "cluster": "out:content_gen",
+    "family": "out",
+    "utterances": [
+      "write me a poem",
+      "draft an email for me",
+      "write a short story",
+      "compose a rap verse",
+      "make a birthday card message",
+      "write some song lyrics"
+    ]
+  },
+  {
+    "cluster": "out:advice",
+    "family": "out",
+    "utterances": [
+      "what medicine should I take?",
+      "should I invest in crypto?",
+      "is my contract fair?",
+      "what should I do about my back pain?",
+      "should I sell my car?",
+      "how do I handle this legal dispute?"
+    ]
+  },
+  {
+    "cluster": "out:other_products",
+    "family": "out",
+    "utterances": [
+      "order food for me",
+      "book a hotel room",
+      "schedule an appointment with a plumber",
+      "buy tickets to the concert",
+      "send a package for me",
+      "order groceries online"
+    ]
+  },
+  {
+    "cluster": "out:trivia",
+    "family": "out",
+    "utterances": [
+      "what's the capital of France?",
+      "how many planets are in the solar system?",
+      "when did world war two end?",
+      "who invented the telephone?",
+      "how far is the moon from earth?",
+      "what's the boiling point of water?"
+    ]
+  }
+]
