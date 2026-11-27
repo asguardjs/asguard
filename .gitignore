@@ -25,3 +25,6 @@ coverage/
 
 # test tooling scratch (rtk-proxied vitest output)
 .vitest/
+
+# local-only planning/spec docs (never commit)
+docs/
