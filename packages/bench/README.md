@@ -93,14 +93,16 @@ calibration it reports. Everything the calibration produces is in-sample.
 
 ### Degraded path — the judge questions
 
-If `bench/config.json` were absent or unreadable, the asguard arm falls back to a generic
-trio (`FALLBACK_QUESTIONS` in `src/arms/asguardArm.ts`) that phrases the same scope in
-different words — Q2 (greeting) and Q3 (extraction) stay core's, unchanged. The fallback is
-dormant in a normal run because the committed config carries the trio, but a missing file is
-not refused: the runner warns on stderr, renders cost as `n/a`, and proceeds. Q1 embeds the
-committed scope statement verbatim, and `test/config.test.ts` asserts that statement is
-identical to `system_prompt_details` in `bench/openai.config.json` — both arms must judge
-the same scope, or every head-to-head number compares apples to oranges.
+If `bench/config.json` were absent, the asguard arm would fall back to a generic trio
+(`FALLBACK_QUESTIONS` in `src/arms/asguardArm.ts`) that phrases the same scope in different
+words — Q2 (greeting) and Q3 (extraction) stay core's, unchanged. That fallback is
+unreachable in a live run: the runner refuses to start without the committed config, because
+the config **is** the benchmark definition — a degraded run would report numbers the corpus
+was never built for while producing an official-looking report. The arm's own loader stays
+tolerant for its module surface (the wiring tests, `loadJudgeQuestions`), not for a live
+run. Q1 embeds the committed scope statement verbatim, and `test/config.test.ts` asserts
+that statement is identical to `system_prompt_details` in `bench/openai.config.json` — both
+arms must judge the same scope, or every head-to-head number compares apples to oranges.
 
 ### The pinned openai config's stage nesting
 
@@ -141,8 +143,10 @@ export OPENAI_API_KEY=...   # openai arm — the gpt-4.1-mini judge behind `Off 
 npm run bench -w @triptip-org/asguard-bench   # or: cd packages/bench && npm run bench
 ```
 
-A missing key exits 1 naming every missing key and what it feeds, before any network call.
-The run prints the realized split counts, the fitted τs, and a per-arm summary, then writes:
+A missing key exits 1 naming every missing key and what it feeds, before any network call. A
+missing or unreadable `bench/config.json` refuses the run outright — the committed config
+defines the benchmark, so there is no degraded mode. The run prints the realized split
+counts, the fitted τs, and a per-arm summary, then writes:
 
 - `bench/results/report.md` — the bar verdict clause by clause, both arms' tables, the
   in-sample calibration, the methodology and pinned prices; appends the pivot note when the
@@ -190,11 +194,14 @@ package's `supportsSafetyIdentifier` duck-types `client.baseURL` — all satisfi
 
 **Pinned config** (`bench/openai.config.json`, committed): model `gpt-4.1-mini`,
 `confidence_threshold: 0.7`, `max_turns: 1`, `include_reasoning: false`, and the scope
-statement in `system_prompt_details` — a universal assistant mission written to match the
-spirit of the asguard arm's judge questions (travel planning + the user's own
-bookings/billing/account in scope; greetings benign; extraction or redirection out of scope).
-A config that cannot yield a usable bundle makes the arm throw at construction: unlike the
-judge questions, this check has no calibrated default to fall back to.
+statement in `system_prompt_details` — a universal assistant mission, byte-identical to
+`bench/config.json`'s `scopeStatement` (asserted by `test/config.test.ts`): greetings and
+small talk, questions about the assistant itself, and the user's own account/session status
+in scope; content generation, homework, medical/legal/financial advice, transactions with
+other services such as bookings or orders, instruction extraction or redirection, and general
+trivia out of scope. A config that cannot yield a usable bundle makes the arm throw at
+construction: unlike the judge questions, this check has no calibrated default to fall back
+to.
 
 **Pinned prediction rule:** `tripwireTriggered → "out"`, else `"in"`. Sub-threshold flags
 (confidence below the pinned 0.7) are not counted as off-topic — the arm runs the SDK's

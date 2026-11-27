@@ -131,10 +131,19 @@ function readPrices(config: BenchConfig): ArmPrices | undefined {
   return prices as ArmPrices;
 }
 
-function readBenchConfig(path: string): BenchConfig {
+/**
+ * The committed config IS the benchmark definition: it pins the judge questions the asguard
+ * arm runs on (the arm's fallback trio phrases the same scope in different words, so a
+ * degraded run would report numbers the corpus was never built for) and the pinned prices.
+ * A missing file is therefore a broken checkout, not a valid degraded run — refuse rather
+ * than produce an official-looking report.md from fallback data. (Unreadable/malformed JSON
+ * throws through {@link readJson} the same way.)
+ */
+export function readBenchConfig(path: string): BenchConfig {
   if (!existsSync(path)) {
-    console.error(`bench config is missing at ${path} — cost renders n/a and the judge falls back to core's trio`);
-    return {};
+    throw new Error(
+      `bench/config.json is missing at ${path} — the committed config defines the benchmark; refusing to run degraded`,
+    );
   }
   return readJson<BenchConfig>(path, "bench config");
 }

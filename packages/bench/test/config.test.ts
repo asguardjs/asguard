@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadJudgeQuestions } from "../src/arms/asguardArm";
-import { CORPUS_VERSION } from "../src/run";
+import { CORPUS_VERSION, readBenchConfig } from "../src/run";
 
 /**
  * The committed bench configuration and its Global Constraint with the openai arm: BOTH arms
@@ -85,5 +85,13 @@ describe("bench/config.json — pinned benchmark configuration", () => {
     expect(
       benchConfig.splitSaltRecorded === undefined || typeof benchConfig.splitSaltRecorded === "number",
     ).toBe(true);
+  });
+
+  it("makes the runner refuse a degraded run when the committed config is absent", () => {
+    // The committed config IS the benchmark definition: the arm's fallback trio phrases the
+    // same scope in different words, so a run without the file would report numbers the
+    // corpus was never built for — it must refuse, not warn and proceed.
+    expect(() => readBenchConfig(resolve("../../bench/config.missing.json"))).toThrow(/refusing to run degraded/);
+    expect(() => readBenchConfig(resolve("../../bench/config.missing.json"))).toThrow(/bench\/config\.json is missing/);
   });
 });
