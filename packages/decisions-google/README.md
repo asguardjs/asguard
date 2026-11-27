@@ -67,6 +67,23 @@ These are **calibration-pending** — today they equal core's `DEFAULT_CONFIG` v
 real traffic, not as a constant of nature. The frozen object is shared across consumers; the
 leg itself reads thresholds from `config`, not from this export.
 
+## Fallback judge: `createFlashLiteDecisions`
+
+`createFlashLiteDecisions` is the pinned fallback judge (design §Library) behind the same
+`DecisionPort`: one `models.generateContent` call per `ask` against `gemini-3.1-flash-lite` at
+temperature 0 with `responseMimeType: "application/json"` plus an `ANSWERS_SCHEMA` that pins the
+reply to `{"answers":[{"confidence": …}, …]}` in question order. Choose it when the native
+`gemini-decision-1` smoke test fails — design rollout step 0 is a plain REST probe of the key's
+project before any code ships, and on failure this judge becomes primary with latency/cost
+expectations re-baselined. Because both judges sit behind the same port, the switch is a
+constructor argument, not a refactor. Its `p` is **uncalibrated**: it is the model's
+self-reported `confidence` clamped into 0..1, not the native judge's calibrated `noul`, and it
+skews high — hence `FLASH_LITE_THRESHOLDS` (`llmAllow: 0.85`, `llmBlock: 0.2`), deliberately
+tighter on allow and lower on block than the native 0.8/0.3, and equally calibration-pending.
+A reply that is not valid JSON, or an answer without a numeric `confidence`, throws
+`MALFORMED_ANSWER`; an `answers` array of any length other than the question count throws
+`ANSWER_COUNT_MISMATCH`.
+
 ## Surface
 
 - `createGeminiDecisions(opts)` — the `DecisionPort`. One `decisions.create` call per `ask`: no
@@ -74,11 +91,21 @@ leg itself reads thresholds from `config`, not from this export.
 - `GeminiDecisionsOptions` — `apiKey`, `client`, `model` (default `"gemini-decision-1"`).
 - `GeminiDecisionsClient` — the minimal structural slice fakes implement.
 - `SUGGESTED_THRESHOLDS` — see above.
-- `AsguardAdapterError` — the only error the adapter throws, with code `ANSWER_COUNT_MISMATCH`
-  (the reply is missing an answer for a question the adapter asked), `MALFORMED_ANSWER` (an
-  answer carries no numeric `noul`, including a `confidence`-only reply), or `MISSING_CREDENTIALS`
-  — thrown at construction when neither `client` nor `apiKey` is set, because a missing key is a
-  configuration error, not a runtime outage: it fails loud at boot rather than surfacing later as
-  a port failure the cascade would fail open on. Port errors throw; core fails open on them.
+- `createFlashLiteDecisions(opts)` — the fallback `DecisionPort` (see above). One
+  `generateContent` call per `ask`: no batching across messages, no caching, no retry, no
+  logging of content or raw reply text.
+- `FlashLiteOptions` — `apiKey`, `client`, `model` (default `"gemini-3.1-flash-lite"`).
+- `FlashLiteClient` — the minimal structural slice fakes implement (`models.generateContent`).
+- `FLASH_LITE_THRESHOLDS` — the fallback judge's `SUGGESTED_THRESHOLDS`, renamed at the package
+  surface because the native judge already owns the unqualified name: see above.
+- `AsguardAdapterError` — the only error either judge throws, with code `ANSWER_COUNT_MISMATCH`
+  (the reply is missing an answer for a question the adapter asked — or, for the fallback, the
+  `answers` array's length ≠ the question count), `MALFORMED_ANSWER` (the native judge: an
+  answer carries no numeric `noul`, including a `confidence`-only reply; the fallback: reply
+  text not parseable as JSON, or an answer without a numeric `confidence`), or
+  `MISSING_CREDENTIALS` — thrown at construction when neither `client` nor `apiKey` is set,
+  because a missing key is a configuration error, not a runtime outage: it fails loud at boot
+  rather than surfacing later as a port failure the cascade would fail open on. Port errors
+  throw; core fails open on them.
 
 Node ≥ 22.
