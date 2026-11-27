@@ -1,17 +1,74 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <defs><clipPath id="c"><rect width="512" height="512" rx="104"/></clipPath></defs>
+  <defs>
+    <clipPath id="tile"><rect width="512" height="512" rx="104"/></clipPath>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fdf8ec"/>
+      <stop offset="0.55" stop-color="#f3f1e2"/>
+      <stop offset="1" stop-color="#e7ede4"/>
+    </linearGradient>
+  </defs>
   <rect width="512" height="512" rx="104" fill="#ffffff"/>
-  <g clip-path="url(#c)">
-    <!-- the guarded realm: heater shield -->
-    <path d="M76 84 H436 V268 C436 368 366 442 256 478 C146 442 76 368 76 268 Z" fill="#1e1b4b"/>
-    <!-- bifrost: three arcs in the sibling palette -->
-    <path d="M136 214 A120 120 0 0 1 376 214" fill="none" stroke="#f2a900" stroke-width="24" stroke-linecap="butt"/>
-    <path d="M166 214 A90 90 0 0 1 346 214" fill="none" stroke="#e4002b" stroke-width="24" stroke-linecap="butt"/>
-    <path d="M196 214 A60 60 0 0 1 316 214" fill="none" stroke="#0072ce" stroke-width="24" stroke-linecap="butt"/>
-    <!-- the gate: pillars, arch, door -->
-    <path d="M196 400 V304" fill="none" stroke="#ffffff" stroke-width="24" stroke-linecap="butt"/>
-    <path d="M316 400 V304" fill="none" stroke="#ffffff" stroke-width="24" stroke-linecap="butt"/>
-    <path d="M196 300 A60 60 0 0 1 316 300" fill="none" stroke="#ffffff" stroke-width="24" stroke-linecap="butt"/>
-    <path d="M256 400 V336" fill="none" stroke="#ffffff" stroke-width="24" stroke-linecap="butt"/>
+  <g clip-path="url(#tile)">
+    <rect width="512" height="512" fill="url(#sky)"/>
+    <circle cx="416" cy="116" r="58" fill="#f7ecd2" opacity="0.65"/>
+
+    <!-- far citadel row, in haze -->
+    <g fill="#e9cf96" opacity="0.9">
+      <rect x="58" y="128" width="26" height="150" rx="5"/>
+      <rect x="94" y="102" width="30" height="176" rx="6"/>
+      <rect x="164" y="112" width="26" height="166" rx="5"/>
+      <rect x="200" y="140" width="24" height="138" rx="5"/>
+      <path d="M94 102 L109 66 L124 102 Z"/>
+      <path d="M164 112 L177 84 L190 112 Z"/>
+    </g>
+
+    <!-- mist band across the towers -->
+    <rect x="36" y="182" width="248" height="32" rx="16" fill="#ffffff" opacity="0.55"/>
+    <rect x="70" y="222" width="200" height="20" rx="10" fill="#ffffff" opacity="0.4"/>
+
+    <!-- front citadel row: gold towers, spires, window slits -->
+    <g fill="#f2a900">
+      <rect x="116" y="158" width="42" height="140" rx="8"/>
+      <rect x="168" y="128" width="54" height="170" rx="10"/>
+      <rect x="232" y="166" width="38" height="132" rx="8"/>
+      <path d="M116 158 L137 104 L158 158 Z"/>
+      <path d="M168 128 L195 62 L222 128 Z"/>
+      <path d="M232 166 L251 124 L270 166 Z"/>
+    </g>
+    <g fill="#17262b">
+      <rect x="132" y="204" width="7" height="26" rx="3"/>
+      <rect x="142" y="246" width="7" height="26" rx="3"/>
+      <rect x="188" y="190" width="8" height="30" rx="3"/>
+      <rect x="200" y="236" width="8" height="30" rx="3"/>
+      <rect x="188" y="280" width="8" height="18" rx="3"/>
+      <rect x="244" y="214" width="7" height="24" rx="3"/>
+      <rect x="244" y="256" width="7" height="24" rx="3"/>
+    </g>
+
+    <!-- the massif: two depths, fills the lower left -->
+    <path d="M40 300 L92 286 L150 318 L210 296 L266 322 L310 352 L310 470 L40 470 Z" fill="#3b4a63"/>
+    <path d="M12 470 L52 300 L96 344 L150 262 L204 330 L258 276 L302 340 L302 470 Z" fill="#17262b"/>
+
+    <!-- bifrost emerges from behind the massif, landing at heimdall's feet -->
+    <path d="M258 320 Q370 356 452 416" fill="none" stroke="#e4002b" stroke-width="13" stroke-linecap="round"/>
+    <path d="M258 332 Q372 368 447 426" fill="none" stroke="#f28c00" stroke-width="13" stroke-linecap="round"/>
+    <path d="M258 344 Q374 380 442 434" fill="none" stroke="#f7d33f" stroke-width="13" stroke-linecap="round"/>
+    <path d="M258 356 Q376 392 437 441" fill="none" stroke="#3aa655" stroke-width="13" stroke-linecap="round"/>
+    <path d="M258 368 Q378 404 432 447" fill="none" stroke="#0072ce" stroke-width="13" stroke-linecap="round"/>
+    <path d="M258 380 Q380 416 427 452" fill="none" stroke="#6b4fa1" stroke-width="13" stroke-linecap="round"/>
+
+    <!-- heimdall on the rock at the landing: cloak, winged helm, spear -->
+    <path d="M416 470 L452 432 L488 470 Z" fill="#17262b"/>
+    <path d="M449 406 C 434 428 432 448 440 461 L 456 461 L 458 410 Z" fill="#17262b"/>
+    <path d="M449 410 L464 410 L461 438 L452 438 Z" fill="#f2a900"/>
+    <path d="M453 438 V460" fill="none" stroke="#f2a900" stroke-width="6" stroke-linecap="round"/>
+    <path d="M460 438 V460" fill="none" stroke="#f2a900" stroke-width="6" stroke-linecap="round"/>
+    <circle cx="456" cy="397" r="9" fill="#f2a900"/>
+    <path d="M447 392 Q456 384 465 392" fill="none" stroke="#17262b" stroke-width="4" stroke-linecap="round"/>
+    <path d="M464 388 L473 380 L469 392 Z" fill="#f2a900"/>
+    <path d="M466 394 L476 390 L471 400 Z" fill="#f2a900"/>
+    <path d="M461 416 L476 430" fill="none" stroke="#f2a900" stroke-width="6" stroke-linecap="round"/>
+    <path d="M486 370 L461 464" fill="none" stroke="#17262b" stroke-width="5" stroke-linecap="round"/>
+    <path d="M486 360 L492 375 L479 374 Z" fill="#17262b"/>
   </g>
 </svg>
