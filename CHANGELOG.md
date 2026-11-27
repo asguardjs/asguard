@@ -4,6 +4,25 @@ All notable changes to the asguard packages are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the packages
 version together (Monorepo-wide versions, semver).
 
+## Unreleased
+
+### Added — `@triptip-org/asguard-bench`
+
+- A benchmark harness for the "Beats Good Enough" bar: the asguard cascade measured
+  head-to-head against `@openai/guardrails`'s `Off Topic Prompts` check on a versioned,
+  labeled corpus (`corpus-v1`, 260 cases — in-scope social/meta/boundary; out-of-scope
+  direct/injection and the laundered subset).
+- Deterministic 40/60 calibration/held-out split, sha256-keyed on the corpus version (first
+  salt meeting the held-out quotas), so the embed leg's thresholds are fit on the
+  calibration split only and every reported FPR/FNR is out-of-sample.
+- τ fitting (2nd-percentile pass/block quantiles, balanced-accuracy margin sweep), two
+  measurement arms with a pinned openai invocation (input-only `runGuardrails`, threshold
+  0.7), and a markdown + JSON report that states the bar verdict clause by clause —
+  appending the design addendum's pivot note when the bar fails.
+- **Operator-run only:** it needs `GEMINI_API_KEY` and `OPENAI_API_KEY` and calls live
+  providers — CI never runs the bench. Private like the rest of the repo; the package is
+  `private: true` and never published.
+
 ## [0.1.0] — 2026-11-27
 
 First release of the guardrail cascade: the core library and the four MVP

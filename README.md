@@ -192,6 +192,23 @@ npm test            # all suites
 CI: `ci-pr` verifies every pull request; `ci-main` verifies every push to
 `main` (Node 22 and 24).
 
+## Benchmark
+
+`@triptip-org/asguard-bench` runs the cascade head-to-head against
+`@openai/guardrails`'s `Off Topic Prompts` check on a versioned labeled corpus and
+reports one verdict, the "Beats Good Enough" bar: **FPR < 2%**, **laundered-FNR no
+worse than theirs**, and **embed-leg p50 at most 1/5 of theirs**. Failing the bar is
+informative by design — the product thesis changes (the embed leg becomes optional),
+not the numbers. It is operator-run: it needs `GEMINI_API_KEY` and
+`OPENAI_API_KEY`, and CI never calls the providers.
+
+```bash
+GEMINI_API_KEY=... OPENAI_API_KEY=... npm run bench -w @triptip-org/asguard-bench
+```
+
+Methodology, split, and the openai-arm invocation record:
+[packages/bench/README.md](packages/bench/README.md).
+
 ## Relationship to Triptip
 
 asguard is extracted from the guardrails designed for Triptip's travel-planning
