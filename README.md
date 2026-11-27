@@ -56,6 +56,30 @@ asguard is extracted from the guardrails designed for
 application; its production traffic is the calibration and evaluation ground
 truth.
 
+## Installation & publishing
+
+**Private phase (now):** packages publish to **GitHub Packages** under the org
+scope — same pattern as `@triptip-org/common`:
+
+- Package names: `@triptip-org/asguard-core`, `@triptip-org/asguard-nestjs`, …
+  (GitHub Packages requires the npm scope to match the repo owner).
+- Registry: `https://npm.pkg.github.com` via `publishConfig`; auth via a PAT
+  with `read:packages` in the consumer's environment (never committed):
+
+```ini
+# .npmrc (consumer)
+@triptip-org:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}
+```
+
+See [.npmrc.example](.npmrc.example).
+
+**Public release (later):** packages move to npmjs.com under the decided
+`@asguard/*` scope — `@asguard/core`, `@asguard/nestjs`, … The rename touches
+exactly one consumer (Triptip), so it is a coordinated one-line dependency
+change. Package identity (`asguard`) and scope (`@triptip-org` vs `@asguard`)
+are deliberately decoupled.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).

@@ -1,5 +1,15 @@
 # Topic Guardrails for Abigail — Design
 
+> **Snapshot note:** this is a copy of the canonical design doc from
+> `triptip-org/triptip`
+> (`docs/superpowers/specs/2026-11-26-topic-guardrails-design.md`), seeded at
+> repo creation. The canonical version lives with the Triptip monorepo and is
+> updated there; asguard's own docs will grow alongside it as the package
+> takes shape. Publishing decision added after snapshot: **private phase
+> publishes to GitHub Packages as `@triptip-org/asguard-*`; public release
+> renames to `@asguard/*` on npmjs.com** (GitHub Packages requires the npm
+> scope to match the repo owner — see README).
+
 **Date:** 2026-11-26
 **Status:** Approved — ready for implementation planning
 **Branch:** `feature/agent-guardrails`

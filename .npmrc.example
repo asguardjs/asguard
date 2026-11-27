@@ -1,0 +1,10 @@
+# Consumer config for @triptip-org scoped packages on GitHub Packages.
+# Copy to .npmrc (repo or ~/.npmrc) and provide a PAT with read:packages.
+# Never commit a real token.
+
+@triptip-org:registry=https://npm.pkg.github.com
+//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}
+
+# Publisher note: publishing uses `publishConfig.registry` in each package's
+# package.json (same pattern as @triptip-org/common) and requires a PAT with
+# write:packages.
