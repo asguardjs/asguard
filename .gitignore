@@ -22,3 +22,6 @@ npm-debug.log*
 
 # coverage
 coverage/
+
+# test tooling scratch (rtk-proxied vitest output)
+.vitest/
