@@ -105,6 +105,19 @@ describe("DriftTracker", () => {
     expect(store.blockCalls).toHaveLength(0);
   });
 
+  it("allow while a block is active still resets the streak, and never lifts the block", async () => {
+    const { tracker, store } = makeTracker();
+    await tracker.record("id", "redirect");
+    await tracker.record("id", "redirect");
+    await tracker.record("id", "redirect");                     // 3/3 → blocked
+    expect(store.blockedUntil.has("id")).toBe(true);
+
+    // design letter: "streak resets on any ALLOW" — no blocked-state exception
+    expect(await tracker.record("id", "allow")).toEqual({ blocked: false });
+    expect(store.streaks.get("id")).toBe(0);
+    expect(await tracker.isBlocked("id")).toBe(true);           // isBlocked stays the sole gate
+  });
+
   it("after a drift block, further redirects neither extend the block nor the streak", async () => {
     const { tracker, store } = makeTracker();
     await tracker.record("id", "redirect");
