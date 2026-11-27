@@ -9,9 +9,44 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
-  build-test:
-    name: Build & test (Node ${{ matrix.node }})
+  # Set 1 — every pull request: verify the proposed change.
+  pr:
+    name: PR — build & test (Node ${{ matrix.node }})
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24]
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Typecheck (incl. tests)
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+  # Set 2 — main after merge: verify the integrated result.
+  main:
+    name: Main — build & test (Node ${{ matrix.node }})
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
