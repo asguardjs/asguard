@@ -6,6 +6,6 @@
   "scripts": {
     "build": "npm run build --workspaces --if-present",
     "test": "npm test --workspaces --if-present",
-    "typecheck": "tsc -p packages/core/tsconfig.test.json --noEmit"
+    "typecheck": "npm run typecheck --workspaces --if-present"
   }
 }
