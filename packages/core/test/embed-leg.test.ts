@@ -291,12 +291,12 @@ describe("EmbedTextLeg", () => {
   it("reloads anchors once the wrapper's TTL expires", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
     try {
-      const { leg, anchorState } = makeLeg({ config: { cacheTtlMs: 50 } });
+      const { leg, anchorState } = makeLeg({ config: { modeCacheTtlMs: 50 } });
       await leg.evaluate(guardInput("Greece trip"));      // t=0: load + cache centroid set
       expect(anchorState.loads).toBe(1);
       await leg.evaluate(guardInput("unknown thing"));    // wrapper still fresh → no reload
       expect(anchorState.loads).toBe(1);
-      await vi.advanceTimersByTimeAsync(51);              // past cacheTtlMs
+      await vi.advanceTimersByTimeAsync(51);              // past modeCacheTtlMs (the anchors TTL)
       await leg.evaluate(guardInput("unknown thing"));    // abstain is never verdict-cached → reload
       expect(anchorState.loads).toBe(2);
     } finally {

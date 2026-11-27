@@ -95,7 +95,9 @@ export class EmbedTextLeg implements GuardLeg {
 
   constructor(private readonly deps: EmbedTextLegDeps) {
     this.verdicts = new TtlCache(deps.config.cacheMaxEntries, deps.config.cacheTtlMs);
-    this.centroids = new TtlCache(1, deps.config.cacheTtlMs);
+    // anchors are "TTL-cached like mode" (§anchor store): modeCacheTtlMs, so curated
+    // anchor mutations propagate within the 15s TTL — never the 1h verdict TTL
+    this.centroids = new TtlCache(1, deps.config.modeCacheTtlMs);
   }
 
   supports(input: GuardInput): boolean {
