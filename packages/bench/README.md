@@ -145,18 +145,34 @@ npm run bench -w @triptip-org/asguard-bench   # or: cd packages/bench && npm run
 
 A missing key exits 1 naming every missing key and what it feeds, before any network call. A
 missing or unreadable `bench/config.json` refuses the run outright — the committed config
-defines the benchmark, so there is no degraded mode. The run prints the realized split
-counts, the fitted τs, and a per-arm summary, then writes:
+defines the benchmark, so there is no degraded mode — and `bench/openai.config.json` is
+validated in the same pre-flight, before the first provider call, so a malformed bundle never
+wastes the asguard arm's spend. The run prints the realized split counts, the fitted τs, and
+a per-arm summary, then writes:
 
 - `bench/results/report.md` — the bar verdict clause by clause, both arms' tables, the
   in-sample calibration, the methodology and pinned prices; appends the pivot note when the
   bar fails.
-- `bench/results/results.json` — machine-readable metrics plus **case ids only**; corpus
-  text never lands in the results file.
+- `bench/results/results.json` — machine-readable metrics plus, per arm, case ids and the
+  errored cases' ids with the arm's own diagnostic `error` string (and `gateTripped` when the
+  5% gate tripped); corpus text never lands in the results file.
 
 Either arm erroring on more than 5% of the held-out cases sets exit 1 — a broken arm, not a
-benchmark result. Embed passes retry exactly once; a second failure aborts the run naming
-the underlying error.
+benchmark result — and the run is marked as such: `report.md` carries a `GATE TRIPPED` line
+naming the arm and the realized rate, and `results.json` carries `gateTripped: true`. Every
+errored case's diagnostic message is also printed at the end of the run. Embed passes retry
+exactly once; a second failure aborts the run naming the underlying error.
+
+One knob and one caveat for the operator:
+
+- **`timeoutEmbedMs`** — if Gemini embeds run hot (core's default is 300 ms, and enough
+  timeouts pushes errored cases past the 5% gate), set `"timeoutEmbedMs"` in
+  `bench/config.json`; the runner applies it to the embed leg and the report's methodology
+  section records the value in effect.
+- **`ASGUARD_BENCH_CONFIG`** — honored by the asguard arm's *tolerant* loader (its module
+  surface must work without a committed file), but **not** by the runner's strict
+  committed-config read: a live run always reads `bench/config.json` from the repo, and the
+  env var cannot substitute a different config for it.
 
 ## Invocation decision: the openai guardrails arm (Task 7)
 

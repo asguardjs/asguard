@@ -3,7 +3,7 @@ import * as pkg from "../src/index";
 
 describe("asguard-bench", () => {
   it("exports the bar evaluation entry point", () => {
-    // cast: index is an empty placeholder until Tasks 2-8 land exports; keeps typecheck green across the red-TDD window
-    expect(typeof (pkg as Record<string, unknown>).evaluateBar).toBe("function");
+    // src/index.ts re-exports the reporting core, so the named binding typechecks directly
+    expect(typeof pkg.evaluateBar).toBe("function");
   });
 });

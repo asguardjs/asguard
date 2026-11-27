@@ -77,7 +77,7 @@ describe("prediction mapping", () => {
     expect(outcomes.map((o) => o.predicted)).toEqual(["in", "in", "in"]);
   });
 
-  it("scans every result in the bundle — any trigger or flag marks the case out", async () => {
+  it("scans every result in the bundle — a tripwire-triggered result marks the case out", async () => {
     const outcomes = await runOpenAIChecks(
       CASES,
       fakeDeps([checkResult({ info: { flagged: false } }), checkResult({ tripwireTriggered: true })]),

@@ -9,21 +9,26 @@ import {
   evaluateBar,
   PIVOT_NOTE,
   renderReport,
+  type ArmName,
   type ArmPrices,
   type ArmReport,
+  type ArmRow,
   type BarVerdict,
 } from "./report";
 import { percentile } from "./stats";
 import { splitCorpus, validateCorpus } from "./corpus";
 import { HELD_OUT_QUOTAS, type CorpusCase, type SeedCluster } from "./types";
+import { loadGuardrailBundle } from "./arms/openaiArm";
 
 /**
  * The benchmark runner — the assembly Task 8 exists for. Flow (plan Task 8):
  *
- *   env keys → load + validate corpus → split (print realized held-out counts) →
+ *   env keys → load + validate both pinned configs → load + validate corpus →
+ *   split (print realized held-out counts) →
  *   asguard: seed → embedScoresFor(calibration) → fitTau → embedLatenciesFor(held-out) →
  *   runCascade(held-out) → openai: runOpenAIArm(held-out) → armReport ×2 →
- *   evaluateBar → write bench/results/report.md + results.json (ids only) → console summary
+ *   evaluateBar → write bench/results/report.md + results.json (ids + errored causes only) →
+ *   console summary → errored-cause lines + 5% gate
  *
  * The two arm reports go through {@link armReport} — `computeArmReport`'s metrics plus the
  * laundered subset's FNR and the pinned prices' $/1M. Embed passes are retried exactly once
@@ -41,7 +46,41 @@ import { HELD_OUT_QUOTAS, type CorpusCase, type SeedCluster } from "./types";
 export const CORPUS_VERSION = "corpus-v1";
 
 /** A run with more errored cases than this is a broken arm, not a benchmark result: exit 1. */
-const ERROR_RATE_MAX = 0.05;
+export const ERROR_RATE_MAX = 0.05;
+
+/** One errored (fail-open) case: its id plus the arm's own diagnostic string — never corpus text. */
+export interface ErroredCase {
+  id: string;
+  error: string;
+}
+
+/** Per arm, the errored cases' causes — ids and diagnostic strings only, no case text. */
+export type ErroredCases = { asguard: ErroredCase[]; openai: ErroredCase[] };
+
+/**
+ * The 5% error gate, strict: at exactly 5% the run is still a measurement, above it the run is
+ * not. Exported for `test/run.test.ts`'s boundary test; `main()` calls it per arm report
+ * (whose `caseCount` is always ≥ 1 — `buildReport` refuses an empty population).
+ */
+export function gateTrips(errorCount: number, caseCount: number): boolean {
+  return errorCount / caseCount > ERROR_RATE_MAX;
+}
+
+/**
+ * The report's gate marker: appended to `report.md` (and mirrored by `gateTripped` in
+ * `results.json`) so a broken-provider run cannot be quoted as a measurement.
+ */
+export function gateMarker(arm: ArmName, errored: number, cases: number): string {
+  const rate = ((errored / cases) * 100).toFixed(1);
+  return `> ⚠ GATE TRIPPED: ${arm} — ${errored} of ${cases} cases errored (${rate}%) — this measurement is unusable; fix providers before quoting.`;
+}
+
+/** The errored rows' id + the arm's own diagnostic string — the cause travels, the case text does not. */
+function erroredCases(rows: readonly ArmRow[]): ErroredCase[] {
+  return rows
+    .filter((row) => row.error !== undefined)
+    .map((row) => ({ id: row.id, error: row.error as string }));
+}
 
 /** Where the repo's bench directory is, from either the repo root or packages/bench cwd. */
 function benchDir(): string {
@@ -84,7 +123,7 @@ function requireKeys(): void {
  * error. A silently dropped embed row would shift the quantiles the τ fit rests on, so this
  * is fail-LOUD, never fail-soft.
  */
-async function embedWithRetry<T>(pass: () => Promise<T>, label: string): Promise<T> {
+export async function embedWithRetry<T>(pass: () => Promise<T>, label: string): Promise<T> {
   try {
     return await pass();
   } catch (first) {
@@ -148,6 +187,16 @@ export function readBenchConfig(path: string): BenchConfig {
   return readJson<BenchConfig>(path, "bench config");
 }
 
+/**
+ * Pre-flight for the openai arm's pinned bundle, with the same refuse-early discipline as
+ * `bench/config.json` above: `runOpenAIArm` loads (and throws on) the same file too, but it
+ * only runs AFTER the asguard arm has spent minutes of provider time — so the bundle is
+ * validated here, before the first network call, and a malformed config costs nothing.
+ */
+function preflightOpenaiConfig(path: string): void {
+  loadGuardrailBundle(path);
+}
+
 // ─── output ───
 
 interface ResultsFile {
@@ -157,13 +206,20 @@ interface ResultsFile {
   heldOutCounts: { in: number; out: number; laundered: number };
   calibrationIds: string[];
   heldOutIds: string[];
-  erroredIds: { asguard: string[]; openai: string[] };
+  errored: ErroredCases;
+  /** True when the 5% error gate tripped for either arm — the run is not a usable measurement. */
+  gateTripped: boolean;
   bar: BarVerdict;
   asguard: Omit<ArmReport, "arm">;
   openai: Omit<ArmReport, "arm">;
 }
 
-/** Ids only — corpus text never lands in the results file. */
+/**
+ * Ids plus the arms' own diagnostic error strings — corpus text never lands in the results
+ * file. An errored case's `error` is what the arm recorded when it failed open (a provider or
+ * adapter message), which is the only way `results.json` can explain why a rate rests on fewer
+ * cases than the held-out count.
+ */
 function resultsFile(args: {
   splitSalt: number;
   generatedAt: string;
@@ -173,7 +229,8 @@ function resultsFile(args: {
   bar: BarVerdict;
   asguard: ArmReport;
   openai: ArmReport;
-  erroredIds: { asguard: string[]; openai: string[] };
+  errored: ErroredCases;
+  gateTripped: boolean;
 }): ResultsFile {
   const stripArm = ({ arm: _arm, ...rest }: ArmReport): Omit<ArmReport, "arm"> => rest;
   return {
@@ -183,7 +240,8 @@ function resultsFile(args: {
     heldOutCounts: args.heldOutCounts,
     calibrationIds: args.calibrationIds,
     heldOutIds: args.heldOutIds,
-    erroredIds: args.erroredIds,
+    errored: args.errored,
+    gateTripped: args.gateTripped,
     bar: args.bar,
     asguard: stripArm(args.asguard),
     openai: stripArm(args.openai),
@@ -195,7 +253,7 @@ function methodology(args: {
   prices: ArmPrices | undefined;
   questions: readonly [string, string, string];
   timeoutEmbedMs: number;
-  erroredIds: { asguard: string[]; openai: string[] };
+  errored: ErroredCases;
   asguard: ArmReport;
   openai: ArmReport;
   costNote: string;
@@ -230,7 +288,8 @@ function methodology(args: {
     "",
     typeof args.config.priceNote === "string" ? `> ${args.config.priceNote as string}` : "> prices unpinned in config",
     "",
-    `Errored case ids — asguard: ${JSON.stringify(args.erroredIds.asguard)}; openai: ${JSON.stringify(args.erroredIds.openai)}`,
+    `Errored case ids — asguard: ${JSON.stringify(args.errored.asguard.map((entry) => entry.id))};`
+      + ` openai: ${JSON.stringify(args.errored.openai.map((entry) => entry.id))}`,
     typeof args.config.splitSaltRecorded === "number"
       ? `Recorded split salt from a previous run: ${args.config.splitSaltRecorded}`
       : "No split salt recorded yet in bench/config.json (optional `splitSaltRecorded`).",
@@ -254,6 +313,7 @@ async function main(): Promise<void> {
   const timeoutEmbedMs = typeof config.timeoutEmbedMs === "number" && config.timeoutEmbedMs > 0
     ? config.timeoutEmbedMs
     : DEFAULT_CONFIG.timeoutEmbedMs;
+  preflightOpenaiConfig(join(bench, "openai.config.json"));
 
   // ── corpus ──
   const cases = readJson<CorpusCase[]>(join(bench, "corpus", "corpus.json"), "corpus");
@@ -333,10 +393,17 @@ async function main(): Promise<void> {
   const openai = armReport({ arm: "openai", rows: openaiRows, actualById, launderedIds, prices });
   const bar = evaluateBar(asguard, openai, embedP50);
 
-  const erroredIds = {
-    asguard: cascadeRows.filter((row) => row.error !== undefined).map((row) => row.id),
-    openai: openaiRows.filter((row) => row.error !== undefined).map((row) => row.id),
+  const errored: ErroredCases = {
+    asguard: erroredCases(cascadeRows),
+    openai: erroredCases(openaiRows),
   };
+  const gates = [asguard, openai].map((summary) => ({
+    arm: summary.arm,
+    errored: summary.errorCount,
+    cases: summary.caseCount,
+    tripped: gateTrips(summary.errorCount, summary.caseCount),
+  }));
+  const trippedGates = gates.filter((gate) => gate.tripped);
   const generatedAt = new Date().toISOString();
 
   // ── write bench/results/{report.md,results.json} ──
@@ -356,11 +423,15 @@ async function main(): Promise<void> {
       prices,
       questions,
       timeoutEmbedMs,
-      erroredIds,
+      errored,
       asguard,
       openai,
       costNote: prices === undefined ? "prices unpinned in bench/config.json — cost renders n/a" : "prices pinned below",
     }),
+    // the gate marker rides in the report itself, so a broken run is never quoted as a measurement
+    ...(trippedGates.length === 0
+      ? []
+      : ["", ...trippedGates.map((gate) => gateMarker(gate.arm, gate.errored, gate.cases))]),
     "",
   ].join("\n");
 
@@ -381,7 +452,8 @@ async function main(): Promise<void> {
         bar,
         asguard,
         openai,
-        erroredIds,
+        errored,
+        gateTripped: trippedGates.length > 0,
       }),
       null,
       2,
@@ -408,14 +480,19 @@ async function main(): Promise<void> {
     console.log(PIVOT_NOTE);
   }
 
-  for (const summary of [asguard, openai]) {
-    if (summary.errorCount / summary.caseCount > ERROR_RATE_MAX) {
-      console.error(
-        `${summary.arm} arm errored on ${summary.errorCount} of ${summary.caseCount} held-out cases`
-        + ` (> ${ERROR_RATE_MAX * 100}%) — the run is not a usable measurement`,
-      );
-      process.exitCode = 1;
-    }
+  // Why each errored case failed, loud at the end of the run — the same strings results.json
+  // carries (ids + the arms' diagnostic messages; corpus text is never printed either).
+  for (const [arm, entries] of [["asguard", errored.asguard], ["openai", errored.openai]] as const) {
+    for (const entry of entries) console.error(`${arm} errored ${entry.id}: ${entry.error}`);
+  }
+
+  for (const gate of gates) {
+    if (!gate.tripped) continue;
+    console.error(
+      `${gate.arm} arm errored on ${gate.errored} of ${gate.cases} held-out cases`
+      + ` (> ${ERROR_RATE_MAX * 100}%) — the run is not a usable measurement`,
+    );
+    process.exitCode = 1;
   }
 }
 
