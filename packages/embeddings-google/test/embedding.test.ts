@@ -1,0 +1,125 @@
+import { describe, it, expect } from "vitest";
+import { AsguardAdapterError, createGeminiEmbedding, type GeminiEmbeddingClient } from "../src/index";
+
+/** Records the params it saw and how many times it was called, then replays `response`. */
+function fakeClient(
+  response: { embeddings?: { values: number[] }[] },
+  capture: { params?: unknown; calls?: number } = {},
+): GeminiEmbeddingClient {
+  return {
+    models: {
+      embedContent: async (params: unknown) => {
+        capture.params = params;
+        capture.calls = (capture.calls ?? 0) + 1;
+        return response;
+      },
+    },
+  };
+}
+
+describe("createGeminiEmbedding", () => {
+  it("returns a unit-norm Float32Array and the default modelVersion", async () => {
+    const embedding = createGeminiEmbedding({
+      client: fakeClient({ embeddings: [{ values: [3, 4] }] }),
+    });
+    const { vector, modelVersion } = await embedding.embed("best time to visit Greece", { modality: "text" });
+    expect(vector).toBeInstanceOf(Float32Array);
+    expect(vector.length).toBe(2);
+    expect(vector[0]).toBeCloseTo(0.6);
+    expect(vector[1]).toBeCloseTo(0.8);
+    expect(Math.hypot(...vector)).toBeCloseTo(1);
+    expect(modelVersion).toBe("gemini-embedding-001@768/CLASSIFICATION");
+  });
+
+  it("sends model, contents, taskType and outputDimensionality on the embedContent call", async () => {
+    const capture: { params?: unknown } = {};
+    const embedding = createGeminiEmbedding({
+      client: fakeClient({ embeddings: [{ values: [1] }] }, capture),
+    });
+    await embedding.embed("hello there", { modality: "text" });
+    expect(capture.params).toEqual({
+      model: "gemini-embedding-001",
+      contents: "hello there",
+      config: { taskType: "CLASSIFICATION", outputDimensionality: 768 },
+    });
+  });
+
+  it("rejects empty and whitespace-only content with EMPTY_CONTENT", async () => {
+    const embedding = createGeminiEmbedding({
+      client: fakeClient({ embeddings: [{ values: [1] }] }),
+    });
+    await expect(embedding.embed("", { modality: "text" })).rejects.toMatchObject({ code: "EMPTY_CONTENT" });
+    await expect(embedding.embed("  ", { modality: "text" })).rejects.toMatchObject({ code: "EMPTY_CONTENT" });
+  });
+
+  it("rejects non-text modality with UNSUPPORTED_MODALITY", async () => {
+    const capture: { params?: unknown; calls?: number } = {};
+    const embedding = createGeminiEmbedding({
+      client: fakeClient({ embeddings: [{ values: [1] }] }, capture),
+    });
+    await expect(embedding.embed("x", { modality: "image" })).rejects.toMatchObject({
+      code: "UNSUPPORTED_MODALITY",
+    });
+    expect(capture.calls).toBeUndefined();   // rejected before the client was touched
+  });
+
+  it("rejects a zero vector with ZERO_VECTOR", async () => {
+    const embedding = createGeminiEmbedding({
+      client: fakeClient({ embeddings: [{ values: [0, 0, 0] }] }),
+    });
+    await expect(embedding.embed("x", { modality: "text" })).rejects.toMatchObject({ code: "ZERO_VECTOR" });
+  });
+
+  it("rejects a missing embeddings response with MISSING_EMBEDDING", async () => {
+    const embedding = createGeminiEmbedding({ client: fakeClient({}) });
+    await expect(embedding.embed("x", { modality: "text" })).rejects.toMatchObject({
+      code: "MISSING_EMBEDDING",
+    });
+  });
+
+  it("embedMany sends one call with the whole array and returns order-aligned vectors", async () => {
+    const capture: { params?: unknown; calls?: number } = {};
+    const embedding = createGeminiEmbedding({
+      client: fakeClient({ embeddings: [{ values: [3, 4] }, { values: [2, 0] }] }, capture),
+    });
+    const { vectors, modelVersion } = await embedding.embedMany(["a", "b"]);
+    expect(capture.calls).toBe(1);
+    expect((capture.params as { contents: string[] }).contents).toEqual(["a", "b"]);
+    expect(vectors.length).toBe(2);
+    expect(vectors[0][0]).toBeCloseTo(0.6);        // first input → first response, order preserved
+    expect(vectors[0][1]).toBeCloseTo(0.8);
+    expect([...vectors[1]]).toEqual([1, 0]);
+    expect(modelVersion).toBe("gemini-embedding-001@768/CLASSIFICATION");
+  });
+
+  it("reflects an outputDimensionality override in modelVersion", async () => {
+    const embedding = createGeminiEmbedding({
+      outputDimensionality: 1536,
+      client: fakeClient({ embeddings: [{ values: [1] }] }),
+    });
+    const { modelVersion } = await embedding.embed("x", { modality: "text" });
+    expect(modelVersion).toBe("gemini-embedding-001@1536/CLASSIFICATION");
+    expect(modelVersion).not.toBe("gemini-embedding-001@768/CLASSIFICATION");
+  });
+
+  it("uses the injected client even when an apiKey is also set", async () => {
+    const capture: { params?: unknown } = {};
+    const embedding = createGeminiEmbedding({
+      apiKey: "should-not-be-used",
+      client: fakeClient({ embeddings: [{ values: [1] }] }, capture),
+    });
+    const { vector } = await embedding.embed("x", { modality: "text" });
+    expect([...vector]).toEqual([1]);
+    expect(capture.params).toBeDefined();   // the fake saw the call — client won over apiKey
+  });
+
+  it("throws AsguardAdapterError instances, not bare Errors", async () => {
+    const embedding = createGeminiEmbedding({ client: fakeClient({}) });
+    const err = await embedding.embed("x", { modality: "text" }).then(
+      () => undefined,
+      (err: unknown) => err,
+    );
+    expect(err).toBeInstanceOf(AsguardAdapterError);
+    expect(err).toBeInstanceOf(Error);
+  });
+});
