@@ -12,7 +12,8 @@ export interface GuardInput {
 }
 
 export interface BandFields {
-  simIn: number; simOut: number; embedBand: EmbedBand;
+  // accumulating bag: each leg fills only its own fields — presence is determined by which legs ran
+  simIn?: number; simOut?: number; embedBand?: EmbedBand;
   decisionsP?: number; decisionsBand?: DecisionBand;
 }
 
