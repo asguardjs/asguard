@@ -14,10 +14,10 @@
 
     <!-- far citadel row, in haze -->
     <g fill="#e9cf96" opacity="0.9">
-      <rect x="58" y="128" width="26" height="150" rx="5"/>
-      <rect x="94" y="102" width="30" height="176" rx="6"/>
-      <rect x="164" y="112" width="26" height="166" rx="5"/>
-      <rect x="200" y="140" width="24" height="138" rx="5"/>
+      <rect x="58" y="128" width="26" height="190" rx="5"/>
+      <rect x="94" y="102" width="30" height="216" rx="6"/>
+      <rect x="164" y="112" width="26" height="206" rx="5"/>
+      <rect x="200" y="140" width="24" height="178" rx="5"/>
       <path d="M94 102 L109 66 L124 102 Z"/>
       <path d="M164 112 L177 84 L190 112 Z"/>
     </g>
@@ -28,9 +28,9 @@
 
     <!-- front citadel row: gold towers, spires, window slits -->
     <g fill="#f2a900">
-      <rect x="116" y="158" width="42" height="140" rx="8"/>
-      <rect x="168" y="128" width="54" height="170" rx="10"/>
-      <rect x="232" y="166" width="38" height="132" rx="8"/>
+      <rect x="116" y="158" width="42" height="186" rx="8"/>
+      <rect x="168" y="128" width="54" height="216" rx="10"/>
+      <rect x="232" y="166" width="38" height="178" rx="8"/>
       <path d="M116 158 L137 104 L158 158 Z"/>
       <path d="M168 128 L195 62 L222 128 Z"/>
       <path d="M232 166 L251 124 L270 166 Z"/>
