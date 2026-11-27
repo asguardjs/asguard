@@ -105,8 +105,10 @@ ${numbered}`;
  */
 export function createFlashLiteDecisions(opts: FlashLiteOptions): DecisionPort {
   // a missing key is a configuration error, not a runtime outage: fail loud at boot, here,
-  // so it never surfaces later as a port failure the cascade would fail open on
-  if (opts.client === undefined && opts.apiKey === undefined) {
+  // so it never surfaces later as a port failure the cascade would fail open on. The
+  // trim-check matters because an empty/whitespace key (the common `GEMINI_API_KEY=` env
+  // misconfiguration) would otherwise be accepted and only surface as an opaque upstream 401.
+  if (opts.client === undefined && !opts.apiKey?.trim()) {
     throw new AsguardAdapterError("MISSING_CREDENTIALS", "createFlashLiteDecisions requires an apiKey or an injected client");
   }
 
@@ -131,8 +133,13 @@ export function createFlashLiteDecisions(opts: FlashLiteOptions): DecisionPort {
         config: { temperature: 0, responseMimeType: "application/json", responseSchema: ANSWERS_SCHEMA },
       });
 
+      // `== null` on purpose, not `=== undefined`: the SDK types the reply's `text` getter
+      // as `string | undefined`, but a null can still arrive on the same wire shape —
+      // letting that reach JSON.parse(null) would read as an empty answers array and
+      // masquerade as a count mismatch instead of the malformed reply it is. Same rung as
+      // the openai judge's null-content guard.
       const raw = response.text;
-      if (raw === undefined) {
+      if (raw == null) {
         throw new AsguardAdapterError("MALFORMED_ANSWER", "reply carried no text");
       }
       let parsed: unknown;

@@ -48,8 +48,10 @@ export function createGeminiEmbedding(
   opts: GeminiEmbeddingOptions,
 ): EmbeddingPort & { embedMany(contents: string[]): Promise<{ vectors: Float32Array[]; modelVersion: string }> } {
   // a missing key is a configuration error, not a runtime outage: fail loud at boot, here,
-  // so it never surfaces later as a port failure the cascade would fail open on
-  if (opts.client === undefined && opts.apiKey === undefined) {
+  // so it never surfaces later as a port failure the cascade would fail open on. The
+  // trim-check matters because an empty/whitespace key (the common `GEMINI_API_KEY=` env
+  // misconfiguration) would otherwise be accepted and only surface as an opaque upstream 401.
+  if (opts.client === undefined && !opts.apiKey?.trim()) {
     throw new AsguardAdapterError("MISSING_CREDENTIALS", "createGeminiEmbedding requires an apiKey or an injected client");
   }
 
@@ -113,8 +115,10 @@ function normalize(values: number[]): Float32Array {
   let sumSquares = 0;
   for (const value of values) sumSquares += value * value;
   const norm = Math.sqrt(sumSquares);
-  if (!(norm > 0)) {   // 0 and NaN both fail the test — the caller gets an error, not a NaN vector
-    throw new AsguardAdapterError("ZERO_VECTOR", "embedding has zero norm — cannot normalize");
+  // a zero or non-finite norm throws: `!(norm > 0)` alone would wave Infinity through (a
+  // ±Infinity input value squares up to an Infinity norm) and hand back a degenerate vector
+  if (!Number.isFinite(norm) || norm <= 0) {
+    throw new AsguardAdapterError("ZERO_VECTOR", "embedding has a zero or non-finite norm — cannot normalize");
   }
   const out = new Float32Array(values.length);
   for (let i = 0; i < values.length; i++) out[i] = values[i] / norm;

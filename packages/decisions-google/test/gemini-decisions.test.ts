@@ -127,6 +127,19 @@ describe("createGeminiDecisions", () => {
     expect((capture.body as { model: string }).model).toBe("gemini-decision-2");
   });
 
+  it("throws MISSING_CREDENTIALS for an empty or whitespace-only apiKey, with no SDK construction", async () => {
+    // an empty key (the common `GEMINI_API_KEY=` env misconfiguration) must fail at
+    // construction, not later as an opaque upstream 401
+    expect(() => createGeminiDecisions({ apiKey: "" })).toThrowError(
+      expect.objectContaining({ name: "AsguardAdapterError", code: "MISSING_CREDENTIALS" }),
+    );
+    expect(() => createGeminiDecisions({ apiKey: "   " })).toThrowError(
+      expect.objectContaining({ name: "AsguardAdapterError", code: "MISSING_CREDENTIALS" }),
+    );
+    const { GoogleGenAI } = await import("@google/genai");
+    expect(GoogleGenAI).not.toHaveBeenCalled();   // no SDK client was ever constructed
+  });
+
   it("uses the injected client even when an apiKey is also set", async () => {
     const capture: { body?: unknown } = {};
     const decisions = createGeminiDecisions({

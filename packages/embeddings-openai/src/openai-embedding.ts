@@ -4,8 +4,10 @@ import { AsguardAdapterError } from "./error";
 /**
  * Minimal structural slice of the OpenAI client — only `embeddings.create`, only the
  * fields the adapter sends and reads. Fakes implement this, so tests need no SDK. The
- * real `OpenAI` client satisfies it (its `data` field is typed optional where this slice
- * promises it present; the MISSING_EMBEDDING validation makes the narrower promise safe).
+ * real `OpenAI` client satisfies it: openai 6.49.0 types `data` and each entry's
+ * `embedding` as required, and this slice widens both to optional — the runtime `?? []`
+ * defense exists because a malformed wire entry can still lack an embedding, and it
+ * normalizes that gap to a MISSING_EMBEDDING throw rather than trusting the reply.
  */
 export interface OpenAIEmbeddingClient {
   embeddings: {
@@ -51,8 +53,10 @@ export function createOpenAIEmbedding(
   opts: OpenAIEmbeddingOptions,
 ): EmbeddingPort & { embedMany(contents: string[]): Promise<{ vectors: Float32Array[]; modelVersion: string }> } {
   // a missing key is a configuration error, not a runtime outage: fail loud at boot, here,
-  // so it never surfaces later as a port failure the cascade would fail open on
-  if (opts.client === undefined && opts.apiKey === undefined) {
+  // so it never surfaces later as a port failure the cascade would fail open on. The
+  // trim-check matters because an empty/whitespace key (the common `OPENAI_API_KEY=` env
+  // misconfiguration) would otherwise be accepted and only surface as an opaque upstream 401.
+  if (opts.client === undefined && !opts.apiKey?.trim()) {
     throw new AsguardAdapterError("MISSING_CREDENTIALS", "createOpenAIEmbedding requires an apiKey or an injected client");
   }
 
@@ -92,8 +96,9 @@ export function createOpenAIEmbedding(
         `expected ${list.length} embedding(s), received ${data.length}`,
       );
     }
-    // the SDK leaves `data` optional in its types; a present-but-empty embedding array is
-    // still a missing embedding, hence the `?? []` before normalization
+    // a present-but-empty embedding array is still a missing embedding, hence the `?? []`
+    // before normalization — normalize throws MISSING_EMBEDDING on it rather than trusting
+    // a zero-length vector
     return data.map((entry) => normalize(entry.embedding ?? []));
   };
 
@@ -111,8 +116,10 @@ function normalize(values: number[]): Float32Array {
   let sumSquares = 0;
   for (const value of values) sumSquares += value * value;
   const norm = Math.sqrt(sumSquares);
-  if (!(norm > 0)) {   // 0 and NaN both fail the test — the caller gets an error, not a NaN vector
-    throw new AsguardAdapterError("ZERO_VECTOR", "embedding has zero norm — cannot normalize");
+  // a zero or non-finite norm throws: `!(norm > 0)` alone would wave Infinity through (a
+  // ±Infinity input value squares up to an Infinity norm) and hand back a degenerate vector
+  if (!Number.isFinite(norm) || norm <= 0) {
+    throw new AsguardAdapterError("ZERO_VECTOR", "embedding has a zero or non-finite norm — cannot normalize");
   }
   const out = new Float32Array(values.length);
   for (let i = 0; i < values.length; i++) out[i] = values[i] / norm;

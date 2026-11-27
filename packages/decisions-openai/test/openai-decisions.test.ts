@@ -224,6 +224,19 @@ describe("createOpenAIDecisions", () => {
     expect(capture.params?.model).toBe("gpt-4.1");
   });
 
+  it("throws MISSING_CREDENTIALS for an empty or whitespace-only apiKey, with no SDK construction", async () => {
+    // an empty key (the common `OPENAI_API_KEY=` env misconfiguration) must fail at
+    // construction, not later as an opaque upstream 401
+    expect(() => createOpenAIDecisions({ apiKey: "" })).toThrowError(
+      expect.objectContaining({ name: "AsguardAdapterError", code: "MISSING_CREDENTIALS" }),
+    );
+    expect(() => createOpenAIDecisions({ apiKey: "   " })).toThrowError(
+      expect.objectContaining({ name: "AsguardAdapterError", code: "MISSING_CREDENTIALS" }),
+    );
+    const { OpenAI } = await import("openai");
+    expect(OpenAI).not.toHaveBeenCalled();   // no SDK client was ever constructed
+  });
+
   it("uses the injected client even when an apiKey is also set", async () => {
     const capture: { params?: CapturedParams } = {};
     const decisions = createOpenAIDecisions({

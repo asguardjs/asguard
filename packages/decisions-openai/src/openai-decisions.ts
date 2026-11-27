@@ -118,8 +118,10 @@ ${numbered}`;
  */
 export function createOpenAIDecisions(opts: OpenAIDecisionsOptions): DecisionPort {
   // a missing key is a configuration error, not a runtime outage: fail loud at boot, here,
-  // so it never surfaces later as a port failure the cascade would fail open on
-  if (opts.client === undefined && opts.apiKey === undefined) {
+  // so it never surfaces later as a port failure the cascade would fail open on. The
+  // trim-check matters because an empty/whitespace key (the common `OPENAI_API_KEY=` env
+  // misconfiguration) would otherwise be accepted and only surface as an opaque upstream 401.
+  if (opts.client === undefined && !opts.apiKey?.trim()) {
     throw new AsguardAdapterError("MISSING_CREDENTIALS", "createOpenAIDecisions requires an apiKey or an injected client");
   }
 

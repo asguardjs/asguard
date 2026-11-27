@@ -74,6 +74,16 @@ describe("createGeminiEmbedding", () => {
     await expect(embedding.embed("x", { modality: "text" })).rejects.toMatchObject({ code: "ZERO_VECTOR" });
   });
 
+  it("rejects a vector carrying a non-finite value with ZERO_VECTOR", async () => {
+    // a ±Infinity input makes the norm Infinity, which `!(norm > 0)` lets through — the
+    // guard must test finiteness explicitly, or the caller gets a degenerate all-NaN
+    // vector instead of the error the normalization contract promises
+    const embedding = createGeminiEmbedding({
+      client: fakeClient({ embeddings: [{ values: [1, Infinity, 0] }] }),
+    });
+    await expect(embedding.embed("x", { modality: "text" })).rejects.toMatchObject({ code: "ZERO_VECTOR" });
+  });
+
   it("rejects a missing embeddings response with MISSING_EMBEDDING", async () => {
     const embedding = createGeminiEmbedding({ client: fakeClient({}) });
     await expect(embedding.embed("x", { modality: "text" })).rejects.toMatchObject({
@@ -104,6 +114,19 @@ describe("createGeminiEmbedding", () => {
     const { modelVersion } = await embedding.embed("x", { modality: "text" });
     expect(modelVersion).toBe("gemini-embedding-001@1536/CLASSIFICATION");
     expect(modelVersion).not.toBe("gemini-embedding-001@768/CLASSIFICATION");
+  });
+
+  it("throws MISSING_CREDENTIALS for an empty or whitespace-only apiKey, with no SDK construction", async () => {
+    // an empty key (the common `GEMINI_API_KEY=` env misconfiguration) must fail at
+    // construction, not later as an opaque upstream 401
+    expect(() => createGeminiEmbedding({ apiKey: "" })).toThrowError(
+      expect.objectContaining({ name: "AsguardAdapterError", code: "MISSING_CREDENTIALS" }),
+    );
+    expect(() => createGeminiEmbedding({ apiKey: "   " })).toThrowError(
+      expect.objectContaining({ name: "AsguardAdapterError", code: "MISSING_CREDENTIALS" }),
+    );
+    const { GoogleGenAI } = await import("@google/genai");
+    expect(GoogleGenAI).not.toHaveBeenCalled();   // no SDK client was ever constructed
   });
 
   it("uses the injected client even when an apiKey is also set", async () => {

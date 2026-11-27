@@ -138,6 +138,22 @@ describe("createFlashLiteDecisions", () => {
     });
   });
 
+  it("rejects a null reply text with MALFORMED_ANSWER", async () => {
+    // `== null`, not `=== undefined`, on the text rung — parity with the openai judge's
+    // null-content rung, so a null that slips past the `string | undefined` slice cannot
+    // reach JSON.parse(null) and masquerade as an empty answers array
+    const decisions = createFlashLiteDecisions({
+      client: {
+        models: {
+          generateContent: async () => ({ text: null as unknown as string }),
+        },
+      },
+    });
+    await expect(decisions.ask(guardInput("hello"), QUESTIONS)).rejects.toMatchObject({
+      code: "MALFORMED_ANSWER",
+    });
+  });
+
   it("rejects a non-numeric confidence with MALFORMED_ANSWER", async () => {
     const decisions = createFlashLiteDecisions({
       client: fakeClient('{"answers":[{"confidence":"high"},{"confidence":0.15}]}'),
@@ -172,6 +188,19 @@ describe("createFlashLiteDecisions", () => {
     });
     await decisions.ask(guardInput("hello"), QUESTIONS);
     expect(capture.params?.model).toBe("gemini-3.1-flash");
+  });
+
+  it("throws MISSING_CREDENTIALS for an empty or whitespace-only apiKey, with no SDK construction", async () => {
+    // an empty key (the common `GEMINI_API_KEY=` env misconfiguration) must fail at
+    // construction, not later as an opaque upstream 401
+    expect(() => createFlashLiteDecisions({ apiKey: "" })).toThrowError(
+      expect.objectContaining({ name: "AsguardAdapterError", code: "MISSING_CREDENTIALS" }),
+    );
+    expect(() => createFlashLiteDecisions({ apiKey: "   " })).toThrowError(
+      expect.objectContaining({ name: "AsguardAdapterError", code: "MISSING_CREDENTIALS" }),
+    );
+    const { GoogleGenAI } = await import("@google/genai");
+    expect(GoogleGenAI).not.toHaveBeenCalled();   // no SDK client was ever constructed
   });
 
   it("uses the injected client even when an apiKey is also set", async () => {
