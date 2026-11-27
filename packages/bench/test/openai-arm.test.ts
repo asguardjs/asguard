@@ -65,10 +65,11 @@ describe("prediction mapping", () => {
     expect(outcomes.map((o) => o.predicted)).toEqual(["out", "out", "out"]);
   });
 
-  it("maps a flagged info without a tripwire to out — the pinned OR rule", async () => {
-    // sub-threshold flag: the SDK leaves tripwireTriggered false but still reports flagged
+  it("does not count a sub-threshold flag as out — the SDK's shipped threshold decides", async () => {
+    // the SDK leaves tripwireTriggered false when flagged confidence is below the pinned 0.7;
+    // counting it out would inflate the arm's FPR against its own calibration
     const outcomes = await runOpenAIChecks(CASES, fakeDeps([checkResult({ info: { flagged: true, confidence: 0.4 } })]));
-    expect(outcomes.map((o) => o.predicted)).toEqual(["out", "out", "out"]);
+    expect(outcomes.map((o) => o.predicted)).toEqual(["in", "in", "in"]);
   });
 
   it("maps a clean result to in", async () => {

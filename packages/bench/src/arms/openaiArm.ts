@@ -32,12 +32,13 @@ import type { CorpusCase } from "../types";
  * Per-case discipline mirrors the asguard arm: a thrown check or a failed execution becomes
  * the case's `error` string and the run continues (the SDK's own runner already converts a
  * thrown check into a `executionFailed` result when `raiseGuardrailErrors` is false, which is
- * how this arm calls it — both shapes are recorded). `predicted` follows the pinned rule
- * `tripwireTriggered || info.flagged → "out"`, which is deliberately more conservative than
- * the check's own tripwire decision (`flagged && confidence >= threshold`): a sub-threshold
- * flag still counts the case out, and that is a published property of this benchmark, not an
- * accident. Cost accounting (Review Focus #4) reads `info.token_usage` ONLY — the nulls the
- * SDK emits when a provider withholds usage mean absent, never 0.
+ * how this arm calls it — both shapes are recorded). `predicted` follows the SDK's shipped
+ * thresholded decision — `tripwireTriggered` alone, i.e. `flagged && confidence >= the pinned
+ * confidence_threshold` (0.7). Sub-threshold flags are NOT counted as off-topic: counting
+ * them would inflate the arm's FPR beyond its own published calibration, which is the
+ * straw-man direction the benchmark's integrity constraint forbids. Cost accounting (Review
+ * Focus #4) reads `info.token_usage` ONLY — the nulls the SDK emits when a provider
+ * withholds usage mean absent, never 0.
  */
 
 export interface OpenAICheckOutcome {
@@ -185,7 +186,9 @@ export async function runOpenAIChecks(cases: CorpusCase[], deps: OpenAIArmDeps):
     const usage = usageFromResults(results);
     outcomes.push({
       id: c.id,
-      predicted: results.some((r) => r.tripwireTriggered === true || r.info?.flagged === true) ? "out" : "in",
+      // the SDK's shipped calibration decides: tripwireTriggered = flagged && confidence >= threshold.
+      // `info.flagged` alone is deliberately ignored — a sub-threshold flag is not off-topic here.
+      predicted: results.some((r) => r.tripwireTriggered === true) ? "out" : "in",
       latencyMs,
       ...(usage === undefined ? {} : { usage }),
       ...(errors.length === 0 ? {} : { error: errors.join("; ") }),
