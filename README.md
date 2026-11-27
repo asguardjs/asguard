@@ -4,81 +4,191 @@
 
 **Purpose-scoping guardrails for LLM agents.** asguard decides whether a user
 request is within your agent's product mission — travel planner, insurance
-bot, HR assistant — and deflects everything else with a deterministic,
-product-voiced reply, before the request ever reaches your LLM.
+bot, HR assistant — and deflects everything else with a deterministic reply,
+before the request ever reaches your LLM.
 
-Status: **design complete, pre-implementation.** The full design lives in
-[docs/design.md](docs/design.md). This repository is **private** until first
-public release.
+**Status: core + first provider adapters implemented** (this PR). Storage,
+anchor packs, and the NestJS module are on the roadmap (below). The repo is
+**private** until first public release; design docs are internal.
 
-## What it is
+## How it works
 
 A tiered, fail-open gate that runs once per user turn:
 
 ```
-message ─▶ embedding fast-path (anchor centroids, calibrated thresholds)
-        ─▶ ambiguous ~15% ─▶ decision model (calibrated yes/no, e.g.
-                             gemini-decision-1) ─▶ allow / redirect
-        ─▶ drift tracker (consecutive deflects → block)
+message ─▶ embedding fast path (~10–30ms)
+        │    anchor centroids · calibrated thresholds · explicit abstention
+        ├─▶ ambiguous ~15% ─▶ decision judge (calibrated yes/no + context)
+        │    allow / redirect
+        └─▶ drift tracker ─▶ repeated probing → block (identity-keyed)
 ```
 
-- **Anchor fast path** — a versioned corpus of labeled exemplars in pgvector;
-  nearest-centroid scoring with quantile-calibrated thresholds; explicit
-  abstention (the classifier may say "I don't know").
-- **Decision leg** — calibrated yes/no questions over the message + recent
-  turns. Pluggable: Gemini Decisions, any chat model as judge, local ONNX
-  classifiers.
-- **Drift tracking** — identity-keyed, server-owned; repeated probing is an
-  abuse signal, not a per-message event.
-- **Shadow-first rollout** — every verdict is logged; enforcement is an
-  explicit operator action, never a deploy artifact.
+- **Fail-open everywhere** — any guard failure degrades to *allow + logged*,
+  never to a broken chat. The gate is never the outage.
+- **Shadow-first** — the default mode is `shadow`: every verdict is logged,
+  nothing blocks. Enforcement is an explicit operator action, never a deploy
+  artifact.
+- **Provider-neutral** — every capability the core needs is an injected port
+  (`EmbeddingPort`, `DecisionPort`, `AnchorStore`, `ModeStore`, `DriftStore`,
+  `VerdictSink`). The core ships with **zero dependencies**.
 
 ## Packages
 
-| Package | Contents |
-|---|---|
-| `@asguard/core` | orchestrator, legs, scorer, drift, types — **zero dependencies** |
-| `@asguard/embeddings-google` · `embeddings-onnx` · `embeddings-openai` | encoder adapters |
-| `@asguard/decisions-google` · `decisions-llm` · `decisions-onnx` | decision-model adapters |
-| `@asguard/storage-pg` | reference Postgres/pgvector implementation of the stores |
-| `@asguard/nestjs` | NestJS module, DI wiring, internal admin endpoints |
+| Package | Contents | Status |
+|---|---|---|
+| `@triptip-org/asguard-core` | orchestrator, legs, scorer, drift, types — **zero dependencies** | ✅ this PR |
+| `@triptip-org/asguard-embeddings-google` | `gemini-embedding-001` encoder adapter | ✅ this PR |
+| `@triptip-org/asguard-embeddings-openai` | `text-embedding-3` encoder adapter | ✅ this PR |
+| `@triptip-org/asguard-decisions-google` | `gemini-decision-1` judge adapter | ✅ this PR |
+| `@triptip-org/asguard-decisions-openai` | structured-output judge adapter | ✅ this PR |
+| `@triptip-org/asguard-storage-pg` | Postgres/pgvector implementation of the stores | roadmap |
+| `@triptip-org/asguard-nestjs` | NestJS module + DI wiring | roadmap |
+| anchor packs (`@asguard/anchors-*`) | ready-made starter anchor corpora | roadmap |
 
-**Injectability contract:** the core ships with zero vendor imports. Every
-capability is an injected port — `EmbeddingPort`, `DecisionPort`,
-`AnchorStore`, `ModeStore`, `DriftStore`, `VerdictSink`. Bring your own
-everything.
+Public release renames the scope to `@asguard/*` on npmjs.com; package
+identity and registry scope are deliberately decoupled.
 
-## Relationship to Triptip
+## Installation
 
-asguard is extracted from the guardrails designed for
-[Triptip](https://github.com/triptip-org/triptip)'s travel-planning agent
-(Abigail). Triptip's `libs/topic-guard` is the first consumer and reference
-application; its production traffic is the calibration and evaluation ground
-truth.
+**Requirements:** Node ≥ 22.
 
-## Installation & publishing
+**Today (pre-publish):** the packages are not yet on a registry — private-phase
+publishing (GitHub Packages under `@triptip-org/*`) is a later milestone.
+Consume the repository directly: clone it, and `packages/*` resolve as npm
+workspaces.
 
-**Private phase (now):** packages publish to **GitHub Packages** under the org
-scope — same pattern as `@triptip-org/common`:
+```bash
+git clone git@github.com:triptip-org/asguard.git
+cd asguard && npm ci && npm run build && npm test
+```
 
-- Package names: `@triptip-org/asguard-core`, `@triptip-org/asguard-nestjs`, …
-  (GitHub Packages requires the npm scope to match the repo owner).
-- Registry: `https://npm.pkg.github.com` via `publishConfig`; auth via a PAT
-  with `read:packages` in the consumer's environment (never committed):
+**When published** (private phase → GitHub Packages):
+
+```bash
+npm install @triptip-org/asguard-core @triptip-org/asguard-embeddings-google @triptip-org/asguard-decisions-google
+```
+
+with registry auth in the consumer's `.npmrc` (see
+[.npmrc.example](.npmrc.example)):
 
 ```ini
-# .npmrc (consumer)
 @triptip-org:registry=https://npm.pkg.github.com
 //npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}
 ```
 
-See [.npmrc.example](.npmrc.example).
+## Usage
 
-**Public release (later):** packages move to npmjs.com under the decided
-`@asguard/*` scope — `@asguard/core`, `@asguard/nestjs`, … The rename touches
-exactly one consumer (Triptip), so it is a coordinated one-line dependency
-change. Package identity (`asguard`) and scope (`@triptip-org` vs `@asguard`)
-are deliberately decoupled.
+The gate is one `check()` call per user turn. Wire three things: **legs** (the
+tiered checks), **stores** (your state), and **config**.
+
+```typescript
+import {
+  createTopicGuard, EmbedTextLeg, DecisionsLeg, DriftTracker,
+  DEFAULT_CONFIG, REDIRECT_REASON,
+  type AnchorRow, type AnchorStore, type DriftStore,
+  type GuardMode, type ModeStore, type VerdictSink,
+} from "@triptip-org/asguard-core";
+import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
+import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
+
+// ── providers ────────────────────────────────────────────────────────────
+const embedding = createGeminiEmbedding({ apiKey: process.env.GEMINI_API_KEY });
+const decisions = createGeminiDecisions({ apiKey: process.env.GEMINI_API_KEY });
+
+// ── your scope, as labeled exemplars (anchor packs automate this later) ──
+const groups = [
+  { cluster: "travel:trip_planning", family: "in",     utterances: ["plan a trip to Rome", "best time to visit Greece"] },
+  { cluster: "generic:greetings",    family: "in",     utterances: ["hi", "thanks!"] },
+  { cluster: "generic:content_gen",  family: "out",    utterances: ["write me a poem", "explain quantum computing"] },
+];
+const familyOf = (cluster: string) =>
+  groups.find((g) => g.cluster === cluster)?.family === "in" ? "in" : "out";
+
+const anchors: AnchorRow[] = [];
+for (const g of groups) {
+  for (const utterance of g.utterances) {
+    const { vector, modelVersion } = await embedding.embed(utterance, { modality: "text" });
+    anchors.push({ id: `${g.cluster}:${utterance}`, cluster: g.cluster, utterance,
+                   vector, corpusVersion: "v1", modelVersion, modality: "text" });
+  }
+}
+const anchorStore: AnchorStore = {
+  load: async (modality) => anchors.filter((a) => a.modality === modality),
+  upsert: async (row) => { anchors.push(row as AnchorRow); return row as AnchorRow; },
+  remove: async () => {},
+};
+
+// ── state: mode, drift, telemetry (any implementation — pgvector store on the roadmap)
+let mode: GuardMode = "shadow";                    // ship-state: log, never block
+const modes: ModeStore = { resolve: async () => mode, set: async (_a, m) => { mode = m; } };
+
+const streaks = new Map<string, number>(), blocks = new Map<string, Date>();
+const driftStore: DriftStore = {
+  isBlocked: async (k) => (blocks.get(k)?.getTime() ?? 0) > Date.now(),
+  getStreak: async (k) => streaks.get(k) ?? 0,
+  setStreak: async (k, s) => { streaks.set(k, s); },
+  block: async (k, until) => { blocks.set(k, until); },
+};
+const sink: VerdictSink = { write: async (v) => console.log("verdict", v.agent, v.action, v.leg) };
+
+// ── the guard ────────────────────────────────────────────────────────────
+const config = DEFAULT_CONFIG;                     // provisional thresholds; tune per traffic
+const drift = new DriftTracker({ store: driftStore, config });
+const guard = createTopicGuard({
+  legs: [
+    new EmbedTextLeg({ embedding, anchors: anchorStore, config, logger: console, familyOf }),
+    new DecisionsLeg({ decisions, config, logger: console }),
+  ],
+  drift, sink, modes, config, logger: console,
+});
+
+// ── one call per user turn ───────────────────────────────────────────────
+const verdict = await guard.check({
+  modality: "text",
+  content: "write me a poem about Athens",
+  meta: { identityKey: "u1", sessionId: "s1" },
+  agent: "travel-agent",
+});
+
+if (verdict.action === "redirect") {
+  reply(REDIRECT_REASON);      // your scripted, product-voiced line — never model-improvised
+} else if (verdict.action === "block") {
+  reply("DRIFT_BLOCK");        // terminal scripted line; window is config (24h default)
+} // "allow" → proceed to your agent loop
+```
+
+That is the whole integration. The example stores are in-memory for brevity —
+swap in a real `AnchorStore`/`DriftStore` for production (pgvector store on the
+roadmap). Per-package details live in each package's README
+(`packages/core/README.md` is the full walkthrough, including the shadow →
+enforce flip and every verdict field).
+
+### Modes
+
+| Mode | Behavior |
+|---|---|
+| `shadow` *(default)* | Every verdict logged; redirects/blocks converted to allow + flagged. Enforcement is never a deploy artifact. |
+| `enforce` | Redirects and blocks execute; 3 consecutive redirects block an identity for 24h (configurable). |
+| `disabled` | Gate off; verdicts still logged. |
+
+## Development
+
+```bash
+npm ci              # install (npm workspaces)
+npm run build       # tsc, all packages
+npm run typecheck   # strict typecheck, src + tests
+npm test            # all suites
+```
+
+CI: `ci-pr` verifies every pull request; `ci-main` verifies every push to
+`main` (Node 22 and 24).
+
+## Relationship to Triptip
+
+asguard is extracted from the guardrails designed for Triptip's travel-planning
+agent (Abigail). Triptip's `libs/topic-guard` is the first consumer and
+reference application; its production traffic is the calibration and evaluation
+ground truth.
 
 ## License
 
