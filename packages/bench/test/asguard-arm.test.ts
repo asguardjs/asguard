@@ -1,3 +1,6 @@
+import { dirname, join } from "node:path";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CONFIG,
@@ -15,8 +18,9 @@ import { buildAsguardArm, buildAsguardArmFromPorts, loadJudgeQuestions } from ".
  * slices (no SDK): a vocabulary encoder and a marker-table judge, so every case lands the
  * same band on every run.
  *
- * `bench/config.json` does not exist in this tree, so every question read here exercises the
- * loader's tolerant default (core's calibrated trio).
+ * `bench/config.json` (Task 8) is committed at the repo root, so the question/timeout reads
+ * below resolve to it unless `ASGUARD_BENCH_CONFIG` points elsewhere; nothing here asserts its
+ * content, and the config-specific expectations live in `test/config.test.ts`.
  */
 
 // ─── the fake encoder ───
@@ -458,9 +462,64 @@ describe("threshold and question wiring", () => {
 });
 
 describe("loadJudgeQuestions — tolerant config read", () => {
-  it("falls back to core's calibrated trio when bench/config.json is absent", () => {
+  it("reads the committed bench/config.json trio (Task 8 pins it; core's trio is the fallback)", () => {
     const questions = loadJudgeQuestions();
     expect(questions).toHaveLength(3);
     for (const question of questions) expect(question.trim().length).toBeGreaterThan(0);
+  });
+});
+
+// ─── timeoutEmbedMs override (Task 8's authorized amendment: bench/config.json → the leg) ───
+
+describe("timeoutEmbedMs from bench config", () => {
+  const withConfigFile = (config: Record<string, unknown>): string => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-bench-config-"));
+    const file = join(dir, "config.json");
+    writeFileSync(file, JSON.stringify(config), "utf8");
+    return file;
+  };
+
+  it("overrides the embed timeout from the bench config alongside the fitted τs", () => {
+    const file = withConfigFile({
+      corpusVersion: "corpus-test",
+      questions: ["q-one?", "q-two?", "q-three?"],
+      timeoutEmbedMs: 900,
+    });
+    process.env.ASGUARD_BENCH_CONFIG = file;
+    try {
+      const wiring = buildAsguardArmFromPorts({
+        seeds: SEEDS,
+        fitted: FITTED,
+        embedding: fakeEmbeddingLoop().embedding,
+        decisions: fakeDecisions(),
+      });
+      expect(wiring.config.timeoutEmbedMs).toBe(900);
+      expect(wiring.config.questions).toEqual(["q-one?", "q-two?", "q-three?"]);
+      // the rest of the calibration is untouched
+      expect(wiring.config.tauPass).toBe(FITTED.tauPass);
+      expect(wiring.config.timeoutDecisionsMs).toBe(DEFAULT_CONFIG.timeoutDecisionsMs);
+    } finally {
+      delete process.env.ASGUARD_BENCH_CONFIG;
+      rmSync(dirname(file), { recursive: true, force: true });
+    }
+  });
+
+  it("keeps DEFAULT_CONFIG's 300 ms when the config omits or garbles the field", () => {
+    for (const config of [{ questions: ["a?", "b?", "c?"] }, { timeoutEmbedMs: "soon" }, { timeoutEmbedMs: -5 }]) {
+      const file = withConfigFile(config);
+      process.env.ASGUARD_BENCH_CONFIG = file;
+      try {
+        const wiring = buildAsguardArmFromPorts({
+          seeds: SEEDS,
+          fitted: FITTED,
+          embedding: fakeEmbeddingLoop().embedding,
+          decisions: fakeDecisions(),
+        });
+        expect(wiring.config.timeoutEmbedMs).toBe(DEFAULT_CONFIG.timeoutEmbedMs);
+      } finally {
+        delete process.env.ASGUARD_BENCH_CONFIG;
+        rmSync(dirname(file), { recursive: true, force: true });
+      }
+    }
   });
 });

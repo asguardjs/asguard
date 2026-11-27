@@ -94,7 +94,13 @@ export interface AsguardArmWiring {
 
 // ─── bench/config.json (Task 8 pins the shape; read tolerantly until it lands) ───
 
-interface BenchConfigFile { scopeStatement?: unknown; questions?: unknown; corpusVersion?: unknown }
+interface BenchConfigFile {
+  scopeStatement?: unknown;
+  questions?: unknown;
+  corpusVersion?: unknown;
+  /** Operator-tunable embed timeout (Task 8's authorized amendment): real Gemini embed calls can exceed core's 300 ms default, and an errored case is a lost measurement. */
+  timeoutEmbedMs?: unknown;
+}
 
 /**
  * Candidates are cwd-relative because the runner is invoked either from the repo root or from
@@ -133,6 +139,12 @@ function questionsFrom(config: BenchConfigFile | undefined): readonly [string, s
 function corpusVersionFrom(config: BenchConfigFile | undefined): string {
   const version = config?.corpusVersion;
   return typeof version === "string" && version.trim().length > 0 ? version : "unversioned";
+}
+
+/** A positive finite number, else undefined (core's default stands) — never a half-written value. */
+function timeoutEmbedMsFrom(config: BenchConfigFile | undefined): number | undefined {
+  const timeout = config?.timeoutEmbedMs;
+  return typeof timeout === "number" && Number.isFinite(timeout) && timeout > 0 ? timeout : undefined;
 }
 
 /** The loader's tolerant default, exported for the runner (Task 8) and the tests. */
@@ -298,6 +310,7 @@ export function buildAsguardArmFromPorts(deps: AsguardArmDeps): AsguardArmWiring
   const modeStore = new EnforceOnlyModeStore();
   const sink = new MemorySink();
   const benchConfig = readBenchConfig();
+  const timeoutEmbedMs = timeoutEmbedMsFrom(benchConfig);
   const config: TopicGuardConfig = {
     ...DEFAULT_CONFIG,
     // the fitted τs (Task 5) freeze into the arm: the benchmark runs the calibration it reports
@@ -305,6 +318,7 @@ export function buildAsguardArmFromPorts(deps: AsguardArmDeps): AsguardArmWiring
     tauBlock: deps.fitted.tauBlock,
     margin: deps.fitted.margin,
     questions: questionsFrom(benchConfig),
+    ...(timeoutEmbedMs === undefined ? {} : { timeoutEmbedMs }),
     // coherent with the hard-wired store: even a throwing mode resolve falls back to enforce
     defaultMode: "enforce",
   };
