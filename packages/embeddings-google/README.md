@@ -49,8 +49,11 @@ than mixing identities.
 - `GeminiEmbeddingClient` — the minimal structural slice fakes implement.
 - `AsguardAdapterError` — the only error the adapter throws, with code `EMPTY_CONTENT`
   (empty/whitespace content), `UNSUPPORTED_MODALITY` (anything but `"text"`), `ZERO_VECTOR`
-  (a zero-norm embedding — never a NaN vector), or `MISSING_EMBEDDING` (missing/empty
-  embeddings reply). No retries, no swallowing.
+  (a zero-norm embedding — never a NaN vector), `MISSING_EMBEDDING` (missing/empty
+  embeddings reply), or `MISSING_CREDENTIALS` — thrown at construction when neither
+  `client` nor `apiKey` is set, because a missing key is a configuration error, not a
+  runtime outage: it fails loud at boot rather than surfacing later as a port failure the
+  cascade would fail open on. No retries, no swallowing.
 
 Every returned vector is L2-normalized into a `Float32Array`.
 

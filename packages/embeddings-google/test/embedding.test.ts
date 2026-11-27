@@ -1,5 +1,9 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import { AsguardAdapterError, createGeminiEmbedding, type GeminiEmbeddingClient } from "../src/index";
+
+// every test injects a client, so this mock exists to prove the apiKey path is the only
+// one that ever reaches the SDK
+vi.mock("@google/genai", () => ({ GoogleGenAI: vi.fn() }));
 
 /** Records the params it saw and how many times it was called, then replays `response`. */
 function fakeClient(
@@ -121,5 +125,14 @@ describe("createGeminiEmbedding", () => {
     );
     expect(err).toBeInstanceOf(AsguardAdapterError);
     expect(err).toBeInstanceOf(Error);
+  });
+
+  it("throws MISSING_CREDENTIALS at construction when neither client nor apiKey is set", async () => {
+    // a missing key is a config error: loud at boot, before any embed is attempted
+    expect(() => createGeminiEmbedding({})).toThrowError(
+      expect.objectContaining({ name: "AsguardAdapterError", code: "MISSING_CREDENTIALS" }),
+    );
+    const { GoogleGenAI } = await import("@google/genai");
+    expect(GoogleGenAI).not.toHaveBeenCalled();   // no SDK client was ever constructed
   });
 });

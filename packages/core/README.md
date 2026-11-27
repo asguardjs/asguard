@@ -195,4 +195,4 @@ await check("best time to visit Greece", "u1");
   `AnchorStore`, `ModeStore`, `DriftStore`, `VerdictSink`, `LoggerPort`, `GuardLeg`,
   `GuardInput`, `Verdict`, `BandFields`, `TopicGuardConfig`, and the rest.
 
-Node ≥ 20, zero runtime dependencies, ESM + types via `dist/`.
+Node ≥ 22, zero runtime dependencies, ESM + types via `dist/`.

@@ -47,6 +47,12 @@ const DEFAULT_TASK_TYPE = "CLASSIFICATION";
 export function createGeminiEmbedding(
   opts: GeminiEmbeddingOptions,
 ): EmbeddingPort & { embedMany(contents: string[]): Promise<{ vectors: Float32Array[]; modelVersion: string }> } {
+  // a missing key is a configuration error, not a runtime outage: fail loud at boot, here,
+  // so it never surfaces later as a port failure the cascade would fail open on
+  if (opts.client === undefined && opts.apiKey === undefined) {
+    throw new AsguardAdapterError("MISSING_CREDENTIALS", "createGeminiEmbedding requires an apiKey or an injected client");
+  }
+
   const model = opts.model ?? DEFAULT_MODEL;
   const outputDimensionality = opts.outputDimensionality ?? DEFAULT_DIMENSIONALITY;
   const taskType = opts.taskType ?? DEFAULT_TASK_TYPE;
