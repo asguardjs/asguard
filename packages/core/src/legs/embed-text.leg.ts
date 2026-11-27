@@ -24,10 +24,23 @@ export interface VectorScore { simIn: number; simOut: number; band: EmbedBand }
  * Group rows by cluster and take the normalized mean per cluster. All rows are unit
  * vectors, so the mean's direction is the centroid; a zero-norm accumulation stays a
  * zero vector (similarity 0, never NaN).
+ *
+ * The corpus must be single-dimensioned: the accumulator is sized from the first row,
+ * and typed-array semantics would silently truncate anything longer — a mixed corpus
+ * produces garbage centroids instead of an error. One encoder ⇒ one dimension, so a
+ * mismatch throws (the leg's fail-open wrapper turns it into ALLOW + flagged + log).
  */
 export function buildCentroids(rows: AnchorRow[], familyOf: (cluster: string) => AnchorFamily): Centroid[] {
   const sums = new Map<string, { family: AnchorFamily; sum: Float32Array }>();
+  let corpusDims: number | undefined;
   for (const row of rows) {
+    if (corpusDims === undefined) corpusDims = row.vector.length;
+    else if (row.vector.length !== corpusDims) {
+      throw new Error(
+        `mixed-dimension anchor corpus: cluster "${row.cluster}" row "${row.id}" carries `
+          + `${row.vector.length}-dim vectors but the corpus is ${corpusDims}-dim`,
+      );
+    }
     let entry = sums.get(row.cluster);
     if (entry === undefined) {
       entry = { family: familyOf(row.cluster), sum: new Float32Array(row.vector.length) };

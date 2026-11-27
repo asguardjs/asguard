@@ -496,8 +496,11 @@ scripted constant.
 Server-owned storage (session DB column — agent-service has no Redis today;
 builder confirms exact mechanism), NOT the client-writable session JSONB.
 Policy (decided): **3 consecutive redirected turns → block the chat.** Streak
-resets on any ALLOW. Q3 signals increment a separately-logged abuse counter with
-no enforcement this phase.
+resets on any ALLOW. Consecutive means no ALLOW intervened — a block window is
+not an allow: the streak persists across an active block, so an expired block
+followed by another deflect re-blocks immediately; any ALLOW resets the streak
+but never lifts the window. Q3 signals increment a separately-logged abuse
+counter with no enforcement this phase.
 
 ### Configuration (ConfigService — never `process.env`)
 

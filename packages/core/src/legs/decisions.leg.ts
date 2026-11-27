@@ -109,9 +109,15 @@ export class DecisionsLeg implements GuardLeg {
    */
   private async ask(input: GuardInput): Promise<DecisionAnswer[]> {
     const turns = input.contextTurns;
+    const maxTurns = this.deps.config.contextTurns;
     const escalated: GuardInput = {
       ...input,
-      contextTurns: turns === undefined ? undefined : turns.slice(-this.deps.config.contextTurns),
+      // a configured 0 must mean "no context": slice(-0) === slice(0) would hand the judge
+      // the WHOLE history instead of none of it — hence the explicit empty-list branch
+      contextTurns:
+        turns === undefined ? undefined
+        : maxTurns <= 0 ? []
+        : turns.slice(-maxTurns),
     };
     const call = this.deps.decisions.ask(escalated, this.deps.config.questions);
     // explicit union: TS 7 widens the boolean literal away, which breaks the discriminant

@@ -5,6 +5,7 @@
   "workspaces": ["packages/*"],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
-    "test": "npm test --workspaces --if-present"
+    "test": "npm test --workspaces --if-present",
+    "typecheck": "tsc -p packages/core/tsconfig.test.json --noEmit"
   }
 }

@@ -150,7 +150,9 @@ function harness(opts: {
   if (opts.failResolve) modes.failResolve = true;
   const fakeSink = new FakeSink();
   fakeSink.behavior = opts.sink ?? "ok";
-  const sink = opts.sinkOverride ?? fakeSink;
+  // an override replaces the fake outright, and only the tests that supply one forgo `.writes`,
+  // so the narrowed type states that invariant instead of a union no caller ever narrows
+  const sink = (opts.sinkOverride ?? fakeSink) as FakeSink;
   const { now, advance } = fakeClock();
   const deps: TopicGuardDeps = { legs: opts.legs ?? [], drift, sink, modes, config, logger, now };
   return { guard: createTopicGuard(deps), store, modes, sink, errors, advance };

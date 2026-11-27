@@ -13,6 +13,22 @@ describe("DEFAULT_CONFIG", () => {
       defaultMode: "shadow",
     });
     expect(DEFAULT_CONFIG.questions).toHaveLength(3);
+    // per-agent thresholds are contract-only: the singleton carries no map of its own
+    expect(DEFAULT_CONFIG.thresholdsByAgent).toBeUndefined();
+  });
+  it("is frozen — the shared singleton (and its questions tuple) cannot be mutated", () => {
+    expect(Object.isFrozen(DEFAULT_CONFIG)).toBe(true);
+    expect(Object.isFrozen(DEFAULT_CONFIG.questions)).toBe(true);
+    // ESM runs in strict mode, so a write to a frozen object throws rather than failing silently
+    expect(() => {
+      (DEFAULT_CONFIG as { tauPass: number }).tauPass = 9;   // deliberately type-unsafe: the point
+    }).toThrow(TypeError);
+    expect(() => {
+      // the element write is deliberately type-unsafe (that is what the test proves), so the
+      // double cast is the narrowest way past the readonly tuple while keeping the assertion
+      (DEFAULT_CONFIG.questions as unknown as string[])[0] = "rewritten";
+    }).toThrow(TypeError);
+    expect(DEFAULT_CONFIG.tauPass).toBe(0.82);
   });
   it("scripted reasons are constants", () => {
     expect(REDIRECT_REASON).toBe("OFF_TOPIC");

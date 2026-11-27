@@ -5,7 +5,8 @@ import {
   buildCentroids, createTopicGuard, hashContent, scoreVector,
   type AnchorFamily, type AnchorRow, type AnchorStore, type DecisionPort,
   type DriftStore, type EmbeddingPort, type GuardInput, type GuardMode,
-  type LoggerPort, type ModeStore, type TopicGuardConfig, type Verdict, type VerdictSink,
+  type LoggerPort, type Modality, type ModeStore, type TopicGuardConfig,
+  type Verdict, type VerdictSink,
 } from "../src/index";
 
 /**
@@ -145,17 +146,17 @@ function seedAnchorRows(): AnchorRow[] {
 class FakeAnchorStore implements AnchorStore {
   readonly loads: string[] = [];
   constructor(private readonly rows: AnchorRow[]) {}
-  load(modality) {
+  load(modality: Modality) {
     this.loads.push(modality);
     return Promise.resolve(this.rows.filter((row) => row.modality === modality));
   }
-  async upsert(row) {
+  async upsert(row: Omit<AnchorRow, "id"> & { id?: string }) {
     const id = row.id ?? `anchor-${++rowSeq}`;
     const stored: AnchorRow = { ...row, id };
     this.rows.push(stored);
     return stored;
   }
-  async remove(id) {
+  async remove(id: string) {
     const index = this.rows.findIndex((row) => row.id === id);
     if (index !== -1) this.rows.splice(index, 1);
   }
@@ -176,8 +177,8 @@ const words = (text: string): string[] => text.trim().toLowerCase().split(/\s+/)
  * band. "day" is deliberately not an in-marker, so the rescue can only come from the context.
  */
 class FakeDecisionsPort implements DecisionPort {
-  readonly calls: Array<{ input: GuardInput; questions: string[] }> = [];
-  async ask(input, questions) {
+  readonly calls: Array<{ input: GuardInput; questions: readonly string[] }> = [];
+  async ask(input: GuardInput, questions: readonly string[]) {
     this.calls.push({ input, questions });
     const message = words(input.content);
     const context = (input.contextTurns ?? []).flatMap(words);
@@ -197,25 +198,25 @@ class FakeModeStore implements ModeStore {
   private readonly rows = new Map<string, GuardMode>();
   readonly resolveCalls: string[] = [];
   constructor(private readonly fallback: GuardMode) {}
-  resolve(agent) {
+  resolve(agent: string) {
     this.resolveCalls.push(agent);
     return Promise.resolve(this.rows.get(agent) ?? this.fallback);
   }
-  async set(agent, mode) { this.rows.set(agent, mode); }
+  async set(agent: string, mode: GuardMode) { this.rows.set(agent, mode); }
 }
 
 class FakeDriftStore implements DriftStore {
   readonly streaks = new Map<string, number>();
   readonly blockedUntil = new Map<string, Date>();
-  isBlocked(identityKey) { return Promise.resolve(this.blockedUntil.has(identityKey)); }
-  getStreak(identityKey) { return Promise.resolve(this.streaks.get(identityKey) ?? 0); }
-  async setStreak(identityKey, streak) { this.streaks.set(identityKey, streak); }
-  async block(identityKey, until) { this.blockedUntil.set(identityKey, until); }
+  isBlocked(identityKey: string) { return Promise.resolve(this.blockedUntil.has(identityKey)); }
+  getStreak(identityKey: string) { return Promise.resolve(this.streaks.get(identityKey) ?? 0); }
+  async setStreak(identityKey: string, streak: number) { this.streaks.set(identityKey, streak); }
+  async block(identityKey: string, until: Date) { this.blockedUntil.set(identityKey, until); }
 }
 
 class FakeSink implements VerdictSink {
   readonly writes: Array<Verdict & { agent: string; identityKey: string }> = [];
-  async write(verdict) { this.writes.push(verdict); }
+  async write(verdict: Verdict & { agent: string; identityKey: string }) { this.writes.push(verdict); }
 }
 
 function fakeLogger() {

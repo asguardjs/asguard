@@ -16,10 +16,11 @@ export { TtlCache, hashContent } from "./cache";
 
 // ─── ports, types, and the calibrated defaults ───
 export {
-  DEFAULT_CONFIG, BLOCK_REASON, REDIRECT_REASON,
+  DEFAULT_CONFIG, BLOCK_REASON, REDIRECT_REASON, resolveThresholds,
   type AnchorRow, type AnchorStore, type BandFields, type DecisionAnswer,
   type DecisionBand, type DecisionPort, type DriftStore, type EmbedBand,
   type EmbeddingPort, type GuardInput, type GuardLeg, type GuardMode,
   type LegResult, type LoggerPort, type Modality, type ModeStore,
-  type TopicGuardConfig, type Verdict, type VerdictAction, type VerdictSink,
+  type ThresholdOverrides, type TopicGuardConfig, type Verdict, type VerdictAction,
+  type VerdictSink,
 } from "./types";

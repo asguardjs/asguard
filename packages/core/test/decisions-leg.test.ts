@@ -13,8 +13,8 @@ const answer = (p: number): DecisionAnswer => ({ p });
 const q123 = (inScope: number, greeting = 0, extraction = 0): DecisionAnswer[] =>
   [answer(inScope), answer(greeting), answer(extraction)];
 
-function fakeDecisions(respond: (input: GuardInput, questions: string[]) => Promise<DecisionAnswer[]>) {
-  const calls: Array<{ input: GuardInput; questions: string[] }> = [];
+function fakeDecisions(respond: (input: GuardInput, questions: readonly string[]) => Promise<DecisionAnswer[]>) {
+  const calls: Array<{ input: GuardInput; questions: readonly string[] }> = [];
   const decisions: DecisionPort = {
     ask(input, questions) {
       calls.push({ input, questions });
@@ -32,7 +32,7 @@ function fakeLogger() {
 
 function makeLeg(opts: {
   config?: Partial<TopicGuardConfig>;
-  respond?: (input: GuardInput, questions: string[]) => Promise<DecisionAnswer[]>;
+  respond?: (input: GuardInput, questions: readonly string[]) => Promise<DecisionAnswer[]>;
 } = {}) {
   const config: TopicGuardConfig = { ...DEFAULT_CONFIG, ...opts.config };
   const { decisions, calls } = fakeDecisions(opts.respond ?? (() => Promise.resolve(q123(0.9))));
@@ -198,6 +198,16 @@ describe("DecisionsLeg", () => {
     await leg.evaluate(guardInput("first message, no history"));
     expect(calls[0]?.input.contextTurns).toBeUndefined();
     expect(calls[0]?.input.content).toBe("first message, no history");
+  });
+
+  it("contextTurns: 0 → NO context turns reach the judge (slice(-0) would send the whole history)", async () => {
+    const { leg, calls } = makeLeg({
+      config: { contextTurns: 0 },
+      respond: () => Promise.resolve(q123(0.9)),
+    });
+    await leg.evaluate(guardInput("change my flight", ["turn 1", "turn 2", "turn 3"]));
+    expect(calls[0]?.input.contextTurns).toEqual([]);   // message only — never the untruncated history
+    expect(calls[0]?.input.content).toBe("change my flight");
   });
 
   it("escalation verdicts are never cached — every evaluate asks the port again", async () => {

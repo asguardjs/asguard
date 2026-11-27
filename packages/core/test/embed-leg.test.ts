@@ -170,6 +170,19 @@ describe("buildCentroids", () => {
     expect(centroids[0]?.cluster).toBe("poetry");
     expect(centroids[0]?.family).toBe("out");
   });
+
+  it("throws on a mixed-dimension corpus (typed arrays would silently truncate the longer row)", () => {
+    // the accumulator is sized from the first row, so a 5-dim row alongside a 4-dim one would
+    // overflow it as a no-op and yield a garbage centroid — one corpus, one encoder, one dimension
+    const rows = [
+      anchorRow("trip-planning", [1, 0, 0, 0]),
+      anchorRow("trip-planning", [1, 0, 0, 0, 0]),   // same cluster, different dimensionality
+    ];
+    const mixed = () => buildCentroids(rows, familyOf);
+    expect(mixed).toThrow(/mixed-dimension anchor corpus/);
+    expect(mixed).toThrow(/"trip-planning"/);        // names the offending cluster
+    expect(mixed).toThrow(/5.*4/);                   // names both lengths: the row's 5, the corpus's 4
+  });
 });
 
 describe("EmbedTextLeg", () => {
@@ -244,6 +257,16 @@ describe("EmbedTextLeg", () => {
     const result = await failing.evaluate(guardInput("Greece trip"));
     expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
     expect(errors).toHaveLength(1);
+  });
+
+  it("a mixed-dimension corpus fails open — ALLOW + flagged + logged, evaluate never throws", async () => {
+    const { leg, errors } = makeLeg({
+      rows: [anchorRow("trip-planning", [1, 0, 0, 0]), anchorRow("trip-planning", [1, 0, 0, 0, 0])],
+    });
+    const result = await leg.evaluate(guardInput("Greece trip"));
+    expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.meta?.error).toMatch(/mixed-dimension anchor corpus/);
   });
 
   it("rejecting embedding port → fail-open ALLOW, flagged, confidence 0, logged", async () => {
