@@ -15,9 +15,10 @@ request is within your agent's product mission — travel planner, insurance
 bot, HR assistant — and deflects everything else with a deterministic reply,
 before the request ever reaches your LLM.
 
-**Status: core + first provider adapters implemented** (this PR). Storage,
-anchor packs, and the NestJS module are on the roadmap (below). The repo is
-**private** until first public release; design docs are internal.
+**Status: core + first provider adapters implemented** — v0.1.0, see
+[CHANGELOG.md](CHANGELOG.md) for exactly what ships and what doesn't yet.
+Storage, anchor packs, and the NestJS module are on the roadmap (below). The
+repo is **private** until first public release; design docs are internal.
 
 ## How it works
 
