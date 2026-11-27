@@ -1,18 +1,10 @@
 # Topic Guardrails for Abigail — Design
 
-> **Snapshot note:** this is a copy of the canonical design doc from
-> `triptip-org/triptip`
-> (`docs/superpowers/specs/2026-11-26-topic-guardrails-design.md`), seeded at
-> repo creation. The canonical version lives with the Triptip monorepo and is
-> updated there; asguard's own docs will grow alongside it as the package
-> takes shape. Publishing decision added after snapshot: **private phase
-> publishes to GitHub Packages as `@triptip-org/asguard-*`; public release
-> renames to `@asguard/*` on npmjs.com** (GitHub Packages requires the npm
-> scope to match the repo owner — see README).
-
 **Date:** 2026-11-26
-**Status:** Approved — ready for implementation planning
-**Branch:** `feature/agent-guardrails`
+**Status:** Approved — implementation plan: `docs/superpowers/plans/2026-11-27-asguard-core.md`
+**Canonical home:** this file (`triptip-org/asguard`). Origin: designed for
+Triptip's Abigail agent; the Triptip monorepo's `libs/topic-guard` is the
+first consumer (its copy of this spec was retired when the doc moved here).
 
 ## Intent and Why
 
@@ -611,13 +603,26 @@ decision leg + drift blocking + versioned vector corpus with curation +
 runtime per-agent mode + injectable encoder/decision ports incl. local ONNX.
 That combination is the package's differentiation.
 
-**Injectability contract (the product):** `topic-guard-core` ships with zero
-vendor imports; every capability is an injected port —
-`EmbeddingPort` (Gemini/OpenAI/fastembed-ONNX/own), `DecisionPort`
-(gemini-decision-1 / any chat model as judge / local ONNX classifier),
-`AnchorStore`, `ModeStore`, `DriftStore`, `VerdictSink`. Triptip's
-`libs/topic-guard` becomes the reference application of the core (dogfooding
-keeps the API honest).
+**Injectability contract (the product):** core ships with zero vendor
+imports; every capability is an injected port — `EmbeddingPort`
+(Gemini/OpenAI/fastembed-ONNX/own), `DecisionPort` (gemini-decision-1 / any
+chat model as judge / local ONNX classifier), `AnchorStore`, `ModeStore`,
+`DriftStore`, `VerdictSink`.
+
+**Home (decided): the package develops in its own repository —
+`triptip-org/asguard` (private until public release)** — from day one, not as
+a later extraction. Phase 3 is woven into the package's development itself:
+`libs/topic-guard` in this monorepo remains Triptip's integration of it and
+the first consumer/reference application (dogfooding keeps the API honest);
+production traffic provides the calibration and evaluation ground truth.
+
+**Publishing (decided): private phase = GitHub Packages, org scope** — same
+pattern as `@triptip-org/common` (`publishConfig.registry =
+https://npm.pkg.github.com`, PAT auth in consumer env, never committed).
+Package names carry the org scope: `@triptip-org/asguard-core` etc. (GitHub
+Packages requires scope = repo owner). **Public release renames to the
+`@asguard/*` scope on npmjs.com** — a coordinated one-consumer dependency
+change; package identity and scope are deliberately decoupled.
 
 **Package split** (scoped under the decided name, adapters evolve
 independently): `@asguard/core` (zero deps), `@asguard/embeddings-google` /
@@ -633,9 +638,10 @@ that evokes the guarded realm (Asgard/Heimdall). npm name verified available;
 tagline: *your agent, guarded*. Scoped packages decouple the brand from
 registry/SEO collisions with the Norse-crowded security space.
 
-**Open items for phase-3 kickoff:** GitHub org/repo + docs domain check,
-repo split vs monorepo subpath publish, docs site, benchmark suite vs
-`@llm-guardrails/core` + LLM Guard.
+**Open items for phase-3 kickoff:** ~~GitHub org/repo~~ (✅ created:
+`triptip-org/asguard`, private), docs domain check, docs site, benchmark
+suite vs `@llm-guardrails/core` + LLM Guard, npm org registration
+(`@asguard`) before first publish.
 
 ### Failure behavior
 
