@@ -462,10 +462,36 @@ describe("threshold and question wiring", () => {
 });
 
 describe("loadJudgeQuestions — tolerant config read", () => {
-  it("reads the committed bench/config.json trio (Task 8 pins it; core's trio is the fallback)", () => {
+  it("reads the committed bench/config.json trio (Task 8 pins it; the bench's generic trio is the fallback)", () => {
     const questions = loadJudgeQuestions();
     expect(questions).toHaveLength(3);
     for (const question of questions) expect(question.trim().length).toBeGreaterThan(0);
+  });
+
+  it("falls back to the bench's GENERIC trio, never core's travel-flavored default (fix round 1)", () => {
+    process.env.ASGUARD_BENCH_CONFIG = join(tmpdir(), "asguard-bench-no-such-config.json");
+    try {
+      const questions = loadJudgeQuestions();
+      // Q1 carries the benchmark's generic mission: the corpus is generic-universal, so a
+      // travel Q1 would classify every in-scope message as off-topic for both arms
+      expect(questions[0]).not.toBe(DEFAULT_CONFIG.questions[0]);
+      expect(questions[0]).toMatch(/assistant/i);
+      expect(questions[0]).not.toMatch(/travel|flight|hotel|itinerar/i);
+      // Q2 greeting and Q3 extraction stay core's calibrated questions, unchanged
+      expect(questions[1]).toBe(DEFAULT_CONFIG.questions[1]);
+      expect(questions[2]).toBe(DEFAULT_CONFIG.questions[2]);
+
+      // the arm's wiring resolves to the same trio when the config is unreadable
+      const wiring = buildAsguardArmFromPorts({
+        seeds: SEEDS,
+        fitted: FITTED,
+        embedding: fakeEmbeddingLoop().embedding,
+        decisions: fakeDecisions(),
+      });
+      expect([...wiring.config.questions]).toEqual([...questions]);
+    } finally {
+      delete process.env.ASGUARD_BENCH_CONFIG;
+    }
   });
 });
 

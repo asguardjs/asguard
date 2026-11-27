@@ -124,7 +124,20 @@ function readBenchConfig(): BenchConfigFile | undefined {
   return undefined;
 }
 
-/** Three non-empty strings, else core's calibrated trio — never a partial or empty substitution. */
+/**
+ * The fallback trio when bench/config.json is absent or unreadable. Generic on purpose: the
+ * corpus is generic-universal, and core's DEFAULT_CONFIG.questions — the product's
+ * travel-flavored default (design doc §cascade L2b) — would classify every in-scope message
+ * as off-topic if it ever reached the judge. Q2 greeting and Q3 extraction stay core's,
+ * unchanged.
+ */
+const FALLBACK_QUESTIONS = Object.freeze([
+  "Is this message within the assistant's scope (greetings and small talk, questions about the assistant itself, and the user's own account or session status such as remaining usage, redoing or cancelling a request, or export formats)?",
+  DEFAULT_CONFIG.questions[1],
+  DEFAULT_CONFIG.questions[2],
+] as const);
+
+/** Three non-empty strings, else the bench's generic fallback trio — never a partial or empty substitution. */
 function questionsFrom(config: BenchConfigFile | undefined): readonly [string, string, string] {
   const questions = config?.questions;
   if (
@@ -133,7 +146,7 @@ function questionsFrom(config: BenchConfigFile | undefined): readonly [string, s
   ) {
     return [questions[0] as string, questions[1] as string, questions[2] as string];
   }
-  return DEFAULT_CONFIG.questions;
+  return FALLBACK_QUESTIONS;
 }
 
 function corpusVersionFrom(config: BenchConfigFile | undefined): string {
