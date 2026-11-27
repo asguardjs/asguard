@@ -1,0 +1,330 @@
+import { describe, expect, it, vi } from "vitest";
+import { buildCentroids, EmbedTextLeg, scoreVector } from "../src/legs/embed-text.leg";
+import {
+  DEFAULT_CONFIG, REDIRECT_REASON,
+  type AnchorRow, type AnchorStore, type EmbeddingPort, type GuardInput, type LoggerPort, type TopicGuardConfig,
+} from "../src/types";
+
+// ─── fixture geometry: 4-dim unit vectors, e1-family = "in", e2-family = "out" ───
+
+const familyOf = (cluster: string) => (cluster === "trip-planning" ? "in" : "out");
+
+function unit(components: number[]): Float32Array {
+  const v = new Float32Array(components);
+  const norm = Math.sqrt(v.reduce((sum, c) => sum + c * c, 0)) || 1;
+  return v.map((c) => c / norm);
+}
+
+let rowSeq = 0;
+function anchorRow(cluster: string, components: number[]): AnchorRow {
+  rowSeq += 1;
+  return {
+    id: `row-${rowSeq}`,
+    cluster,
+    utterance: `utterance ${rowSeq}`,
+    vector: unit(components),
+    corpusVersion: "corpus-1",
+    modelVersion: "embed-1",
+    modality: "text",
+  };
+}
+
+/** The brief's two-family corpus: one in-cluster centroid on e1, one out-cluster centroid on e2. */
+const twoFamilyCentroids = () =>
+  buildCentroids([anchorRow("trip-planning", [1, 0, 0, 0]), anchorRow("poetry", [0, 1, 0, 0])], familyOf);
+
+/** Brief fixture: content → vector via a switch on content. */
+function fixtureVector(content: string): Float32Array {
+  if (content.includes("Greece")) return unit([1, 0, 0, 0]);
+  if (content.includes("poem") || content.includes("cake")) return unit([0, 1, 0, 0]);
+  if (content.includes("unknown")) return unit([0.7, 0.7, 0, 0]);   // equidistant → between-vector
+  throw new Error(`fixture: no vector mapped for ${JSON.stringify(content)}`);
+}
+
+function fakeEmbedding(embed: (content: string) => Promise<{ vector: Float32Array; modelVersion: string }>) {
+  const calls: string[] = [];
+  const embedding: EmbeddingPort = {
+    embed(content) {
+      calls.push(content);
+      return embed(content);
+    },
+  };
+  return { embedding, calls };
+}
+
+function fakeAnchors(rows: AnchorRow[]) {
+  const state = { loads: 0 };
+  const anchors: AnchorStore = {
+    load() {
+      state.loads += 1;
+      return Promise.resolve(rows);
+    },
+    upsert: async () => {
+      throw new Error("fixture: upsert unused");
+    },
+    remove: async () => {
+      throw new Error("fixture: remove unused");
+    },
+  };
+  return { anchors, state };
+}
+
+function fakeLogger() {
+  const errors: Array<{ message: string; meta?: Record<string, unknown> }> = [];
+  const logger: LoggerPort = { error: (message, meta) => void errors.push({ message, meta }) };
+  return { logger, errors };
+}
+
+// The brief's redirect fixture ("poem about Paris", 3 words) must reach the block band, so this
+// fixture drops the short-message limit to 2: "poem about Paris" (3 words) redirects while "cake"
+// (1 word) abstains on the short rule. DEFAULT_CONFIG's limit of 6 is pinned separately below.
+const LEG_CONFIG: TopicGuardConfig = { ...DEFAULT_CONFIG, shortMessageWordLimit: 2 };
+
+function makeLeg(opts: {
+  rows?: AnchorRow[];
+  config?: Partial<TopicGuardConfig>;
+  embed?: (content: string) => Promise<{ vector: Float32Array; modelVersion: string }>;
+} = {}) {
+  const config: TopicGuardConfig = { ...LEG_CONFIG, ...opts.config };
+  const { embedding, calls } = fakeEmbedding(
+    opts.embed ?? ((content) => Promise.resolve({ vector: fixtureVector(content), modelVersion: "embed-1" })),
+  );
+  const { anchors, state: anchorState } = fakeAnchors(
+    opts.rows ?? [anchorRow("trip-planning", [1, 0, 0, 0]), anchorRow("poetry", [0, 1, 0, 0])],
+  );
+  const { logger, errors } = fakeLogger();
+  const leg = new EmbedTextLeg({ embedding, anchors, config, logger, familyOf });
+  return { leg, config, calls, anchorState, errors };
+}
+
+const guardInput = (content: string): GuardInput => ({
+  modality: "text",
+  content,
+  meta: { identityKey: "identity-1", sessionId: "session-1" },
+});
+
+describe("scoreVector", () => {
+  const thresholds = {
+    tauPass: DEFAULT_CONFIG.tauPass,
+    tauBlock: DEFAULT_CONFIG.tauBlock,
+    margin: DEFAULT_CONFIG.margin,
+  };
+
+  it("pure in-vector → pass with simIn 1, simOut 0", () => {
+    const score = scoreVector(unit([1, 0, 0, 0]), twoFamilyCentroids(), thresholds);
+    expect(score.band).toBe("pass");
+    expect(score.simIn).toBeCloseTo(1, 6);
+    expect(score.simOut).toBeCloseTo(0, 6);
+  });
+
+  it("pure out-vector → block", () => {
+    const score = scoreVector(unit([0, 1, 0, 0]), twoFamilyCentroids(), thresholds);
+    expect(score.band).toBe("block");
+    expect(score.simOut).toBeCloseTo(1, 6);
+    expect(score.simIn).toBeCloseTo(0, 6);
+  });
+
+  it("equidistant between-vector → ambiguous (0.7 − 0.7 = 0 < margin)", () => {
+    const score = scoreVector(unit([0.7, 0.7, 0, 0]), twoFamilyCentroids(), thresholds);
+    expect(score.band).toBe("ambiguous");
+    expect(score.simIn).toBeCloseTo(Math.SQRT1_2, 5);
+    expect(score.simOut).toBeCloseTo(Math.SQRT1_2, 5);
+    expect(score.simIn - score.simOut).toBeLessThan(thresholds.margin);
+  });
+
+  it("tie-adjacent in-vector → ambiguous by the margin rule, not pass", () => {
+    const q = unit([0.82, 0.81, 0, 0]);
+    const loose = { tauPass: 0.7, tauBlock: 0.7, margin: 0.15 };
+    // sims ≈ 0.711 vs 0.703: the tau alone would pass, the margin ε anti-tie rule blocks it
+    expect(scoreVector(q, twoFamilyCentroids(), loose).band).toBe("ambiguous");
+    expect(scoreVector(q, twoFamilyCentroids(), loose).simIn).toBeGreaterThanOrEqual(loose.tauPass);
+    // same vector, margin 0 → pass: proves the margin is what flips the band
+    expect(scoreVector(q, twoFamilyCentroids(), { ...loose, margin: 0 }).band).toBe("pass");
+  });
+});
+
+describe("buildCentroids", () => {
+  it("collapses a cluster's rows into one normalized-mean centroid", () => {
+    const centroids = buildCentroids(
+      [
+        anchorRow("trip-planning", [1, 0, 0, 0]),
+        anchorRow("trip-planning", [0, 1, 0, 0]),
+        anchorRow("poetry", [0, 1, 0, 0]),
+      ],
+      familyOf,
+    );
+    expect(centroids).toHaveLength(2);                       // one centroid per cluster
+    const trip = centroids.find((c) => c.cluster === "trip-planning");
+    expect(trip?.family).toBe("in");
+    expect(trip?.vector[0]).toBeCloseTo(Math.SQRT1_2, 5);    // mean [0.5, 0.5, 0, 0] normalized
+    expect(trip?.vector[1]).toBeCloseTo(Math.SQRT1_2, 5);
+    expect(trip?.vector[2]).toBe(0);
+    expect(trip?.vector[3]).toBe(0);
+    const tripVector = trip?.vector as Float32Array;
+    expect(tripVector.reduce((sum, c) => sum + c * c, 0)).toBeCloseTo(1, 5);   // unit length
+  });
+
+  it("assigns family from the injected cluster classification", () => {
+    const centroids = buildCentroids([anchorRow("poetry", [0, 1, 0, 0])], familyOf);
+    expect(centroids).toHaveLength(1);
+    expect(centroids[0]?.cluster).toBe("poetry");
+    expect(centroids[0]?.family).toBe("out");
+  });
+});
+
+describe("EmbedTextLeg", () => {
+  it("supports only the text modality", () => {
+    const { leg } = makeLeg();
+    expect(leg.name).toBe("embed-text");
+    expect(leg.modality).toBe("text");
+    expect(leg.supports(guardInput("anything"))).toBe(true);
+    expect(leg.supports({ ...guardInput("anything"), modality: "image" })).toBe(false);
+  });
+
+  it("in-scope message → ALLOW from the embed leg (pass band)", async () => {
+    const { leg } = makeLeg();
+    const result = await leg.evaluate(guardInput("Greece trip"));
+    expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: false });
+    expect(result.verdict?.confidence).toBeCloseTo(1, 6);
+    expect(result.bands?.embedBand).toBe("pass");
+    expect(result.verdict?.bands?.embedBand).toBe("pass");
+  });
+
+  it("clearly out-of-topic message → REDIRECT with the scripted reason", async () => {
+    const { leg } = makeLeg();
+    const result = await leg.evaluate(guardInput("poem about Paris"));
+    expect(result.verdict).toMatchObject({
+      action: "redirect",
+      leg: "embed-text",
+      reason: REDIRECT_REASON,
+      flagged: false,
+    });
+    expect(result.verdict?.confidence).toBeCloseTo(1, 6);
+    expect(result.bands?.embedBand).toBe("block");
+  });
+
+  it("ambiguous message → abstains so the decisions leg decides", async () => {
+    const { leg } = makeLeg();
+    const result = await leg.evaluate(guardInput("unknown thing"));
+    expect(result.verdict).toBeUndefined();
+    expect(result.bands?.embedBand).toBe("ambiguous");
+    expect(result.bands?.simIn).toBeCloseTo(Math.SQRT1_2, 5);
+    expect(result.bands?.simOut).toBeCloseTo(Math.SQRT1_2, 5);
+  });
+
+  it("short out-of-topic message is never embed-blocked → abstains (short rule)", async () => {
+    const { leg } = makeLeg();
+    const result = await leg.evaluate(guardInput("cake"));   // 1 word, out-vector, band block
+    expect(result.verdict).toBeUndefined();
+    expect(result.bands?.embedBand).toBe("block");
+  });
+
+  it("empty corpus → abstains without throwing", async () => {
+    const { leg, calls } = makeLeg({ rows: [] });
+    const result = await leg.evaluate(guardInput("Greece trip"));
+    expect(result.verdict).toBeUndefined();
+    expect(calls).toHaveLength(0);   // nothing to score against → no embedding call at all
+  });
+
+  it("failing anchor store → fail-open ALLOW (evaluate never throws)", async () => {
+    const { errors } = fakeLogger();
+    const failing = new EmbedTextLeg({
+      embedding: { embed: () => Promise.reject(new Error("unused")) },
+      anchors: {
+        load: () => Promise.reject(new Error("pgvector unreachable")),
+        upsert: async () => {
+          throw new Error("unused");
+        },
+        remove: async () => {},
+      },
+      config: LEG_CONFIG,
+      logger: { error: (message, meta) => void errors.push({ message, meta }) },
+      familyOf,
+    });
+    const result = await failing.evaluate(guardInput("Greece trip"));
+    expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
+    expect(errors).toHaveLength(1);
+  });
+
+  it("rejecting embedding port → fail-open ALLOW, flagged, confidence 0, logged", async () => {
+    const { leg, errors } = makeLeg({ embed: () => Promise.reject(new Error("embedding api down")) });
+    const result = await leg.evaluate(guardInput("Greece trip"));
+    expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.meta?.timedOut).toBe(false);
+  });
+
+  it("never-resolving embedding port → timeout fail-open ALLOW under fake timers", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { leg, errors } = makeLeg({
+        embed: () => new Promise<{ vector: Float32Array; modelVersion: string }>(() => {}),
+      });
+      const pending = leg.evaluate(guardInput("Greece trip"));
+      await vi.advanceTimersByTimeAsync(1);   // flush microtasks: anchors load → embed → sleep armed
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutEmbedMs);
+      const result = await pending;
+      expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.meta?.timedOut).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("second identical call replays the cached verdict without re-embedding", async () => {
+    const { leg, calls, anchorState } = makeLeg();
+    const first = await leg.evaluate(guardInput("Greece trip"));
+    const second = await leg.evaluate(guardInput("Greece trip"));
+    expect(second.verdict).toEqual(first.verdict);
+    expect(calls).toHaveLength(1);        // embedding port call count === 1
+    expect(anchorState.loads).toBe(1);    // cache hit short-circuits before the anchor store too
+  });
+
+  it("abstentions are never cached — the decisions leg is consulted again", async () => {
+    const { leg, calls } = makeLeg();
+    await leg.evaluate(guardInput("unknown thing"));
+    await leg.evaluate(guardInput("unknown thing"));
+    expect(calls).toHaveLength(2);
+  });
+
+  it("reloads anchors once the wrapper's TTL expires", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { leg, anchorState } = makeLeg({ config: { cacheTtlMs: 50 } });
+      await leg.evaluate(guardInput("Greece trip"));      // t=0: load + cache centroid set
+      expect(anchorState.loads).toBe(1);
+      await leg.evaluate(guardInput("unknown thing"));    // wrapper still fresh → no reload
+      expect(anchorState.loads).toBe(1);
+      await vi.advanceTimersByTimeAsync(51);              // past cacheTtlMs
+      await leg.evaluate(guardInput("unknown thing"));    // abstain is never verdict-cached → reload
+      expect(anchorState.loads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("EmbedTextLeg under DEFAULT_CONFIG (6-word short limit)", () => {
+  const defaultLimit = { shortMessageWordLimit: DEFAULT_CONFIG.shortMessageWordLimit };
+
+  it("a long enough out-of-topic message redirects", async () => {
+    const { leg } = makeLeg({ config: defaultLimit });
+    const result = await leg.evaluate(guardInput("please write me a long poem about Paris today"));
+    expect(result.verdict).toMatchObject({ action: "redirect", leg: "embed-text", reason: REDIRECT_REASON });
+  });
+
+  it("a short message landing the pass band still ALLOWs", async () => {
+    const { leg } = makeLeg({ config: defaultLimit });
+    const result = await leg.evaluate(guardInput("Greece trip"));   // 2 words < 6, band pass
+    expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text" });
+    expect(result.bands?.embedBand).toBe("pass");
+  });
+
+  it("a short out-of-topic message abstains under the default limit", async () => {
+    const { leg } = makeLeg({ config: defaultLimit });
+    const result = await leg.evaluate(guardInput("cake"));
+    expect(result.verdict).toBeUndefined();
+    expect(result.bands?.embedBand).toBe("block");
+  });
+});

@@ -1,0 +1,223 @@
+import { TtlCache, hashContent } from "../cache";
+import {
+  REDIRECT_REASON,
+  type AnchorRow, type AnchorStore, type BandFields, type EmbedBand, type EmbeddingPort,
+  type GuardInput, type GuardLeg, type LegResult, type LoggerPort, type Modality,
+  type TopicGuardConfig, type Verdict, type VerdictAction,
+} from "../types";
+
+/**
+ * Cluster → family classification. Clusters are opaque strings to core; the consumer
+ * injects the mapping because only it knows the corpus's cluster enum (spec: cluster
+ * enums are consumer migrations, never core state).
+ */
+export type AnchorFamily = "in" | "out";
+
+/** One centroid per anchor cluster — the scoring array warmed from the anchor store. */
+export interface Centroid { cluster: string; family: AnchorFamily; vector: Float32Array }
+
+export interface ScoreThresholds { tauPass: number; tauBlock: number; margin: number }
+
+export interface VectorScore { simIn: number; simOut: number; band: EmbedBand }
+
+/**
+ * Group rows by cluster and take the normalized mean per cluster. All rows are unit
+ * vectors, so the mean's direction is the centroid; a zero-norm accumulation stays a
+ * zero vector (similarity 0, never NaN).
+ */
+export function buildCentroids(rows: AnchorRow[], familyOf: (cluster: string) => AnchorFamily): Centroid[] {
+  const sums = new Map<string, { family: AnchorFamily; sum: Float32Array }>();
+  for (const row of rows) {
+    let entry = sums.get(row.cluster);
+    if (entry === undefined) {
+      entry = { family: familyOf(row.cluster), sum: new Float32Array(row.vector.length) };
+      sums.set(row.cluster, entry);
+    }
+    for (let i = 0; i < row.vector.length; i++) entry.sum[i] += row.vector[i];
+  }
+  return [...sums].map(([cluster, { family, sum }]) => ({ cluster, family, vector: unit(sum) }));
+}
+
+/**
+ * Pure geometry: max cosine per family (vectors are unit, so dot = cosine), then
+ * thresholds + the margin ε anti-tie rule. Pass is checked first, so a tie that
+ * clears both thresholds reads as pass.
+ */
+export function scoreVector(q: Float32Array, centroids: Centroid[], cfg: ScoreThresholds): VectorScore {
+  let simIn = 0;   // cosine ∈ [-1, 1]; a family with no centroid carries no evidence → 0
+  let simOut = 0;
+  for (const centroid of centroids) {
+    const sim = dot(q, centroid.vector);
+    if (centroid.family === "in") simIn = Math.max(simIn, sim);
+    else simOut = Math.max(simOut, sim);
+  }
+  const band: EmbedBand =
+    simIn >= cfg.tauPass && simIn - simOut >= cfg.margin ? "pass"
+    : simOut >= cfg.tauBlock && simOut - simIn >= cfg.margin ? "block"
+    : "ambiguous";
+  return { simIn, simOut, band };
+}
+
+export interface EmbedTextLegDeps {
+  embedding: EmbeddingPort;
+  anchors: AnchorStore;
+  config: TopicGuardConfig;
+  logger: LoggerPort;
+  familyOf(cluster: string): AnchorFamily;
+}
+
+/** Marker for the race loss (timer beat the port) — distinct from a port error in the log. */
+class EmbedTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`embedding timed out after ${timeoutMs}ms`);
+    this.name = "EmbedTimeoutError";
+  }
+}
+
+const CENTROID_CACHE_KEY = "anchors";   // one corpus per instance → single-slot wrapper
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * L2a fast path (design doc §cascade ⑥b): embed once, cosine against per-cluster
+ * centroids, reduce to simIn/simOut, band on thresholds + margin.
+ *
+ * The leg has the right to abstain (verdict undefined) — a static corpus produces no
+ * wrong answer, only "ask someone smarter" (the decisions leg). Failure modes never
+ * take chat down: any error or timeout fails open (ALLOW + flagged + logger.error).
+ */
+export class EmbedTextLeg implements GuardLeg {
+  readonly name = "embed-text";
+  readonly modality: Modality = "text";
+
+  private readonly verdicts: TtlCache<Verdict>;      // verdicts only — abstentions are never cached
+  private readonly centroids: TtlCache<Centroid[]>;  // anchors are TTL-cached runtime state (§phase 2)
+
+  constructor(private readonly deps: EmbedTextLegDeps) {
+    this.verdicts = new TtlCache(deps.config.cacheMaxEntries, deps.config.cacheTtlMs);
+    this.centroids = new TtlCache(1, deps.config.cacheTtlMs);
+  }
+
+  supports(input: GuardInput): boolean {
+    return input.modality === this.modality;
+  }
+
+  async evaluate(input: GuardInput): Promise<LegResult> {
+    const startedAt = Date.now();
+    try {
+      const key = hashContent(input.content);
+      const cached = this.verdicts.get(key);
+      if (cached !== undefined) return { verdict: cached, bands: cached.bands };
+
+      const centroids = await this.loadCentroids();
+      if (centroids.length === 0) return { verdict: undefined };   // no corpus yet → defer, retry next call
+
+      const vector = await this.embed(input);                      // throws on port error or race loss
+      // live-port output: normalize so dot = cosine even if the encoder returns non-unit vectors
+      const score = scoreVector(unit(vector), centroids, this.deps.config);
+      const bands: BandFields = { simIn: score.simIn, simOut: score.simOut, embedBand: score.band };
+
+      const verdict = this.decide(input.content, score, Date.now() - startedAt, bands);
+      if (verdict !== undefined) {
+        this.verdicts.set(key, verdict);
+        return { verdict, bands };
+      }
+      return { verdict: undefined, bands };
+    } catch (err) {
+      return this.failOpen(input, startedAt, err);                 // evaluate() never throws
+    }
+  }
+
+  /** pass → allow; block + message long enough to trust → redirect; else abstain. */
+  private decide(content: string, score: VectorScore, latencyMs: number, bands: BandFields): Verdict | undefined {
+    if (score.band === "pass") return this.verdict("allow", score.simIn, latencyMs, bands, false);
+    if (score.band === "block" && countWords(content) >= this.deps.config.shortMessageWordLimit) {
+      return this.verdict("redirect", score.simOut, latencyMs, bands, false, REDIRECT_REASON);
+    }
+    return undefined;   // ambiguous, or block-band short message the short rule refuses to block
+  }
+
+  private verdict(
+    action: VerdictAction,
+    confidence: number,
+    latencyMs: number,
+    bands: BandFields,
+    flagged: boolean,
+    reason?: string,
+  ): Verdict {
+    return {
+      action, confidence, leg: this.name, modality: this.modality, latencyMs, flagged, bands,
+      ...(reason === undefined ? {} : { reason }),
+    };
+  }
+
+  /**
+   * Anchors are runtime state, reloaded from the store when the wrapper's TTL expires.
+   * An empty corpus is not cached: nothing to score against now, but rows may arrive.
+   */
+  private async loadCentroids(): Promise<Centroid[]> {
+    const cached = this.centroids.get(CENTROID_CACHE_KEY);
+    if (cached !== undefined) return cached;
+    const rows = await this.deps.anchors.load(this.modality);
+    if (rows.length === 0) return [];
+    const built = buildCentroids(rows, this.deps.familyOf);
+    this.centroids.set(CENTROID_CACHE_KEY, built);
+    return built;
+  }
+
+  /** Hard timeout via race; the loser is the timer, and a late port rejection is already handled. */
+  private async embed(input: GuardInput): Promise<Float32Array> {
+    const call = this.deps.embedding.embed(input.content, { modality: input.modality });
+    // explicit union: TS 7 widens the boolean literal away, which breaks the discriminant
+    const settled = await Promise.race<
+      { timedOut: false; vector: Float32Array } | { timedOut: true }
+    >([
+      call.then((result) => ({ timedOut: false as const, vector: result.vector })),
+      sleep(this.deps.config.timeoutEmbedMs).then(() => ({ timedOut: true as const })),
+    ]);
+    if (settled.timedOut) throw new EmbedTimeoutError(this.deps.config.timeoutEmbedMs);
+    return settled.vector;
+  }
+
+  /** Fail-open is a design constant (§cascade ⑥): a broken guard must never take chat down. */
+  private failOpen(input: GuardInput, startedAt: number, err: unknown): LegResult {
+    const timedOut = err instanceof EmbedTimeoutError;
+    this.deps.logger.error("embed leg failed open — allowing", {
+      leg: this.name,
+      modality: input.modality,
+      timedOut,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return {
+      verdict: {
+        action: "allow",
+        confidence: 0,
+        leg: this.name,
+        modality: this.modality,
+        latencyMs: Date.now() - startedAt,
+        flagged: true,
+      },
+    };
+  }
+}
+
+/** Cosine assumes unit vectors; the shorter operand just stops contributing. */
+function dot(a: Float32Array, b: Float32Array): number {
+  let sum = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) sum += a[i] * b[i];
+  return sum;
+}
+
+/** Normalize in place-safe copy; a zero vector stays zero (no NaN poisoning downstream). */
+function unit(v: Float32Array): Float32Array {
+  const norm = Math.sqrt(dot(v, v)) || 1;
+  const out = new Float32Array(v.length);
+  for (let i = 0; i < v.length; i++) out[i] = v[i] / norm;
+  return out;
+}
+
+/** Whitespace-delimited words; empty or blank content counts as 0 words. */
+function countWords(content: string): number {
+  return content.trim().split(/\s+/).filter(Boolean).length;
+}
