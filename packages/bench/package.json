@@ -1,0 +1,29 @@
+{
+  "name": "@triptip-org/asguard-bench",
+  "version": "0.1.0",
+  "description": "Benchmark tool measuring the asguard cascade against @openai/guardrails on a versioned labeled corpus (private, never published)",
+  "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "bench": "tsx src/run.ts"
+  },
+  "dependencies": {
+    "@openai/guardrails": "^0.3.0",
+    "@triptip-org/asguard-core": "*",
+    "@triptip-org/asguard-decisions-google": "*",
+    "@triptip-org/asguard-embeddings-google": "*",
+    "openai": "^6.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}
