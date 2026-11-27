@@ -61,7 +61,12 @@ export function createTopicGuard(deps: TopicGuardDeps): {
     }
   }
 
-  /** §cascade ⑥d: drift is the streak ledger — an allow resets it, a redirect feeds it, a block verdict is already terminal. */
+  /**
+   * §cascade ⑥d: drift is the streak ledger — an allow resets it, a redirect feeds it, a block
+   * verdict is already terminal. Ruled scope (review round 1): `record` sees only verdicts derived
+   * from actual content evaluation, so blank content, disabled mode, a thrown leg, and the drift
+   * gate's own BLOCK never reach it — an all-abstain ALLOW does (that was an evaluated turn).
+   */
   async function enforceDrift(
     input: GuardInput,
     verdict: Verdict,
@@ -100,10 +105,16 @@ export function createTopicGuard(deps: TopicGuardDeps): {
 
   return {
     async check(input: GuardInput & { agent: string }): Promise<Verdict> {
-      const startedAt = now();
-      const { agent } = input;
-      const identityKey = input.meta.identityKey;
+      // declared outside the net, assigned inside it: a malformed input or a throwing clock must
+      // land in the catch below, not escape check() — the net reads whatever was learned by then
+      let startedAt = 0;
+      let agent = "";
+      let identityKey = "";
       try {
+        startedAt = now();
+        agent = input.agent ?? "";               // a malformed call still owes the sink a string
+        identityKey = input.meta.identityKey;
+
         // ① blank content: nothing to scope, so nothing to evaluate — allowed and flagged in every mode
         if (input.content.trim() === "") {
           return emit(allowVerdict(input.modality, elapsed(startedAt), true), agent, identityKey);
@@ -168,9 +179,12 @@ export function createTopicGuard(deps: TopicGuardDeps): {
 
         return emit(final, agent, identityKey);
       } catch (err) {
-        // the net under every branch: check() may never throw into the caller's turn
+        // the net under every branch: check() may never throw into the caller's turn — not on a
+        // malformed input, a throwing clock, or a broken leg. "text" covers a call with no
+        // modality at all; the sink write still fires (item 9: every path logs).
         logger.error("topic guard failed open — allowing", { agent, identityKey, error: errorMessage(err) });
-        return emit(allowVerdict(input.modality, elapsed(startedAt), true), agent, identityKey);
+        const latencyMs = startedAt === 0 ? 0 : elapsed(startedAt);
+        return emit(allowVerdict(input?.modality ?? "text", latencyMs, true), agent, identityKey);
       }
     },
   };

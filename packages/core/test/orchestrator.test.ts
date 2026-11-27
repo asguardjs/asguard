@@ -31,7 +31,8 @@ const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 class FakeModeStore implements ModeStore {
   readonly resolveCalls: string[] = [];
   failResolve = false;
-  constructor(private readonly mode: GuardMode = "enforce") {}
+  /** Mutable: the mode-flip test flips it mid-flight, as the internal endpoint would. */
+  constructor(public mode: GuardMode = "enforce") {}
   resolve(agent: string): Promise<GuardMode> {
     this.resolveCalls.push(agent);
     if (this.failResolve) return Promise.reject(new Error("mode store down"));
@@ -142,13 +143,14 @@ function harness(opts: {
     ...(opts.defaultMode && { defaultMode: opts.defaultMode }),
   };
   const store = new FakeDriftStore();
-  const drift = new DriftTracker({ store, config, now: () => FIXED_NOW });
+  const { logger, errors } = fakeLogger();
+  // the same logger reaches the tracker, so a drift-internal fail-open is assertable from here too
+  const drift = new DriftTracker({ store, config, logger, now: () => FIXED_NOW });
   const modes = new FakeModeStore(opts.mode ?? "enforce");
   if (opts.failResolve) modes.failResolve = true;
   const fakeSink = new FakeSink();
   fakeSink.behavior = opts.sink ?? "ok";
   const sink = opts.sinkOverride ?? fakeSink;
-  const { logger, errors } = fakeLogger();
   const { now, advance } = fakeClock();
   const deps: TopicGuardDeps = { legs: opts.legs ?? [], drift, sink, modes, config, logger, now };
   return { guard: createTopicGuard(deps), store, modes, sink, errors, advance };
@@ -201,6 +203,26 @@ describe("createTopicGuard — short-circuits", () => {
     await guard.check(makeInput());
 
     expect(modes.resolveCalls).toEqual(["abigail"]);
+  });
+
+  it("a mode flip propagates within one TTL: cached until expiry, then the store is re-consulted", async () => {
+    const legs = [stubLeg("embed-text", decide(verdictOf("redirect", "embed-text"), EMBED_BANDS))];
+    const { guard, modes, store, advance } = harness({ legs, mode: "shadow" });
+
+    const shadowVerdict = await guard.check(makeInput());
+    expect(shadowVerdict).toMatchObject({
+      action: "allow", flagged: true, signals: { originalAction: "redirect" },
+    });
+    await guard.check(makeInput());
+    expect(modes.resolveCalls).toEqual(["abigail"]);            // the second call came from the cache
+
+    advance(DEFAULT_CONFIG.modeCacheTtlMs);                     // now() - cached-at >= ttlMs → expired
+    modes.mode = "enforce";
+    const enforceVerdict = await guard.check(makeInput());
+
+    expect(modes.resolveCalls).toEqual(["abigail", "abigail"]); // re-consulted exactly once, not per call
+    expect(enforceVerdict).toMatchObject({ action: "redirect", leg: "embed-text" });
+    expect(store.streaks.get("identity-1")).toBe(1);            // the new mode actually enforces
   });
 
   it("mode-store rejecting → falls back to the default mode (shadow: nothing blocks) + logger.error", async () => {
@@ -412,6 +434,55 @@ describe("createTopicGuard — enforce mode", () => {
   });
 });
 
+// ─── drift ledger rulings (review round 1) ───
+
+describe("createTopicGuard — drift ledger rulings", () => {
+  it("a blank-content check leaves the streak ledger untouched — no reset, no write", async () => {
+    const legs = [stubLeg("embed-text", decide(verdictOf("allow", "embed-text")))];
+    const { guard, store } = harness({ legs, mode: "enforce" });
+    store.streaks.set("identity-1", 2);
+
+    const verdict = await guard.check(makeInput({ content: "" }));
+
+    expect(verdict).toMatchObject({ action: "allow", flagged: true, leg: "orchestrator" });
+    expect(store.streaks.get("identity-1")).toBe(2);   // a reset would read 0
+    expect(store.streaks.size).toBe(1);                // nothing else was written either
+  });
+
+  it("a disabled-mode check leaves the streak ledger untouched too", async () => {
+    const legs = [stubLeg("embed-text", decide(verdictOf("allow", "embed-text")))];
+    const { guard, store } = harness({ legs, mode: "disabled" });
+    store.streaks.set("identity-1", 2);
+
+    await guard.check(makeInput());
+
+    expect(store.streaks.get("identity-1")).toBe(2);
+    expect(store.streaks.size).toBe(1);
+  });
+
+  it("a drift-gate BLOCK writes nothing — the window is the store's own state", async () => {
+    const legs = [stubLeg("embed-text", decide(verdictOf("allow", "embed-text")))];
+    const { guard, store } = harness({ legs, mode: "enforce" });
+    store.blockedUntil.set("identity-1", new Date(FIXED_NOW.getTime() + 3_600_000));
+
+    const verdict = await guard.check(makeInput());
+
+    expect(verdict).toMatchObject({ action: "block", leg: "drift" });
+    expect(store.streaks.size).toBe(0);                // no streak write of any kind
+  });
+
+  it("an all-abstain ALLOW is an evaluated turn — it resets the streak", async () => {
+    const legs = [stubLeg("embed-text", abstain()), stubLeg("decisions", abstain())];
+    const { guard, store } = harness({ legs, mode: "enforce" });
+    store.streaks.set("identity-1", 2);
+
+    const verdict = await guard.check(makeInput());
+
+    expect(verdict).toMatchObject({ action: "allow", leg: "orchestrator", flagged: true });
+    expect(store.streaks.get("identity-1")).toBe(0);
+  });
+});
+
 // ─── failure behavior ───
 
 describe("createTopicGuard — failure behavior", () => {
@@ -469,6 +540,37 @@ describe("createTopicGuard — failure behavior", () => {
     const verdict = await guard.check(makeInput());
 
     expect(verdict).toMatchObject({ action: "allow", leg: "embed-text" });
+  });
+
+  it("a malformed input lands in the outer net — check() never throws, so deleting the net fails this", async () => {
+    const legs = [stubLeg("embed-text", decide(verdictOf("redirect", "embed-text")))];
+    const { guard, sink, errors } = harness({ legs, mode: "enforce" });
+
+    const verdict = await guard.check({ modality: "text", content: "hello" } as unknown as GuardInput & {
+      agent: string;
+    });
+
+    expect(verdict).toMatchObject({ action: "allow", flagged: true, leg: "orchestrator", confidence: 0 });
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toContain("failed open");
+    expect(sink.writes).toHaveLength(1);
+    expect(sink.writes[0]).toMatchObject({ action: "allow", flagged: true, agent: "", identityKey: "" });
+  });
+
+  it("a drift-store failure never reaches check() — the tracker fails open one layer down", async () => {
+    const legs = [stubLeg("embed-text", abstain())];
+    const { guard, store, sink, errors } = harness({ legs, mode: "enforce" });
+    store.failOn = ["isBlocked"];
+
+    const verdict = await guard.check(makeInput());
+
+    // Task 6's contract: the tracker swallows the store error and reports not-blocked, so check()
+    // sees an ordinary all-abstain turn — the OUTER net is pinned by the malformed-input test above
+    expect(verdict).toMatchObject({ action: "allow", flagged: true, leg: "orchestrator" });
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toContain("drift");
+    expect(sink.writes).toHaveLength(1);
+    expect(sink.writes[0]).toMatchObject({ action: "allow", agent: "abigail", identityKey: "identity-1" });
   });
 
   it("every path's sink write carries agent + identityKey and a non-negative latencyMs", async () => {
