@@ -71,8 +71,9 @@ from this export.
 `AsguardAdapterError` is the only error the adapter throws. `p >= llmAllow` / `p <= llmBlock`
 are wiring concerns, but the reply validation is this package's:
 
-- `MALFORMED_ANSWER` — the reply carried no `choices[0].message.content` (an empty `choices`
-  array included), the content was not parseable as JSON, or an answer arrived without a
+- `MALFORMED_ANSWER` — the reply carried no `choices[0].message.content` — absent, or `null`
+  (what a refusal or content-filter reply arrives as; an empty `choices` array lands in the
+  same rung) —, the content was not parseable as JSON, or an answer arrived without a
   numeric `confidence`.
 - `ANSWER_COUNT_MISMATCH` — the `answers` array's length ≠ the question count. Too many
   answers misalign the question order just as badly as too few, so both directions throw.
@@ -93,8 +94,10 @@ Checked against the installed `openai` 6.49.0 types (`resources/chat/completions
   The `ANSWERS_SCHEMA` body also already meets strict mode's all-properties-in-`required` rule,
   so nothing was added for OpenAI.
 - The reply's `choices` is typed **present** with `message.content: string | null`; the slice
-  reads both as optional, and the `MALFORMED_ANSWER` handling above is what makes that wider
-  read safe.
+  reads `choices` and `message` as optional and pins `content` to `string`, so an absent or
+  `null` content reaches the adapter as the same runtime gap — the `MALFORMED_ANSWER` rung
+  above is what makes that safe (null is caught by the same `== null` check, before
+  `JSON.parse(null)` could read as an empty `answers` array).
 
 ## Surface
 

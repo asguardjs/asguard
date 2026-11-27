@@ -8,8 +8,10 @@ import { AsguardAdapterError } from "./error";
  * `resources/shared.d.ts`): `response_format` accepts `ResponseFormatJSONSchema`
  * (`{ type: "json_schema", json_schema: { name, schema?, strict? } }` — this slice promises
  * the narrower `strict: boolean` / `schema: object` it actually sends), and the reply's
- * `choices` is typed present with `message.content: string | null`; the slice reads both as
- * optional, which the MALFORMED_ANSWER validation below makes the wider promise safe.
+ * `choices` is typed present with `message.content: string | null`; the slice reads `choices`
+ * and `message` as optional and pins `content` to `string`, so an absent OR null content
+ * (a refusal / content-filter reply) arrives as the same runtime gap — the
+ * MALFORMED_ANSWER rung below is what makes those reads safe.
  */
 export interface OpenAIDecisionsClient {
   chat: {
@@ -105,8 +107,9 @@ ${numbered}`;
  * unlike the native judge's calibrated `noul`. It is clamped into 0..1 and otherwise passed
  * through as-is, which is why `SUGGESTED_THRESHOLDS` above is tighter: the number has no
  * P(true) guarantee and skews high. An answer without a numeric `confidence`, reply content
- * that isn't valid JSON, or a reply with no `choices[0].message.content` at all (an empty
- * `choices` array included) is `MALFORMED_ANSWER`; an `answers` array of any length other
+ * that isn't valid JSON, or a reply with no `choices[0].message.content` at all (null —
+ * refusal or content-filter — and an empty `choices` array included) is `MALFORMED_ANSWER`;
+ * an `answers` array of any length other
  * than the question count is `ANSWER_COUNT_MISMATCH` (too many answers misalign the order
  * just as badly as too few). The validation ladder is the flash-lite judge's, line for line,
  * on a different wire shape — the ~30-line duplication across the two decisions packages is
@@ -147,8 +150,12 @@ export function createOpenAIDecisions(opts: OpenAIDecisionsOptions): DecisionPor
         response_format: { type: "json_schema", json_schema: { name: SCHEMA_NAME, strict: true, schema: ANSWERS_SCHEMA } },
       });
 
+      // `== null` on purpose, not `=== undefined`: the SDK types content as `string | null`,
+      // and a refusal or content-filter reply arrives as null — letting that reach
+      // JSON.parse(null) would read as an empty answers array and masquerade as a count
+      // mismatch instead of the malformed reply it is
       const raw = response.choices?.[0]?.message?.content;
-      if (raw === undefined) {
+      if (raw == null) {
         throw new AsguardAdapterError("MALFORMED_ANSWER", "reply carried no message content");
       }
       let parsed: unknown;

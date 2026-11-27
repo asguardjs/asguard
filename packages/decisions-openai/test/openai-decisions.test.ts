@@ -150,6 +150,27 @@ describe("createOpenAIDecisions", () => {
     });
   });
 
+  it("rejects a null message content with MALFORMED_ANSWER", async () => {
+    // the real SDK types content `string | null`, and a refusal or content-filter reply
+    // arrives as null — the cast is the point: it is exactly the wire shape the slice's
+    // `content?: string` does not admit, and the rung must catch it before JSON.parse(null)
+    // can masquerade as an empty answers array
+    const decisions = createOpenAIDecisions({
+      client: {
+        chat: {
+          completions: {
+            create: async () => ({
+              choices: [{ message: { content: null as unknown as string } }],
+            }),
+          },
+        },
+      },
+    });
+    await expect(decisions.ask(guardInput("hello"), QUESTIONS)).rejects.toMatchObject({
+      code: "MALFORMED_ANSWER",
+    });
+  });
+
   it("rejects an empty choices array with MALFORMED_ANSWER", async () => {
     // an empty `choices` must read as a missing answer exactly like a present-but-empty
     // message content does — same error, same code path
