@@ -1,0 +1,31 @@
+{
+  "name": "@triptip-org/asguard-decisions-google",
+  "version": "0.1.0",
+  "description": "Gemini decisions adapter for asguard — maps @google/genai onto asguard-core's DecisionPort",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit"
+  },
+  "dependencies": {
+    "@triptip-org/asguard-core": "*",
+    "@google/genai": "^3.6.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

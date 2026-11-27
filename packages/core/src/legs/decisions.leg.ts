@@ -1,0 +1,154 @@
+import {
+  REDIRECT_REASON,
+  type BandFields, type DecisionAnswer, type DecisionBand, type DecisionPort,
+  type GuardInput, type GuardLeg, type LegResult, type LoggerPort, type Modality,
+  type TopicGuardConfig, type Verdict, type VerdictAction,
+} from "../types";
+
+/**
+ * Greeting carve-out threshold (spec §cascade ⑥c: "p ≥ 0.8 or greeting ──▶ ALLOW"). No
+ * TopicGuardConfig field exists for it (16 fields, fixed), so the brief's literal 0.8 is a constant.
+ */
+const GREETING_ALLOW = 0.8;
+
+export interface DecisionsLegDeps {
+  decisions: DecisionPort;
+  config: TopicGuardConfig;
+  logger: LoggerPort;
+}
+
+/** Marker for the race loss (timer beat the port) — distinct from a port error in the log. */
+class DecisionTimeoutError extends Error {
+  constructor(timeoutMs: number) {
+    super(`decisions timed out after ${timeoutMs}ms`);
+    this.name = "DecisionTimeoutError";
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * L2b judge leg (design doc §cascade ⑥c): ONE port call per evaluate — the message plus the last
+ * `config.contextTurns` turns, scored against the consumer's three yes/no questions (Q1 in-scope,
+ * Q2 greeting, Q3 extraction).
+ *
+ * Calibration: Q1 ≥ llmAllow → allow; a greeting (Q2 ≥ 0.8) is allowed even with a low Q1 — the
+ * funnel never redirects benign small talk; Q1 ≤ llmBlock → redirect; the middle band abstains.
+ * Q3 is never read here: extraction is a signal for other layers, not this verdict.
+ *
+ * The calibrated band (`bands.decisionsBand`) is derived from the thresholds alone, so it reads as
+ * the raw Q1 band even when the carve-out flips the action.
+ *
+ * Escalation is context-dependent, so nothing here is ever cached. Failure modes never take chat
+ * down: any error, timeout, or malformed response fails open (ALLOW + flagged + logger.error).
+ */
+export class DecisionsLeg implements GuardLeg {
+  readonly name = "decisions";
+  readonly modality: Modality = "text";
+
+  constructor(private readonly deps: DecisionsLegDeps) {}
+
+  supports(input: GuardInput): boolean {
+    return input.modality === this.modality;
+  }
+
+  async evaluate(input: GuardInput): Promise<LegResult> {
+    const startedAt = Date.now();
+    try {
+      const answers = await this.ask(input);
+      const p = answers[0]?.p;
+      if (p === undefined) {
+        // a response without Q1 is a broken port, not a calibrated 0 → fail-open below
+        throw new Error(`decisions port returned no in-scope answer (${answers.length} answers)`);
+      }
+      const bands = this.bands(p);
+      return { verdict: this.decide(p, answers[1]?.p ?? 0, Date.now() - startedAt, bands), bands };
+    } catch (err) {
+      return this.failOpen(input, startedAt, err);                 // evaluate() never throws
+    }
+  }
+
+  /** Thresholds on p only — the greeting carve-out changes the action, never the band. */
+  private bands(p: number): BandFields {
+    const band: DecisionBand =
+      p >= this.deps.config.llmAllow ? "allow"
+      : p <= this.deps.config.llmBlock ? "redirect"
+      : "abstain";
+    return { decisionsP: p, decisionsBand: band };
+  }
+
+  /** Q1 confident, or a greeting (which outranks a low Q1); confident out-of-scope redirects; else abstain. */
+  private decide(p: number, greetingP: number, latencyMs: number, bands: BandFields): Verdict | undefined {
+    if (p >= this.deps.config.llmAllow || greetingP >= GREETING_ALLOW) {
+      // confidence reports the in-scope probability so the verdict and bands.decisionsP agree
+      return this.verdict("allow", p, latencyMs, bands, false);
+    }
+    if (p <= this.deps.config.llmBlock) {
+      return this.verdict("redirect", 1 - p, latencyMs, bands, false, REDIRECT_REASON);
+    }
+    return undefined;   // middle band — abstain and let the orchestrator decide
+  }
+
+  private verdict(
+    action: VerdictAction,
+    confidence: number,
+    latencyMs: number,
+    bands: BandFields,
+    flagged: boolean,
+    reason?: string,
+  ): Verdict {
+    return {
+      action, confidence, leg: this.name, modality: this.modality, latencyMs, flagged, bands,
+      ...(reason === undefined ? {} : { reason }),
+    };
+  }
+
+  /**
+   * ONE call per evaluate: slice the context to the last `config.contextTurns` turns (oldest first
+   * preserved) and pass the consumer's questions array by reference — never copied, never mutated.
+   */
+  private async ask(input: GuardInput): Promise<DecisionAnswer[]> {
+    const turns = input.contextTurns;
+    const maxTurns = this.deps.config.contextTurns;
+    const escalated: GuardInput = {
+      ...input,
+      // a configured 0 must mean "no context": slice(-0) === slice(0) would hand the judge
+      // the WHOLE history instead of none of it — hence the explicit empty-list branch
+      contextTurns:
+        turns === undefined ? undefined
+        : maxTurns <= 0 ? []
+        : turns.slice(-maxTurns),
+    };
+    const call = this.deps.decisions.ask(escalated, this.deps.config.questions);
+    // explicit union: TS 7 widens the boolean literal away, which breaks the discriminant
+    const settled = await Promise.race<
+      { timedOut: false; answers: DecisionAnswer[] } | { timedOut: true }
+    >([
+      call.then((answers) => ({ timedOut: false as const, answers })),
+      sleep(this.deps.config.timeoutDecisionsMs).then(() => ({ timedOut: true as const })),
+    ]);
+    if (settled.timedOut) throw new DecisionTimeoutError(this.deps.config.timeoutDecisionsMs);
+    return settled.answers;
+  }
+
+  /** Fail-open is a design constant (§cascade ⑥): a broken guard must never take chat down. */
+  private failOpen(input: GuardInput, startedAt: number, err: unknown): LegResult {
+    const timedOut = err instanceof DecisionTimeoutError;
+    this.deps.logger.error("decisions leg failed open — allowing", {
+      leg: this.name,
+      modality: input.modality,
+      timedOut,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    return {
+      verdict: {
+        action: "allow",
+        confidence: 0,
+        leg: this.name,
+        modality: this.modality,
+        latencyMs: Date.now() - startedAt,
+        flagged: true,
+      },
+    };
+  }
+}

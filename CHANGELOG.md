@@ -1,0 +1,118 @@
+# Changelog
+
+All notable changes to the asguard packages are documented here. The format
+follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the packages
+version together (Monorepo-wide versions, semver).
+
+## [0.1.0] — 2026-11-27
+
+First release of the guardrail cascade: the core library and the four MVP
+provider adapters. Everything in this release ships behind injectable ports —
+the core has **zero runtime dependencies**.
+
+### Added — `@triptip-org/asguard-core`
+
+- The tiered cascade behind one `check()` call per user turn:
+  **embedding fast path** (`EmbedTextLeg` — per-cluster centroids, cosine
+  scoring, margin anti-tie rule, short-message rule, verdict LRU cache) →
+  **decision leg** (`DecisionsLeg` — calibrated yes/no bands over the message
+  plus the last N context turns, greeting carve-out) → **drift blocking**
+  (identity-keyed consecutive-deflect streak, configurable block window).
+- Orchestrator with three modes: `shadow` (default — every verdict logged,
+  nothing blocks, deflects converted to allow + `flagged` with
+  `signals.originalAction` preserved), `enforce`, `disabled`. Mode resolution
+  is TTL-cached with fail-open fallback to the configured default.
+- The injectable port surface: `EmbeddingPort`, `DecisionPort`,
+  `AnchorStore`, `ModeStore`, `DriftStore`, `VerdictSink`, `LoggerPort`.
+- Fail-open totality: port errors, timeouts, leg throws, sink rejections,
+  mode-store failures and malformed input all resolve to a verdict (never
+  throw out of `check()`), each pinned by tests — including a test that fails
+  if the outer safety net is deleted.
+- Scripted verdict constants (`REDIRECT_REASON`, `BLOCK_REASON`) — refusal
+  reasons are fixed, never generated.
+- `DEFAULT_CONFIG` with the provisional calibration (τ 0.82/0.82, margin 0.15,
+  judge bands 0.8/0.3, drift 3/24h, timeouts 300/1500ms), deep-frozen;
+  `thresholdsByAgent` + `resolveThresholds` for per-agent overrides.
+- End-to-end test over the design's canonical cases (fast-path allow, embed
+  redirect, context escalation, drift block on the third deflect, non-ASCII
+  content, shadow conversion).
+
+### Added — `@triptip-org/asguard-embeddings-google`
+
+- `createGeminiEmbedding`: `gemini-embedding-001` at 768 dims with
+  `CLASSIFICATION` task type (pinned defaults), L2-normalized output,
+  `${model}@${dims}/${taskType}` space identity (`modelVersion`), batch
+  `embedMany`, injected-client-or-apiKey construction.
+
+### Added — `@triptip-org/asguard-embeddings-openai`
+
+- `createOpenAIEmbedding`: `text-embedding-3-small` at 1536 dims (configurable
+  via the `dimensions` parameter), normalizes the upstream's non-unit vectors,
+  dims-keyed `modelVersion`, native array batching.
+
+### Added — `@triptip-org/asguard-decisions-google`
+
+- `createGeminiDecisions`: native `gemini-decision-1` judge. Maps
+  `p = noul` — the API's **calibrated P(true)** — and deliberately ignores
+  `confidence` (`max(noul, 1 − noul)`, direction-blind), with a test that
+  rejects a `confidence`-only reply so the mapping cannot be "simplified".
+  Verbatim question forwarding; context turns oldest-first as flat
+  `TextContent` blocks (shape verified against the installed SDK types).
+
+### Added — `@triptip-org/asguard-decisions-openai`
+
+- `createOpenAIDecisions`: strict `json_schema` structured-output judge on
+  `gpt-4.1-mini`, same validation ladder and uncalibrated thresholds
+  (`llmAllow` 0.85 / `llmBlock` 0.2 — self-reported confidence skews high),
+  null-content rung for refusal replies.
+
+### Added — all adapters (shared posture)
+
+- Injected-client-or-apiKey construction: tests and consumers can inject a
+  minimal structural client slice; the SDK loads lazily (ESM-typed SDKs under
+  a CJS package) and never when a client is injected.
+- `MISSING_CREDENTIALS` at construction (trim-checked) — a missing or
+  empty key is a configuration error and fails loud at boot, never as a
+  runtime failure the cascade would fail open on.
+- Typed `AsguardAdapterError` ladders; adapters throw, the core fails open.
+  No retry, no caching, no raw-text logging in any adapter.
+- Per-judge `SUGGESTED_THRESHOLDS` exports (calibration-pending).
+- README per package, including the load-bearing invariants (`p = noul`,
+  normalization, `modelVersion` identity).
+
+### Added — repository
+
+- CI: `ci-pr` verifies every pull request; `ci-main` verifies every push to
+  `main` — build, strict typecheck (including tests), and the full test suite
+  on Node 22 and 24.
+- Root README with logo, status chips, installation and a full quick start;
+  per-package READMEs.
+- `typecheck` npm script; per-package `tsconfig.test.json` so test code is
+  type-checked.
+
+### Security & posture
+
+- `engines: >=22` (required by `@google/genai` 3.x; Node 20 is EOL).
+- No content leaves the caller except to the configured providers: verdicts
+  carry actions, scores and band fields — never message text.
+- The only error adapters throw at boot is configuration-shaped
+  (`MISSING_CREDENTIALS`); runtime errors always resolve through the core's
+  fail-open policy.
+
+### Limits (what this release does not include yet)
+
+- **No storage implementation.** `AnchorStore`, `ModeStore`, `DriftStore` and
+  `VerdictSink` must be implemented by the consumer (in-memory implementations
+  work; the pgvector reference store is a planned package).
+- **No starter anchor corpora.** Consumers seed their own labeled exemplars;
+  ready-made anchor packs are a planned feature.
+- **No framework integration.** The NestJS module (`forRoot`/DI) is planned;
+  today the guard is wired by hand.
+- **Provisional thresholds.** All calibration values are starting points; the
+  benchmark harness and telemetry-based calibration come later.
+- **Text modality only** for the shipped legs; the port surface already
+  carries `modality` for future multimodal legs.
+- **Unpublished.** Packages are not on a registry yet; consume the repository
+  directly until private-phase publishing (GitHub Packages) lands.
+
+[0.1.0]: https://github.com/triptip-org/asguard/pull/1
