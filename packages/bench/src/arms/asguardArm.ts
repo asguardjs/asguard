@@ -92,7 +92,7 @@ export interface AsguardArmWiring {
   judgeThresholdRecord: Readonly<{ llmAllow: number; llmBlock: number }>;
 }
 
-// ─── bench/config.json (Task 8 pins the shape; read tolerantly until it lands) ───
+// ─── bench/config.json (the committed config; the RUNNER requires it — this loader is the tolerant module surface) ───
 
 interface BenchConfigFile {
   scopeStatement?: unknown;
@@ -104,9 +104,13 @@ interface BenchConfigFile {
 
 /**
  * Candidates are cwd-relative because the runner is invoked either from the repo root or from
- * packages/bench; `ASGUARD_BENCH_CONFIG` overrides both. A missing, unreadable, or malformed
- * file is not an error: the benchmark must run on core's calibrated trio rather than refuse to
- * start while the config does not exist yet.
+ * packages/bench; `ASGUARD_BENCH_CONFIG` overrides both. The loader stays tolerant — a
+ * missing, unreadable, or malformed file falls through to the fallback trio below — because
+ * this module surface (the wiring tests, `loadJudgeQuestions`) must work without the file.
+ * The LIVE path is not: the runner refuses a missing `bench/config.json` outright
+ * (`readBenchConfig` in src/run.ts), because the committed config IS the benchmark
+ * definition — a degraded run would judge with fallback questions that phrase the same scope
+ * in different words and report n/a cost, while still writing an official-looking report.
  */
 const CONFIG_CANDIDATES = ["bench/config.json", "../../bench/config.json"];
 
