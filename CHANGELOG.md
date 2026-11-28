@@ -6,6 +6,13 @@ version together (Monorepo-wide versions, semver).
 
 ## Unreleased
 
+### Added — `@triptip-org/asguard`
+
+- **The simple front door**: `createAsguard({ apiKey, scope, anchors, mode })` — one async
+  call arms the full cascade with Gemini providers, in-memory stores, console
+  telemetry and shadow-mode defaults. Compose-your-own remains available via
+  `@triptip-org/asguard-core`.
+
 ### Added — `@triptip-org/asguard-bench`
 
 - A benchmark harness for the "Beats Good Enough" bar: the asguard cascade measured

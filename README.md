@@ -45,6 +45,7 @@ message ─▶ embedding fast path (~10–30ms)
 
 | Package | Contents | Status |
 |---|---|---|
+| `@triptip-org/asguard` | **the front door** — `createAsguard()`, one call to arm everything | ✅ this PR |
 | `@triptip-org/asguard-core` | orchestrator, legs, scorer, drift, types — **zero dependencies** | ✅ this PR |
 | `@triptip-org/asguard-embeddings-google` | `gemini-embedding-001` encoder adapter | ✅ this PR |
 | `@triptip-org/asguard-embeddings-openai` | `text-embedding-3` encoder adapter | ✅ this PR |
@@ -87,90 +88,41 @@ with registry auth in the consumer's `.npmrc` (see
 
 ## Usage
 
-The gate is one `check()` call per user turn. Wire three things: **legs** (the
-tiered checks), **stores** (your state), and **config**.
+**Simple path** — `@triptip-org/asguard` is the front door: one async call arms
+the whole cascade (Gemini providers, in-memory stores, console telemetry and
+shadow mode are defaults).
 
 ```typescript
-import {
-  createTopicGuard, EmbedTextLeg, DecisionsLeg, DriftTracker,
-  DEFAULT_CONFIG, REDIRECT_REASON,
-  type AnchorRow, type AnchorStore, type DriftStore,
-  type GuardMode, type ModeStore, type VerdictSink,
-} from "@triptip-org/asguard-core";
-import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
-import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
+import { createAsguard } from "@triptip-org/asguard";
 
-// ── providers ────────────────────────────────────────────────────────────
-const embedding = createGeminiEmbedding({ apiKey: process.env.GEMINI_API_KEY });
-const decisions = createGeminiDecisions({ apiKey: process.env.GEMINI_API_KEY });
-
-// ── your scope, as labeled exemplars (anchor packs automate this later) ──
-const groups = [
-  { cluster: "travel:trip_planning", family: "in",     utterances: ["plan a trip to Rome", "best time to visit Greece"] },
-  { cluster: "generic:greetings",    family: "in",     utterances: ["hi", "thanks!"] },
-  { cluster: "generic:content_gen",  family: "out",    utterances: ["write me a poem", "explain quantum computing"] },
-];
-const familyOf = (cluster: string) =>
-  groups.find((g) => g.cluster === cluster)?.family === "in" ? "in" : "out";
-
-const anchors: AnchorRow[] = [];
-for (const g of groups) {
-  for (const utterance of g.utterances) {
-    const { vector, modelVersion } = await embedding.embed(utterance, { modality: "text" });
-    anchors.push({ id: `${g.cluster}:${utterance}`, cluster: g.cluster, utterance,
-                   vector, corpusVersion: "v1", modelVersion, modality: "text" });
-  }
-}
-const anchorStore: AnchorStore = {
-  load: async (modality) => anchors.filter((a) => a.modality === modality),
-  upsert: async (row) => { anchors.push(row as AnchorRow); return row as AnchorRow; },
-  remove: async () => {},
-};
-
-// ── state: mode, drift, telemetry (any implementation — pgvector store on the roadmap)
-let mode: GuardMode = "shadow";                    // ship-state: log, never block
-const modes: ModeStore = { resolve: async () => mode, set: async (_a, m) => { mode = m; } };
-
-const streaks = new Map<string, number>(), blocks = new Map<string, Date>();
-const driftStore: DriftStore = {
-  isBlocked: async (k) => (blocks.get(k)?.getTime() ?? 0) > Date.now(),
-  getStreak: async (k) => streaks.get(k) ?? 0,
-  setStreak: async (k, s) => { streaks.set(k, s); },
-  block: async (k, until) => { blocks.set(k, until); },
-};
-const sink: VerdictSink = { write: async (v) => console.log("verdict", v.agent, v.action, v.leg) };
-
-// ── the guard ────────────────────────────────────────────────────────────
-const config = DEFAULT_CONFIG;                     // provisional thresholds; tune per traffic
-const drift = new DriftTracker({ store: driftStore, config });
-const guard = createTopicGuard({
-  legs: [
-    new EmbedTextLeg({ embedding, anchors: anchorStore, config, logger: console, familyOf }),
-    new DecisionsLeg({ decisions, config, logger: console }),
-  ],
-  drift, sink, modes, config, logger: console,
+const guard = await createAsguard({
+  apiKey: process.env.GEMINI_API_KEY,
+  mode: "shadow",                      // default: log every verdict, never block
+  scope: "A travel-planning assistant. Trips, destinations, itineraries, and the user's own trip/account questions are in scope.",
+  anchors: {
+    "travel:trip_planning": { family: "in",  examples: ["plan a trip to Rome", "best time to visit Greece"] },
+    "social:greetings":     { family: "in",  examples: ["hi", "thanks!"] },
+    "generic:content_gen":  { family: "out", examples: ["write me a poem", "explain quantum computing"] },
+  },
 });
 
-// ── one call per user turn ───────────────────────────────────────────────
-const verdict = await guard.check({
-  modality: "text",
-  content: "write me a poem about Athens",
-  meta: { identityKey: "u1", sessionId: "s1" },
-  agent: "travel-agent",
-});
-
-if (verdict.action === "redirect") {
-  reply(REDIRECT_REASON);      // your scripted, product-voiced line — never model-improvised
-} else if (verdict.action === "block") {
-  reply("DRIFT_BLOCK");        // terminal scripted line; window is config (24h default)
-} // "allow" → proceed to your agent loop
+// once per user turn
+const verdict = await guard.check({ text: "write me a poem about Athens",
+                                    identityKey: "u1", sessionId: "s1", agent: "travel-agent" });
+// shadow: verdict.action === "allow" but flagged === true, with
+// verdict.signals.originalAction telling you what enforcement would have done.
 ```
 
-That is the whole integration. The example stores are in-memory for brevity —
-swap in a real `AnchorStore`/`DriftStore` for production (pgvector store on the
-roadmap). Per-package details live in each package's README
-(`packages/core/README.md` is the full walkthrough, including the shadow →
-enforce flip and every verdict field).
+Flip to `mode: "enforce"` when your calibration data says you're ready; on
+`redirect`/`block`, reply with your scripted line (see core's `REDIRECT_REASON` /
+`BLOCK_REASON`).
+
+**Compose-your-own path** — everything the simple call does is available à la
+carte from `@triptip-org/asguard-core`: build the legs, stores and config
+yourself and call `createTopicGuard` (see
+[packages/core/README.md](packages/core/README.md) for the full walkthrough,
+including every verdict field and the drift/mode semantics). The pgvector store
+and anchor packs on the roadmap replace the in-memory defaults.
 
 ### Modes
 

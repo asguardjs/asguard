@@ -24,7 +24,7 @@ MAIN_ROOT="$(dirname "$_git_common")"
 MAIN_ROOT="${MAIN_ROOT:-$ASGUARD_ROOT}"
 TRIPTIP_DIR="${TRIPTIP_DIR:-$MAIN_ROOT/../triptip}"
 CONSUMERS="${ASGUARD_CONSUMERS:-services/agent-service}"
-PACKAGES=(core embeddings-google embeddings-openai decisions-google decisions-openai)
+PACKAGES=(asguard core embeddings-google embeddings-openai decisions-google decisions-openai)
 
 echo "── key ──────────────────────────────────────────────────────────────"
 # Resolution order (first hit wins):
