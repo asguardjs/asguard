@@ -1,7 +1,7 @@
 {
   "name": "@triptip-org/asguard-decisions-google",
-  "version": "0.1.7",
-  "description": "Gemini decisions adapter for asguard \u2014 maps @google/genai onto asguard-core's DecisionPort",
+  "version": "0.1.8",
+  "description": "Gemini decisions adapter for asguard — maps @google/genai onto asguard-core's DecisionPort",
   "license": "MIT",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
