@@ -31,3 +31,6 @@ packages/bench/results/raw/
 
 # local-only planning/spec docs (never commit)
 docs/
+
+# GitHub Packages key (never commit)
+.npmrc
