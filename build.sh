@@ -17,29 +17,54 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 ASGUARD_ROOT="$(pwd)"
-TRIPTIP_DIR="${TRIPTIP_DIR:-$ASGUARD_ROOT/../triptip}"
+# The real repo root, even from a linked worktree (../client and ../triptip are
+# siblings of the MAIN checkout, not of a .claude/worktrees/* path).
+_git_common="$(cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+MAIN_ROOT="$(dirname "$_git_common")"
+MAIN_ROOT="${MAIN_ROOT:-$ASGUARD_ROOT}"
+TRIPTIP_DIR="${TRIPTIP_DIR:-$MAIN_ROOT/../triptip}"
 CONSUMERS="${ASGUARD_CONSUMERS:-services/agent-service}"
 PACKAGES=(core embeddings-google embeddings-openai decisions-google decisions-openai)
 
 echo "── key ──────────────────────────────────────────────────────────────"
-if [ -z "${GITHUB_PACKAGES_TOKEN:-}" ] && [ ! -f .npmrc ]; then
-  echo "ERROR: no GitHub Packages token found."
-  echo "asguard publishes to and installs from npm.pkg.github.com — the key must"
-  echo "stay out of git. Provide it one of two ways:"
-  echo "  1. export GITHUB_PACKAGES_TOKEN=<PAT with write:packages>"
-  echo "     (this script generates ./.npmrc from .npmrc.example — gitignored)"
-  echo "  2. cp .npmrc.example .npmrc   # then paste your PAT into it"
-  exit 1
-fi
-if [ -n "${GITHUB_PACKAGES_TOKEN:-}" ]; then
-  # regenerate only when the file is absent or still holds no real token
-  if [ ! -f .npmrc ] || ! grep -q "_authToken" .npmrc; then
-    sed "s|\${GITHUB_PACKAGES_TOKEN}|${GITHUB_PACKAGES_TOKEN}|" \
-      < .npmrc.example > .npmrc
-    echo "generated .npmrc from .npmrc.example (gitignored — never commit)"
+# Resolution order (first hit wins):
+#   1. ./.npmrc                 — asguard-local copy (gitignored, already sourced)
+#   2. $TRIPTIP_DIR/.npmrc      — triptip monorepo root
+#   3. $TRIPTIP_DIR/client/.npmrc — triptip client dir (has the PAT)
+#   4. ../client/.npmrc         — sibling client spelling
+#   5. ~/.npmrc                 — ambient global auth
+#   6. $GITHUB_PACKAGES_TOKEN   — generated from .npmrc.example
+# Only the two GitHub-Packages lines are carried into ./.npmrc (gitignored) —
+# never a source file's default-registry override.
+KEY_LINE_SCOPE='@triptip-org:registry='
+KEY_LINE_TOKEN='//npm.pkg.github.com/:_authToken='
+if [ -f .npmrc ] && grep -q "$KEY_LINE_TOKEN" .npmrc; then
+  echo "key: ./.npmrc (gitignored, already sourced)"
+else
+  SOURCED_FROM=""
+  for candidate in "$TRIPTIP_DIR/.npmrc" "$TRIPTIP_DIR/client/.npmrc" \
+                   "$MAIN_ROOT/../client/.npmrc" "$MAIN_ROOT/../.npmrc" "$HOME/.npmrc"; do
+    if [ -f "$candidate" ] && grep -q "$KEY_LINE_TOKEN" "$candidate"; then
+      { grep "^$KEY_LINE_SCOPE" "$candidate" || echo "${KEY_LINE_SCOPE}https://npm.pkg.github.com"; } > .npmrc
+      grep "^$KEY_LINE_TOKEN" "$candidate" >> .npmrc
+      SOURCED_FROM="$candidate"
+      break
+    fi
+  done
+  if [ -z "$SOURCED_FROM" ] && [ -n "${GITHUB_PACKAGES_TOKEN:-}" ]; then
+    sed "s|\${GITHUB_PACKAGES_TOKEN}|${GITHUB_PACKAGES_TOKEN}|" < .npmrc.example > .npmrc
+    SOURCED_FROM="GITHUB_PACKAGES_TOKEN (generated from .npmrc.example)"
   fi
+  if [ -z "$SOURCED_FROM" ]; then
+    echo "ERROR: no GitHub Packages token found."
+    echo "Looked in: ./.npmrc, \$TRIPTIP_DIR/.npmrc, \$TRIPTIP_DIR/client/.npmrc,"
+    echo "           ../client/.npmrc, ~/.npmrc — and \$GITHUB_PACKAGES_TOKEN is unset."
+    echo "Fix: paste a PAT with write:packages into one of those .npmrc files,"
+    echo "or export GITHUB_PACKAGES_TOKEN."
+    exit 1
+  fi
+  echo "key: ./.npmrc (gitignored) — sourced from $SOURCED_FROM"
 fi
-echo "key: ./.npmrc (gitignored)"
 
 echo "── build ────────────────────────────────────────────────────────────"
 npm run build
