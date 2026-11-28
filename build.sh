@@ -96,6 +96,18 @@ done
 # (e.g. the client repo's) cannot see agent-service's packages, and GitHub
 # Packages masks that as a 404.
 cd "$TRIPTIP_DIR"
+
+# Scoped routing: without this line npm resolves brand-new @triptip-org/*
+# packages against registry.npmjs.org (existing deps survive on lockfile-pinned
+# GPR URLs — new ones don't have that luxury). Creates $TRIPTIP_DIR/.npmrc
+# (gitignored by the triptip root) from the operator's ambient npmrc + the line.
+if [ ! -f "$TRIPTIP_DIR/.npmrc" ]; then
+  if [ -f "$HOME/.npmrc" ]; then cp "$HOME/.npmrc" "$TRIPTIP_DIR/.npmrc"; else cp .npmrc "$TRIPTIP_DIR/.npmrc"; fi
+fi
+grep -q "@triptip-org:registry=" "$TRIPTIP_DIR/.npmrc" || \
+  echo "@triptip-org:registry=https://npm.pkg.github.com" >> "$TRIPTIP_DIR/.npmrc"
+echo "routing: $TRIPTIP_DIR/.npmrc routes @triptip-org/* to GitHub Packages"
+
 WS_ARGS=()
 for consumer in $CONSUMERS; do WS_ARGS+=(--workspace "$consumer"); done
 echo "installing into workspace(s): $CONSUMERS …"
