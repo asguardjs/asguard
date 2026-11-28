@@ -86,6 +86,18 @@ with registry auth in the consumer's `.npmrc` (see
 //npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}
 ```
 
+## Try it in 30 seconds
+
+No code, no key needed for the toy mode:
+
+```bash
+npx asguard-playground --mock
+```
+
+Type messages, watch verdict boxes, flip modes with `/mode enforce` — the full
+cascade in your terminal. With `GEMINI_API_KEY` set, drop the flag for the real
+judge. (Details: [packages/asguard/README.md](packages/asguard/README.md).)
+
 ## Usage
 
 **Simple path** — `@triptip-org/asguard` is the front door: one async call arms

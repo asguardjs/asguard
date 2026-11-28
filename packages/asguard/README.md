@@ -1,0 +1,43 @@
+# @triptip-org/asguard
+
+> asguard's simple front door — one call to arm the whole cascade.
+
+```typescript
+import { createAsguard } from "@triptip-org/asguard";
+
+const guard = await createAsguard({
+  apiKey: process.env.GEMINI_API_KEY,
+  mode: "shadow",   // default: log every verdict, never block
+  scope: "A travel-planning assistant. Trips and the user's own trip/account questions are in scope.",
+  anchors: {
+    "travel:trip_planning": { family: "in",  examples: ["plan a trip to Rome", "best time to visit Greece"] },
+    "social:greetings":     { family: "in",  examples: ["hi", "thanks!"] },
+    "generic:content_gen":  { family: "out", examples: ["write me a poem", "explain quantum computing"] },
+  },
+});
+
+// once per user turn
+const verdict = await guard.check({ text: "write me a poem", identityKey: "u1", agent: "my-agent" });
+// shadow default: the agent still answers; verdict.flagged + verdict.signals.originalAction
+// tell you what enforcement would have done.
+```
+
+What the one call does: wires the Gemini embedding + decision-judge adapters,
+embeds your anchor exemplars once, builds in-memory stores (drift, mode,
+telemetry) and arms the full cascade with calibration-pending defaults.
+Everything remains swappable via core's ports (see
+[packages/core/README.md](../core/README.md)) — the stores, the thresholds,
+the mode.
+
+## Playground
+
+Experiment without writing code — interactive REPL, verdict boxes, mode
+flipping, scope re-stating. Needs `GEMINI_API_KEY` for the real judge, or
+`--mock` for a toy classifier with no key and no network:
+
+```bash
+npx asguard-playground          # live judge
+npx asguard-playground --mock   # toy classifier, instant
+```
+
+Commands: `/mode <shadow|enforce>`, `/scope <text>`, `/anchors`, `/help`, `/exit`.

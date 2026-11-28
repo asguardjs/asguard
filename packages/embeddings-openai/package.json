@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard-embeddings-openai",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "OpenAI embedding adapter for asguard — maps the openai SDK onto asguard-core's EmbeddingPort",
   "license": "MIT",
   "main": "dist/index.js",

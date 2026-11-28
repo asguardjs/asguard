@@ -24,7 +24,9 @@ MAIN_ROOT="$(dirname "$_git_common")"
 MAIN_ROOT="${MAIN_ROOT:-$ASGUARD_ROOT}"
 TRIPTIP_DIR="${TRIPTIP_DIR:-$MAIN_ROOT/../triptip}"
 CONSUMERS="${ASGUARD_CONSUMERS:-services/agent-service}"
-PACKAGES=(asguard core embeddings-google embeddings-openai decisions-google decisions-openai)
+# Full package-name suffixes after "@triptip-org/". Directory = the name with the
+# leading "asguard-" stripped (the umbrella package "asguard" lives in packages/asguard).
+NAMES=(asguard asguard-core asguard-embeddings-google asguard-decisions-google asguard-decisions-openai)
 
 echo "── key ──────────────────────────────────────────────────────────────"
 # Resolution order (first hit wins):
@@ -73,9 +75,10 @@ echo "── version + publish ────────────────�
 # repeatable integration: each run bumps the patch version (npm publish
 # refuses to republish the same version). Bumps stay uncommitted — the
 # operator commits them (or reverts) after the run.
-for p in "${PACKAGES[@]}"; do
-  echo "publishing @triptip-org/asguard-$p …"
-  (cd "packages/$p" && npm version patch --no-git-tag-version && npm publish)
+for name in "${NAMES[@]}"; do
+  dir="packages/$name"; [ "$name" = "asguard" ] || dir="packages/${name#asguard-}"
+  echo "publishing @triptip-org/$name …"
+  (cd "$dir" && npm version patch --no-git-tag-version && npm publish)
 done
 
 echo "── install into Triptip ─────────────────────────────────────────────"
@@ -85,8 +88,8 @@ if [ ! -d "$TRIPTIP_DIR" ]; then
   exit 1
 fi
 PKG_ARGS=()
-for p in "${PACKAGES[@]}"; do
-  PKG_ARGS+=("@triptip-org/asguard-$p@latest")
+for name in "${NAMES[@]}"; do
+  PKG_ARGS+=("@triptip-org/$name@latest")
 done
 # Install from the monorepo ROOT with npm workspaces (--workspace) — Triptip's
 # root package.json declares workspaces, so deps hoist to root node_modules and

@@ -8,6 +8,12 @@ version together (Monorepo-wide versions, semver).
 
 ### Added — `@triptip-org/asguard`
 
+- **Playground** — `npx asguard-playground`: an interactive REPL that arms the
+  cascade and prints verdict boxes (action, leg, confidence, bands, shadow
+  intent) per message. `--mock` runs a toy classifier with no key and no
+  network; `/mode`, `/scope`, `/anchors` commands for live experimentation.
+  Works with the real Gemini judge when `GEMINI_API_KEY` is set.
+
 - **The simple front door**: `createAsguard({ apiKey, scope, anchors, mode })` — one async
   call arms the full cascade with Gemini providers, in-memory stores, console
   telemetry and shadow-mode defaults. Compose-your-own remains available via
