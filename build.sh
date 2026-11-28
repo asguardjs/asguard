@@ -88,16 +88,21 @@ PKG_ARGS=()
 for p in "${PACKAGES[@]}"; do
   PKG_ARGS+=("@triptip-org/asguard-$p@latest")
 done
-# NOTE: no global --registry flag (common's script uses one) — the scoped
-# registry line in .npmrc routes @triptip-org/* to GitHub Packages while
-# everything else in the consumer keeps resolving from npmjs. The token
-# reaches the install via NPM_CONFIG_USERCONFIG pointing at the same file.
+# Install from the monorepo ROOT with npm workspaces (--workspace) — Triptip's
+# root package.json declares workspaces, so deps hoist to root node_modules and
+# every service resolves them by walking up. Auth: the operator's ambient
+# ~/.npmrc (the token that already installs agent-service's other GPR
+# packages). Do NOT override NPM_CONFIG_USERCONFIG here — a narrower token
+# (e.g. the client repo's) cannot see agent-service's packages, and GitHub
+# Packages masks that as a 404.
+cd "$TRIPTIP_DIR"
+WS_ARGS=()
+for consumer in $CONSUMERS; do WS_ARGS+=(--workspace "$consumer"); done
+echo "installing into workspace(s): $CONSUMERS …"
+npm install "${PKG_ARGS[@]}" "${WS_ARGS[@]}"
 for consumer in $CONSUMERS; do
-  echo "installing into $consumer …"
-  NPM_CONFIG_USERCONFIG="$ASGUARD_ROOT/.npmrc" \
-    npm install "${PKG_ARGS[@]}" --prefix "$TRIPTIP_DIR/$consumer"
   echo "building $consumer …"
-  npm run build --prefix "$TRIPTIP_DIR/$consumer"
+  npm run build --workspace "$consumer"
 done
 
 echo "── done ─────────────────────────────────────────────────────────────"
