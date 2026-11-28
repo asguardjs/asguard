@@ -65,13 +65,19 @@ export function createGeminiDecisions(opts: GeminiDecisionsOptions): DecisionPor
 
   const model = opts.model ?? DEFAULT_MODEL;
 
+  // PINNED to v1beta: the Decisions API exists on v1alpha/v1beta only —
+  // genai 3.6.1 defaults AIza clients to v1, where /v1/decisions 404s with
+  // an HTML body (found live: the model is listed, the key works, only the
+  // surface is missing). The injected-client path bypasses construction, so
+  // operators bringing their own client must set the version themselves.
+  const httpOptions = { apiVersion: "v1beta" };
   // resolved at most once; an injected client is returned untouched, so the SDK is never
   // even loaded when the caller brought its own client
   let sdkDecisions: Promise<GeminiDecisionsClient["decisions"]> | undefined;
   const resolveDecisions = (): Promise<GeminiDecisionsClient["decisions"]> => {
     if (opts.client !== undefined) return Promise.resolve(opts.client.decisions);
     sdkDecisions ??= import("@google/genai").then(({ GoogleGenAI }) =>
-      new GoogleGenAI({ apiKey: opts.apiKey }).decisions as GeminiDecisionsClient["decisions"]);
+      new GoogleGenAI({ apiKey: opts.apiKey, httpOptions }).decisions as GeminiDecisionsClient["decisions"]);
     return sdkDecisions;
   };
 
