@@ -105,26 +105,31 @@ describePg("provisioning", () => {
     });
   });
 
-  it("missing pgvector fails loud but soft — { ok: false, error } naming vector, no throw", async () => {
-    if (NOEXT_URL === undefined) return; // loud skip line printed at module load
+  // Unset ASGUARD_PG_NOEXT_URL is a genuine SKIP, not a pass: the case must never inflate a
+  // green summary — vitest reports it as skipped, and the loud stdout line above still prints.
+  (NOEXT_URL === undefined ? it.skip : it)(
+    "missing pgvector fails loud but soft — { ok: false, error } naming vector, no throw",
+    async () => {
+      const noextUrl = NOEXT_URL as string; // the skip guard above guarantees it
 
-    const server = new Pool({ connectionString: NOEXT_URL, statement_timeout: 5000 });
-    try {
-      await server.query("DROP DATABASE IF EXISTS asguard_noext");
-      await server.query("CREATE DATABASE asguard_noext");
-
-      const noext = new Pool({ connectionString: withDb(NOEXT_URL, "asguard_noext"), statement_timeout: 5000 });
+      const server = new Pool({ connectionString: noextUrl, statement_timeout: 5000 });
       try {
-        // The await itself is the "no throw" proof: a rejection would fail this test loudly.
-        const result = await provisionStores(noext);
-        expect(result.ok).toBe(false);
-        if (!result.ok) expect(result.error).toContain("vector");
+        await server.query("DROP DATABASE IF EXISTS asguard_noext");
+        await server.query("CREATE DATABASE asguard_noext");
+
+        const noext = new Pool({ connectionString: withDb(noextUrl, "asguard_noext"), statement_timeout: 5000 });
+        try {
+          // The await itself is the "no throw" proof: a rejection would fail this test loudly.
+          const result = await provisionStores(noext);
+          expect(result.ok).toBe(false);
+          if (!result.ok) expect(result.error).toContain("vector");
+        } finally {
+          await noext.end();
+        }
       } finally {
-        await noext.end();
+        await server.query("DROP DATABASE IF EXISTS asguard_noext").catch(() => {});
+        await server.end();
       }
-    } finally {
-      await server.query("DROP DATABASE IF EXISTS asguard_noext").catch(() => {});
-      await server.end();
-    }
-  });
+    },
+  );
 });

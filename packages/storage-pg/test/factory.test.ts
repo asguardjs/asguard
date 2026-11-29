@@ -39,6 +39,7 @@ describe("createPgStores credentials", () => {
     expect(calls[0][0]).toContain("provisioning failed");
     const status = await stores.provision();
     expect(status.ok).toBe(false);
+    expect(calls).toHaveLength(1); // still one — provision() reports, it never logs
     await stores.close();
   });
 });
@@ -54,6 +55,7 @@ describePg("createPgStores", () => {
     const status = await stores.provision();
     expect(status.ok).toBe(false);
     if (!status.ok) expect(status.error.length).toBeGreaterThan(0);
+    expect(calls).toHaveLength(1); // still one — provision() reports, it never logs
     await stores.close();
   });
 
