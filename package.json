@@ -4,7 +4,7 @@
   "engines": { "node": ">=22" },
   "workspaces": ["packages/*"],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
+    "build": "npm run build --if-present -w @triptip-org/asguard-core && npm run build --if-present -w @triptip-org/asguard-embeddings-google && npm run build --if-present -w @triptip-org/asguard-embeddings-openai && npm run build --if-present -w @triptip-org/asguard-decisions-google && npm run build --if-present -w @triptip-org/asguard-decisions-openai && npm run build --if-present -w @triptip-org/asguard-bench && npm run build --if-present -w @triptip-org/asguard",
     "test": "npm test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present"
   }

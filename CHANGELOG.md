@@ -53,6 +53,14 @@ version together (Monorepo-wide versions, semver).
   fixing the unhandled `process.exit(1)` that failed the monorepo
   `npm test` whenever the playground was imported in tests.
 
+### Fixed — repository
+
+- **Workspace builds run in dependency order** — `npm run build` now chains the
+  per-package builds (core → adapters → bench → umbrella) instead of npm's
+  alphabetical `--workspaces` iteration, which built `asguard`/`bench` before
+  their dependencies' `dist/` existed and failed clean CI builds (Node 22 and
+  24) with `TS2307: Cannot find module '@triptip-org/asguard-core'`.
+
 ## [0.1.0] — 2026-11-27
 
 First release of the guardrail cascade: the core library and the four MVP
