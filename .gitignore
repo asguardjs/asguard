@@ -34,3 +34,7 @@ docs/
 
 # GitHub Packages key (never commit)
 .npmrc
+
+# vim swap files can carry .npmrc buffer contents (tokens)
+*.swp
+*.swo
