@@ -3,8 +3,8 @@ import { AsguardPgError } from "./error";
 /**
  * pgvector text literals, the one shape the extension accepts for a `vector` column:
  * `[v0,v1,…]` — values comma-joined with no spaces, wrapped in brackets. `fromPgVector`
- * (Task 7) inverts this with strip-brackets → split-comma → `Number`, so nothing here may
- * emit a separator a bare split on `,` would misread.
+ * inverts this with strip-brackets → split-comma → `Number`, so nothing here may emit a
+ * separator a bare split on `,` would misread.
  *
  * Values print via `shortestFloat32Text` rather than a bare `String(value)`: reading a
  * Float32Array element widens float32 to double, so `String` would emit
@@ -26,6 +26,21 @@ export function toPgVector(v: Float32Array): string {
   const parts: string[] = new Array(v.length);
   for (let i = 0; i < v.length; i++) parts[i] = shortestFloat32Text(v[i]);
   return `[${parts.join(",")}]`;
+}
+
+/**
+ * Parse a pgvector text literal — what Postgres hands back for a `vector` column read as
+ * text — into the Float32Array `toPgVector` rendered it from: strip the brackets, split on
+ * the commas, `Number` each element. Exactly-representable float32 values come back
+ * bit-identical; anything else comes back as close as float32 allows.
+ */
+export function fromPgVector(text: string): Float32Array {
+  const values = text
+    .replace(/^\[/, "")
+    .replace(/\]$/, "")
+    .split(",")
+    .map(Number);
+  return new Float32Array(values);
 }
 
 /**

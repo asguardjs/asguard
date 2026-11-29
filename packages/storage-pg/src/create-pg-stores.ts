@@ -3,6 +3,7 @@ import {
   createMemoryStores, type AnchorFilter, type GuardMode, type LoggerPort, type StoresBundle,
 } from "@triptip-org/asguard-core";
 import { AsguardPgError } from "./error";
+import { createPgAnchorStore } from "./pg-anchor-store";
 import { createPgDriftStore } from "./pg-drift-store";
 import { createPgModeStore } from "./pg-mode-store";
 import { provisionStores, type ProvisionResult } from "./schema";
@@ -72,16 +73,15 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
 
   const telemetry = opts.telemetry !== false;
 
-  // Memory references remain interim for exactly two fields — anchorStore and verdictSink
-  // (Tasks 7-8). Shipping them keeps the bundle complete (and the factory honest about it)
-  // from Task 4 onward, so wiring code that consumes a PgStores compiles unchanged; modes
-  // and drift are real pg stores as of Task 6.
-  const interim: StoresBundle = createMemoryStores({
-    anchorFilter: opts.anchorFilter,
-  });
+  // The verdict sink is the last interim memory reference (Task 8). Shipping it keeps the
+  // bundle complete (and the factory honest about it) from Task 4 onward, so wiring code
+  // that consumes a PgStores compiles unchanged; anchors are real pg as of Task 7, modes
+  // and drift as of Task 6.
+  const interim: StoresBundle = createMemoryStores();
 
   const stores: PgStores = {
     ...interim,
+    anchorStore: createPgAnchorStore(pool, { anchorFilter: opts.anchorFilter }),
     modeStore: createPgModeStore(pool, { defaultMode: opts.defaultMode }),
     driftStore: createPgDriftStore(pool),
     provision: () => provisionStores(pool, { telemetry }),

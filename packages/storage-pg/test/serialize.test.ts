@@ -1,6 +1,19 @@
 import { describe, it, expect } from "vitest";
 import { AsguardPgError } from "../src/error";
-import { assertUnitVector, toPgVector } from "../src/serialize";
+import { assertUnitVector, fromPgVector, toPgVector } from "../src/serialize";
+
+describe("fromPgVector", () => {
+  it("round-trips toPgVector — value-equals for exactly-representable fixtures, negative included", () => {
+    const v = new Float32Array([0.25, 0.5, 0.75, -1.5]);
+    expect(Array.from(fromPgVector(toPgVector(v)))).toEqual([0.25, 0.5, 0.75, -1.5]);
+  });
+
+  it("parses the literal shape pg hands back — brackets stripped, comma split, Float32Array out", () => {
+    const parsed = fromPgVector("[1,-2,3]");
+    expect(parsed).toBeInstanceOf(Float32Array);
+    expect(Array.from(parsed)).toEqual([1, -2, 3]);
+  });
+});
 
 describe("toPgVector", () => {
   it("renders a pgvector text literal — values comma-joined, no spaces, inside brackets", () => {

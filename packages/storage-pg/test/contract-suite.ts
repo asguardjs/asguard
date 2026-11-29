@@ -28,12 +28,25 @@ type AnchorInput = Omit<AnchorRow, "id"> & { id?: string };
 /** The corpus/model versions the filter cases write against; the filtered variant is built around them. */
 const FILTER = { modelVersion: "contract-m1", corpusVersion: "contract-c1" } as const;
 
+/**
+ * The valid anchor row every case writes: 768 dims (the storage plugin's embedding pin — a
+ * shorter row is not storable in a `vector(768)` column), unit length (‖v‖ = exactly 1), and
+ * `v[0] = 1` because 1 is exactly representable in float32, so a pg arm stores this
+ * bit-exactly. The memory arm ignores dims and norm — the guards are pg-store behavior, not
+ * reference behavior — so this fixture is valid for both arms.
+ */
+function fixtureVector(): Float32Array {
+  const vector = new Float32Array(768);
+  vector[0] = 1;
+  return vector;
+}
+
 /** A valid anchor row; `cluster` doubles as the case's unique key — every test reads its own rows back by it. */
 function anchorRow(cluster: string, overrides: Partial<AnchorInput> = {}): AnchorInput {
   return {
     cluster,
     utterance: `contract row — ${cluster}`,
-    vector: new Float32Array([0.25, 0.5, 0.75]),
+    vector: fixtureVector(),
     corpusVersion: FILTER.corpusVersion,
     modelVersion: FILTER.modelVersion,
     modality: "text",
@@ -92,7 +105,7 @@ export function defineStoreContract(name: string, make: () => Promise<StoresBund
         expect(stored.modality).toBe("text");
         expect(stored.modelVersion).toBe(FILTER.modelVersion);
         expect(stored.corpusVersion).toBe(FILTER.corpusVersion);
-        expect(Array.from(stored.vector)).toEqual([0.25, 0.5, 0.75]);
+        expect(Array.from(stored.vector)).toEqual(Array.from(fixtureVector()));
         const rows = await rowsById(stores, id);
         expect(rows).toHaveLength(1);
         expect(rows[0]?.cluster).toBe("contract/anchors/caller");
