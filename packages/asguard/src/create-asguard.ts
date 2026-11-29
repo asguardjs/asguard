@@ -41,8 +41,8 @@ export interface AsguardOptions {
   judgeBands?: { allow?: number; block?: number };
   /** Logger for verdicts and fail-open notices. Defaults to console. */
   logger?: LoggerPort;
-  /** Embed call budget in ms. Default 300 (core DEFAULT_CONFIG). */
-  timeoutEmbedMs?: number;
+  /** Provider call budgets in ms — defaults from core DEFAULT_CONFIG (300 embed / 1500 judge). */
+  timeouts?: { embedMs?: number; decisionsMs?: number };
 }
 
 export interface AsguardCheckInput {
@@ -107,7 +107,8 @@ export function createAsguardFromPorts(deps: {
       DEFAULT_CONFIG.questions[2],
     ],
   };
-  if (opts.timeoutEmbedMs !== undefined) config.timeoutEmbedMs = opts.timeoutEmbedMs;
+  if (opts.timeouts?.embedMs !== undefined) config.timeoutEmbedMs = opts.timeouts.embedMs;
+  if (opts.timeouts?.decisionsMs !== undefined) config.timeoutDecisionsMs = opts.timeouts.decisionsMs;
   if (opts.thresholds?.tauPass !== undefined) config.tauPass = opts.thresholds.tauPass;
   if (opts.thresholds?.tauBlock !== undefined) config.tauBlock = opts.thresholds.tauBlock;
   if (opts.thresholds?.margin !== undefined) config.margin = opts.thresholds.margin;
