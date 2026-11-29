@@ -242,13 +242,17 @@ async function buildWiring(
   apiKey: string | undefined,
   state: { mode: "shadow" | "enforce"; scope: string; anchors: Record<string, AsguardAnchorGroup> },
 ): Promise<AsguardWiring> {
+  // dev machines are rarely co-located with Google's embed endpoint — core's
+  // 300ms default times out real embeds here, so the playground gives the fast
+  // path room (override with ASGUARD_TIMEOUT_EMBED_MS).
+  const timeoutEmbedMs = Number(process.env.ASGUARD_TIMEOUT_EMBED_MS ?? 2000);
   if (mock) {
     const { embedding, decisions } = mockPorts();
     return createAsguardFromPorts({
       embedding,
       decisions,
       logger: console,
-      opts: { apiKey: "mock", scope: state.scope, anchors: state.anchors },
+      opts: { apiKey: "mock", scope: state.scope, anchors: state.anchors, timeoutEmbedMs },
       mode: state.mode,
     });
   }
@@ -258,7 +262,7 @@ async function buildWiring(
     embedding,
     decisions,
     logger: console,
-    opts: { apiKey: apiKey as string, scope: state.scope, anchors: state.anchors },
+    opts: { apiKey: apiKey as string, scope: state.scope, anchors: state.anchors, timeoutEmbedMs },
     mode: state.mode,
   });
 }
