@@ -7,8 +7,8 @@
  *   npx asguard-playground --anchors ./my-scope.json
  *
  * Tune your scope interactively (/scope, /anchors load, /mode), inspect every
- * verdict (/why, /drift, /stats), then /export the tuned configuration as JSON —
- * the same shape `createAsguard` takes, ready to port into your service.
+ * verdict (/why, /drift, /stats), then /export the tuned configuration as JSON
+ * and /import it anywhere — the same shape `createAsguard` takes.
  */
 import { stdin as input, stdout as output } from "node:process";
 import { readFileSync, writeFileSync } from "node:fs";
@@ -166,6 +166,47 @@ export function explainVerdict(
   return "Verdict produced by the cascade (see the box for details).";
 }
 
+/** Parse an exported/ported config file: { scope?, mode?, anchors } (lenient). */
+export function importConfigFile(path: string): {
+  scope?: string;
+  mode?: "shadow" | "enforce";
+  anchors?: Record<string, AsguardAnchorGroup>;
+} {
+  const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("config file must be an object: { scope?, mode?, anchors? }");
+  }
+  const r = raw as { scope?: unknown; mode?: unknown; anchors?: unknown };
+  const out: { scope?: string; mode?: "shadow" | "enforce"; anchors?: Record<string, AsguardAnchorGroup> } = {};
+  if (r.scope !== undefined) {
+    if (typeof r.scope !== "string" || !r.scope.trim()) throw new Error("scope must be a non-empty string");
+    out.scope = r.scope;
+  }
+  if (r.mode !== undefined) {
+    if (r.mode !== "shadow" && r.mode !== "enforce") throw new Error(`mode must be "shadow" or "enforce", got ${JSON.stringify(r.mode)}`);
+    out.mode = r.mode;
+  }
+  if (r.anchors !== undefined) {
+    // reuse the anchors validation: write to a virtual file via loadAnchorsFile semantics
+    const anchors = r.anchors as Record<string, unknown>;
+    if (typeof anchors !== "object" || anchors === null) throw new Error("anchors must be an object");
+    const checked: Record<string, AsguardAnchorGroup> = {};
+    for (const [cluster, group] of Object.entries(anchors)) {
+      const g = group as { family?: unknown; examples?: unknown };
+      if (g?.family !== "in" && g?.family !== "out") {
+        throw new Error(`anchors["${cluster}"].family must be "in" or "out"`);
+      }
+      if (!Array.isArray(g.examples) || g.examples.length === 0 || g.examples.some((e) => typeof e !== "string" || !e.trim())) {
+        throw new Error(`anchors["${cluster}"].examples must be a non-empty array of strings`);
+      }
+      checked[cluster] = { family: g.family, examples: g.examples as string[] };
+    }
+    if (Object.keys(checked).length === 0) throw new Error("anchors must contain at least one cluster");
+    out.anchors = checked;
+  }
+  return out;
+}
+
 /** Load + validate an anchors JSON file (same shape createAsguard takes). */
 export function loadAnchorsFile(path: string): Record<string, AsguardAnchorGroup> {
   const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
@@ -293,6 +334,7 @@ async function main(): Promise<void> {
               "  /drift                   projected drift state for this session\n" +
               "  /stats                   session tally (actions, legs, flagged)\n" +
               "  /export [file]           write the tuned config as JSON (port it anywhere)\n" +
+              "  /import <file.json>      load an exported/hand-tuned config\n" +
               "  /exit                    quit",
           );
           return true;
@@ -356,6 +398,25 @@ async function main(): Promise<void> {
             `  session: ${s.total} messages — allow ${s.allow}, redirect ${s.redirect}, block ${s.block}, flagged ${s.flagged}\n` +
               `  by leg: ${Object.entries(s.byLeg).map(([k, n]) => `${k} ${n}`).join(", ") || "none"}`,
           );
+          return true;
+        }
+        case "import": {
+          if (!parsed.arg) {
+            console.log("  usage: /import <file.json> — an /export-shaped config");
+            return true;
+          }
+          try {
+            const imported = importConfigFile(parsed.arg.trim());
+            if (imported.scope !== undefined) state.scope = imported.scope;
+            if (imported.mode !== undefined) state.mode = imported.mode;
+            if (imported.anchors !== undefined) state.anchors = imported.anchors;
+            await rebuild();
+            console.log(
+              `  imported ${parsed.arg.trim()} — scope, mode (${state.mode}) and ${Object.keys(state.anchors).length} anchor cluster(s) applied`,
+            );
+          } catch (err) {
+            console.log(`  import failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
           return true;
         }
         case "export": {

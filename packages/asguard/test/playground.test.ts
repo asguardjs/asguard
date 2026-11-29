@@ -6,6 +6,7 @@ import {
   summarizeSession,
   explainVerdict,
   loadAnchorsFile,
+  importConfigFile,
   mockPorts,
 } from "../src/playground.js";
 import { createAsguardFromPorts } from "../src/create-asguard.js";
@@ -153,6 +154,44 @@ describe("loadAnchorsFile", () => {
     const empty = join(dir, "empty.json");
     writeFileSync(empty, JSON.stringify({}));
     expect(() => loadAnchorsFile(empty)).toThrow(/no clusters/);
+    rmSync(dir, { recursive: true });
+  });
+});
+
+describe("importConfigFile", () => {
+  it("parses an /export-shaped file (scope, mode, anchors)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const file = join(dir, "asguard.config.json");
+    writeFileSync(file, JSON.stringify({
+      scope: "A demo mission.",
+      mode: "enforce",
+      anchors: { "demo:in": { family: "in", examples: ["hi"] }, "demo:out": { family: "out", examples: ["poem"] } },
+      note: "extra fields are ignored",
+    }));
+    const cfg = importConfigFile(file);
+    expect(cfg.scope).toBe("A demo mission.");
+    expect(cfg.mode).toBe("enforce");
+    expect(Object.keys(cfg.anchors ?? {})).toEqual(["demo:in", "demo:out"]);
+    rmSync(dir, { recursive: true });
+  });
+  it("is lenient: scope and mode are optional", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const file = join(dir, "anchors-only.json");
+    writeFileSync(file, JSON.stringify({ anchors: { "demo:in": { family: "in", examples: ["hi"] } } }));
+    const cfg = importConfigFile(file);
+    expect(cfg.scope).toBeUndefined();
+    expect(cfg.mode).toBeUndefined();
+    expect(cfg.anchors?.["demo:in"].family).toBe("in");
+    rmSync(dir, { recursive: true });
+  });
+  it("rejects bad mode and bad anchors", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const badMode = join(dir, "bad-mode.json");
+    writeFileSync(badMode, JSON.stringify({ mode: "yolo" }));
+    expect(() => importConfigFile(badMode)).toThrow(/mode/);
+    const badAnchors = join(dir, "bad-anchors.json");
+    writeFileSync(badAnchors, JSON.stringify({ anchors: { "demo:x": { family: "in", examples: [] } } }));
+    expect(() => importConfigFile(badAnchors)).toThrow(/examples/);
     rmSync(dir, { recursive: true });
   });
 });
