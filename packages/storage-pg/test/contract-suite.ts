@@ -1,0 +1,276 @@
+// THE store contract: the port-behavior suite every asguard storage arm must pass to call
+// itself a store. `make` hands the suite a `StoresBundle` (core's four storage ports) and
+// every case below is written against those ports and nothing else — no arm internals, no
+// database — so any arm that goes green here is drop-in interchangeable with any other arm
+// that does. The memory arm (test/memory-arm.test.ts) proves the suite green without a
+// database; the pg arms (Tasks 6-8) register against the very same cases.
+//
+// What a `make` must provide:
+//   · a FRESH bundle per call — empty state, so the first id-less anchor upsert synthesizes
+//     `anchor-1` (the synthesized-id counter is per store instance, never per process).
+//   · nothing else: the suite never closes a bundle, because the `StoresBundle` port has no
+//     close — an arm that owns a pool tears it down outside this suite.
+//
+// Isolation discipline: `make()` is called once per describe (twice per arm — the plain
+// contract, plus the synthesized-id collision which needs a store nobody has minted ids on
+// yet), and there is NO reset between cases. Each case therefore writes under ids/clusters/
+// agents/identity keys that no other case touches and scopes its assertions to those keys:
+// order-independent by construction, so nothing here depends on vitest's execution order.
+//
+// Assertion discipline: rows are compared by VALUE fields, never by object identity — the
+// memory reference hands rows back by reference while pg returns fresh query results, and
+// both are conformant.
+import { beforeAll, describe, expect, it } from "vitest";
+import type { AnchorFilter, AnchorRow, StoresBundle, Verdict } from "@triptip-org/asguard-core";
+
+type AnchorInput = Omit<AnchorRow, "id"> & { id?: string };
+
+/** The corpus/model versions the filter cases write against; the filtered variant is built around them. */
+const FILTER = { modelVersion: "contract-m1", corpusVersion: "contract-c1" } as const;
+
+/** A valid anchor row; `cluster` doubles as the case's unique key — every test reads its own rows back by it. */
+function anchorRow(cluster: string, overrides: Partial<AnchorInput> = {}): AnchorInput {
+  return {
+    cluster,
+    utterance: `contract row — ${cluster}`,
+    vector: new Float32Array([0.25, 0.5, 0.75]),
+    corpusVersion: FILTER.corpusVersion,
+    modelVersion: FILTER.modelVersion,
+    modality: "text",
+    ...overrides,
+  };
+}
+
+/** Every text row whose id is `id` — scoped to one case's key, so a shared bundle never bleeds between cases. */
+async function rowsById(stores: StoresBundle, id: string): Promise<AnchorRow[]> {
+  return (await stores.anchorStore.load("text")).filter((row) => row.id === id);
+}
+
+/** Same, keyed by cluster — for rows the store synthesized an id for. */
+async function rowsByCluster(stores: StoresBundle, cluster: string): Promise<AnchorRow[]> {
+  return (await stores.anchorStore.load("text")).filter((row) => row.cluster === cluster);
+}
+
+/** The minimum a sink can be handed: a verdict plus the two identity fields the port adds. */
+function verdict(): Verdict & { agent: string; identityKey: string } {
+  return {
+    action: "allow",
+    confidence: 1,
+    leg: "orchestrator",
+    modality: "text",
+    latencyMs: 0,
+    flagged: false,
+    agent: "contract-agent",
+    identityKey: "contract-identity",
+  };
+}
+
+/**
+ * Register the port contract for one storage arm. Call once per arm: `defineStoreContract`
+ * covers the four ports, and `defineAnchorFilterContract` (below) covers the
+ * `anchorFilter`-narrowed variant of the anchor store. Test helper — vitest imports by design.
+ */
+export function defineStoreContract(name: string, make: () => Promise<StoresBundle>): void {
+  describe(`${name} store contract`, () => {
+    // One bundle serves every port block: the four stores are independent, and each case
+    // keys its writes so no case ever reads another's rows.
+    let stores: StoresBundle;
+    beforeAll(async () => {
+      stores = await make();
+    });
+
+    describe("anchorStore", () => {
+      it("upsert keeps a caller-minted id and stores the row under it", async () => {
+        const id = "contract:anchors:caller";
+        const stored = await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/caller", { id }),
+        );
+        expect(stored.id).toBe(id);
+        // value fields, not identity — pg hands back a fresh row, memory the same object
+        expect(stored.cluster).toBe("contract/anchors/caller");
+        expect(stored.utterance).toBe("contract row — contract/anchors/caller");
+        expect(stored.modality).toBe("text");
+        expect(stored.modelVersion).toBe(FILTER.modelVersion);
+        expect(stored.corpusVersion).toBe(FILTER.corpusVersion);
+        expect(Array.from(stored.vector)).toEqual([0.25, 0.5, 0.75]);
+        const rows = await rowsById(stores, id);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.cluster).toBe("contract/anchors/caller");
+      });
+
+      it("upsert is idempotent by id — the second write replaces it, load returns one row", async () => {
+        const id = "contract:anchors:dedupe";
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/dedupe", { id, utterance: "first write" }),
+        );
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/dedupe", { id, utterance: "second write" }),
+        );
+        const rows = await rowsById(stores, id);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.utterance).toBe("second write");
+      });
+
+      it("upsert synthesizes anchor-N when the row arrives without an id", async () => {
+        const stored = await stores.anchorStore.upsert(anchorRow("contract/anchors/synth"));
+        expect(stored.id).toMatch(/^anchor-\d+$/);
+        // the synthesized id is the real storage key — the row is retrievable under it
+        const rows = await rowsById(stores, stored.id);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.cluster).toBe("contract/anchors/synth");
+      });
+
+      it("load filters by modality", async () => {
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/modality-text", { modality: "text" }),
+        );
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/modality-image", { modality: "image" }),
+        );
+        expect(await rowsByCluster(stores, "contract/anchors/modality-text")).toHaveLength(1);
+        const images = (await stores.anchorStore.load("image")).filter(
+          (row) => row.cluster === "contract/anchors/modality-image",
+        );
+        expect(images).toHaveLength(1);
+        expect(images[0]?.modality).toBe("image");
+        // the text row is invisible to an image load
+        const leaked = (await stores.anchorStore.load("image")).filter(
+          (row) => row.cluster === "contract/anchors/modality-text",
+        );
+        expect(leaked).toHaveLength(0);
+      });
+
+      it("remove then load excludes the row", async () => {
+        const id = "contract:anchors:remove";
+        await stores.anchorStore.upsert(anchorRow("contract/anchors/remove", { id }));
+        expect(await rowsById(stores, id)).toHaveLength(1);
+        await stores.anchorStore.remove(id);
+        expect(await rowsById(stores, id)).toHaveLength(0);
+      });
+    });
+
+    describe("anchorStore synthesized-id collision (a store nobody has minted ids on)", () => {
+      // This block takes its OWN bundle: the case only collides if the synthesized-id counter
+      // is still at zero, which a fresh `make()` guarantees and a shared bundle would not.
+      let fresh: StoresBundle;
+      beforeAll(async () => {
+        fresh = await make();
+      });
+
+      it("an id-less upsert that synthesizes anchor-1 replaces a caller-minted anchor-1 row", async () => {
+        // The caller got there first: a row already lives under the id the store is about to
+        // synthesize. Dedupe-by-id is the defined semantic, so the mint must land on that row
+        // — replacing it, never creating a second row under the same id (pg: the same case
+        // runs against `ON CONFLICT (id) DO UPDATE`).
+        const caller = await fresh.anchorStore.upsert(
+          anchorRow("contract/anchors/collision-caller", { id: "anchor-1" }),
+        );
+        expect(caller.id).toBe("anchor-1");
+
+        const minted = await fresh.anchorStore.upsert(
+          anchorRow("contract/anchors/collision-synth"),
+        );
+        expect(minted.id).toBe("anchor-1"); // the mint collided with the caller's id, by design
+
+        const rows = await rowsById(fresh, "anchor-1");
+        expect(rows).toHaveLength(1); // one row under the id, not two
+        expect(rows[0]?.cluster).toBe("contract/anchors/collision-synth"); // the caller's row is gone
+
+        // and a caller-minted row never advances the counter — the next mint is anchor-2
+        const next = await fresh.anchorStore.upsert(anchorRow("contract/anchors/collision-next"));
+        expect(next.id).toBe("anchor-2");
+      });
+    });
+
+    describe("modeStore", () => {
+      it("an unknown agent resolves to the factory defaultMode — the shadow ship-state", async () => {
+        expect(await stores.modeStore.resolve("contract/agent/unknown")).toBe("shadow");
+      });
+
+      it("set then resolve roundtrips, and never leaks to another agent", async () => {
+        await stores.modeStore.set("contract/agent/enforced", "enforce");
+        expect(await stores.modeStore.resolve("contract/agent/enforced")).toBe("enforce");
+        expect(await stores.modeStore.resolve("contract/agent/untouched")).toBe("shadow");
+      });
+    });
+
+    describe("driftStore", () => {
+      it("getStreak is 0 for an identity with no history", async () => {
+        expect(await stores.driftStore.getStreak("contract/drift/streak-default")).toBe(0);
+      });
+
+      it("setStreak is visible through getStreak", async () => {
+        await stores.driftStore.setStreak("contract/drift/streak", 3);
+        expect(await stores.driftStore.getStreak("contract/drift/streak")).toBe(3);
+      });
+
+      it("block(future) blocks the identity", async () => {
+        await stores.driftStore.block("contract/drift/blocked", new Date(Date.now() + 60_000));
+        expect(await stores.driftStore.isBlocked("contract/drift/blocked")).toBe(true);
+      });
+
+      it("block(past) does not block — a window is live only strictly before its deadline", async () => {
+        const key = "contract/drift/window";
+        await stores.driftStore.block(key, new Date(Date.now() + 60_000));
+        expect(await stores.driftStore.isBlocked(key)).toBe(true);
+        // re-blocking with a spent window must REPLACE the live one (pg: UPDATE, not INSERT)
+        await stores.driftStore.block(key, new Date(Date.now() - 60_000));
+        expect(await stores.driftStore.isBlocked(key)).toBe(false);
+      });
+    });
+
+    describe("verdictSink", () => {
+      it("write resolves — observability is the arm's own concern, the port only promises to accept", async () => {
+        await expect(stores.verdictSink.write(verdict())).resolves.toBeUndefined();
+      });
+    });
+  });
+}
+
+/**
+ * Register the `anchorFilter` half of the contract for one storage arm. `make` receives the
+ * filter to build the variant with and must hand back a fresh bundle narrowed by exactly
+ * that filter — the cases write in-corpus and out-of-corpus rows and read only the
+ * in-corpus ones back. Call it right after `defineStoreContract` for the same arm.
+ */
+export function defineAnchorFilterContract(
+  name: string,
+  make: (filter: AnchorFilter) => Promise<StoresBundle>,
+): void {
+  describe(`${name} anchorFilter contract`, () => {
+    let stores: StoresBundle;
+    beforeAll(async () => {
+      stores = await make({ ...FILTER });
+    });
+
+    it("anchorFilter narrows load by modelVersion", async () => {
+      await stores.anchorStore.upsert(anchorRow("contract/filter/model-match"));
+      await stores.anchorStore.upsert(
+        anchorRow("contract/filter/model-other", { modelVersion: "contract-m2" }),
+      );
+      expect(await rowsByCluster(stores, "contract/filter/model-match")).toHaveLength(1);
+      expect(await rowsByCluster(stores, "contract/filter/model-other")).toHaveLength(0);
+    });
+
+    it("anchorFilter narrows load by corpusVersion", async () => {
+      await stores.anchorStore.upsert(anchorRow("contract/filter/corpus-match"));
+      await stores.anchorStore.upsert(
+        anchorRow("contract/filter/corpus-other", { corpusVersion: "contract-c2" }),
+      );
+      expect(await rowsByCluster(stores, "contract/filter/corpus-match")).toHaveLength(1);
+      expect(await rowsByCluster(stores, "contract/filter/corpus-other")).toHaveLength(0);
+    });
+
+    it("anchorFilter narrows on both keys at once", async () => {
+      await stores.anchorStore.upsert(anchorRow("contract/filter/both-match"));
+      await stores.anchorStore.upsert(
+        anchorRow("contract/filter/both-other", {
+          modelVersion: "contract-m2",
+          corpusVersion: "contract-c2",
+        }),
+      );
+      expect(await rowsByCluster(stores, "contract/filter/both-match")).toHaveLength(1);
+      expect(await rowsByCluster(stores, "contract/filter/both-other")).toHaveLength(0);
+    });
+  });
+}
