@@ -12,4 +12,6 @@ export {
   provisionAnchors, provisionDrift, provisionModes, provisionStores, provisionVerdicts,
   type ProvisionOpts, type ProvisionResult,
 } from "./schema";
+export { createPgDriftStore } from "./pg-drift-store";
+export { createPgModeStore, type PgModeStoreOpts } from "./pg-mode-store";
 export { createPgStores, type PgDeps, type PgStores, type PgStoresOpts } from "./create-pg-stores";
