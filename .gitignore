@@ -23,8 +23,18 @@ npm-debug.log*
 # coverage
 coverage/
 
+# bench raw outputs (operator-local, never committed)
+packages/bench/results/raw/
+
 # test tooling scratch (rtk-proxied vitest output)
 .vitest/
 
 # local-only planning/spec docs (never commit)
 docs/
+
+# GitHub Packages key (never commit)
+.npmrc
+
+# vim swap files can carry .npmrc buffer contents (tokens)
+*.swp
+*.swo

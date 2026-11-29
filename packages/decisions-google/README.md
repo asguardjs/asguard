@@ -45,6 +45,18 @@ Decisions API returns two numbers per answer, and they are not interchangeable:
 Questions are sent **verbatim**, keyed `q0..qN` — the adapter never rewords one, because the
 thresholds above are calibrated against these exact strings.
 
+## Availability check (run this first)
+
+```bash
+GEMINI_API_KEY=… node smoke.mjs
+```
+
+The Decisions API exists on the **v1alpha/v1beta** surfaces only — the adapter
+pins its client to `v1beta` (genai 3.6.1 defaults AIza clients to `v1`, where
+`/decisions` 404s with an HTML body). The smoke script proves the model is
+reachable for your key before you wire anything; if it fails, wire a different
+`DecisionPort` (see `@triptip-org/asguard-decisions-openai`).
+
 ## Verified wire shapes
 
 Checked against the installed `@google/genai` 3.6.1 types (`dist/genai.d.ts`), which are the

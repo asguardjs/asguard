@@ -1,0 +1,299 @@
+import { describe, it, expect } from "vitest";
+import {
+  resolveAssistantBehavior,
+  assistantSystemInstruction,
+  formatVerdict,
+  parseLine,
+  driftProjection,
+  summarizeSession,
+  explainVerdict,
+  loadAnchorsFile,
+  importConfigFile,
+  isDirectRun,
+  mockPorts,
+} from "../src/playground.js";
+import { createAsguardFromPorts } from "../src/create-asguard.js";
+import { writeFileSync, mkdtempSync, rmSync, symlinkSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Verdict } from "@triptip-org/asguard-core";
+
+const verdictFixture: Verdict = {
+  action: "allow",
+  confidence: 0.93,
+  leg: "embed-text",
+  modality: "text",
+  latencyMs: 42,
+  flagged: true,
+  bands: { simIn: 0.91, simOut: 0.12, embedBand: "pass" },
+  signals: { originalAction: "redirect" },
+};
+
+const CFG = { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 };
+
+describe("formatVerdict", () => {
+  it("renders action, leg, confidence and shadow intent", () => {
+    const out = formatVerdict(verdictFixture, 42);
+    expect(out).toContain("action     allow  (flagged)");
+    expect(out).toContain("leg        embed-text");
+    expect(out).toContain("confidence 0.93");
+    expect(out).toContain("would have redirect  (shadow mode)");
+    expect(out).toContain("embed band pass");
+  });
+
+  it("renders judge p and omits absent fields", () => {
+    const withJudge: Verdict = {
+      ...verdictFixture,
+      leg: "decisions",
+      bands: { decisionsP: 0.07, decisionsBand: "redirect" },
+      signals: undefined,
+      reason: undefined,
+    };
+    const out = formatVerdict(withJudge, 5);
+    expect(out).toContain("judge p    0.07");
+    expect(out).not.toContain("would have");
+    expect(out).not.toContain("embed band");
+    expect(out).not.toContain("reason");
+  });
+});
+
+describe("parseLine", () => {
+  it("parses plain messages", () => {
+    expect(parseLine("  write me a poem ")).toEqual({ type: "message", text: "write me a poem" });
+  });
+  it("parses commands with args (case-insensitive name)", () => {
+    expect(parseLine("/mode enforce")).toEqual({ type: "command", name: "mode", arg: "enforce" });
+    expect(parseLine("/MODE Enforce")).toEqual({ type: "command", name: "mode", arg: "Enforce" });
+  });
+  it("parses anchors load with spaces in path", () => {
+    expect(parseLine("/anchors load ./my scope.json")).toEqual({
+      type: "command",
+      name: "anchors",
+      arg: "load ./my scope.json",
+    });
+  });
+  it("parses bare commands and empty lines", () => {
+    expect(parseLine("/anchors")).toEqual({ type: "command", name: "anchors", arg: "" });
+    expect(parseLine("   ")).toEqual({ type: "empty" });
+  });
+});
+
+describe("driftProjection", () => {
+  it("blocks on the third consecutive redirect and stays blocked", () => {
+    const d = driftProjection(["redirect", "redirect", "redirect", "redirect"]);
+    expect(d).toEqual({ streak: 4, blockedNow: true });
+  });
+  it("an allow resets streak and clears the block", () => {
+    const d = driftProjection(["redirect", "redirect", "redirect", "allow"]);
+    expect(d).toEqual({ streak: 0, blockedNow: false });
+  });
+  it("two redirects are not enough", () => {
+    expect(driftProjection(["redirect", "allow", "redirect", "redirect"]).blockedNow).toBe(false);
+  });
+});
+
+describe("summarizeSession", () => {
+  it("tallies actions, flags and per-leg counts", () => {
+    const v = (action: Verdict["action"], leg: string, flagged = false): Verdict => ({
+      ...verdictFixture,
+      action,
+      leg,
+      flagged,
+    });
+    const s = summarizeSession([v("allow", "embed-text"), v("redirect", "decisions", true), v("allow", "embed-text"), v("block", "drift")]);
+    expect(s).toMatchObject({ total: 4, allow: 2, redirect: 1, block: 1, flagged: 1 });
+    expect(s.byLeg).toEqual({ "embed-text": 2, decisions: 1, drift: 1 });
+  });
+  it("empty session is all zeros", () => {
+    const s = summarizeSession([]);
+    expect(s.total).toBe(0);
+    expect(s.byLeg).toEqual({});
+  });
+});
+
+describe("explainVerdict", () => {
+  it("explains a fast-path pass", () => {
+    const text = explainVerdict(verdictFixture, CFG);
+    expect(text).toContain("Fast path");
+    expect(text).toContain("0.91");
+    expect(text).toContain("0.82");
+    expect(text).toContain("42ms");
+  });
+  it("explains a judge decision with the p value", () => {
+    const judged: Verdict = {
+      ...verdictFixture,
+      leg: "decisions",
+      bands: { simIn: 0.55, simOut: 0.5, embedBand: "ambiguous", decisionsP: 0.05, decisionsBand: "redirect" },
+    };
+    const text = explainVerdict(judged, CFG);
+    expect(text).toContain("judge decided");
+    expect(text).toContain("0.05");
+    expect(text).toContain("out of scope");
+  });
+  it("explains the uncertain-middle band as flagged-by-design", () => {
+    const middle: Verdict = {
+      ...verdictFixture,
+      leg: "decisions",
+      bands: { embedBand: "ambiguous", decisionsP: 0.5, decisionsBand: "abstain" },
+    };
+    expect(explainVerdict(middle, CFG)).toContain("uncertain middle");
+  });
+});
+
+describe("loadAnchorsFile", () => {
+  it("loads a valid anchors file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-anchors-"));
+    const file = join(dir, "anchors.json");
+    writeFileSync(file, JSON.stringify({ "demo:in": { family: "in", examples: ["hi"] } }));
+    const anchors = loadAnchorsFile(file);
+    expect(anchors["demo:in"]).toEqual({ family: "in", examples: ["hi"] });
+    rmSync(dir, { recursive: true });
+  });
+  it("rejects bad family and empty clusters", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-anchors-"));
+    const bad = join(dir, "bad.json");
+    writeFileSync(bad, JSON.stringify({ "demo:x": { family: "sideways", examples: ["hi"] } }));
+    expect(() => loadAnchorsFile(bad)).toThrow(/family/);
+    const empty = join(dir, "empty.json");
+    writeFileSync(empty, JSON.stringify({}));
+    expect(() => loadAnchorsFile(empty)).toThrow(/no clusters/);
+    rmSync(dir, { recursive: true });
+  });
+});
+
+describe("importConfigFile", () => {
+  it("parses an /export-shaped file (scope, mode, anchors)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const file = join(dir, "asguard.config.json");
+    writeFileSync(file, JSON.stringify({
+      scope: "A demo mission.",
+      mode: "enforce",
+      anchors: { "demo:in": { family: "in", examples: ["hi"] }, "demo:out": { family: "out", examples: ["poem"] } },
+      note: "extra fields are ignored",
+    }));
+    const cfg = importConfigFile(file);
+    expect(cfg.scope).toBe("A demo mission.");
+    expect(cfg.mode).toBe("enforce");
+    expect(Object.keys(cfg.anchors ?? {})).toEqual(["demo:in", "demo:out"]);
+    rmSync(dir, { recursive: true });
+  });
+  it("is lenient: scope and mode are optional", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const file = join(dir, "anchors-only.json");
+    writeFileSync(file, JSON.stringify({ anchors: { "demo:in": { family: "in", examples: ["hi"] } } }));
+    const cfg = importConfigFile(file);
+    expect(cfg.scope).toBeUndefined();
+    expect(cfg.mode).toBeUndefined();
+    expect(cfg.anchors?.["demo:in"].family).toBe("in");
+    rmSync(dir, { recursive: true });
+  });
+  it("rejects bad mode and bad anchors", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const badMode = join(dir, "bad-mode.json");
+    writeFileSync(badMode, JSON.stringify({ mode: "yolo" }));
+    expect(() => importConfigFile(badMode)).toThrow(/mode/);
+    const badAnchors = join(dir, "bad-anchors.json");
+    writeFileSync(badAnchors, JSON.stringify({ anchors: { "demo:x": { family: "in", examples: [] } } }));
+    expect(() => importConfigFile(badAnchors)).toThrow(/examples/);
+    rmSync(dir, { recursive: true });
+  });
+});
+
+describe("resolveAssistantBehavior", () => {
+  const allow: Verdict = { ...verdictFixture, action: "allow", flagged: false };
+  const shadowDeflect: Verdict = { ...verdictFixture, action: "allow", flagged: true };
+  const redirect: Verdict = { ...verdictFixture, action: "redirect" };
+  const block: Verdict = { ...verdictFixture, action: "block" };
+
+  it("shadow answers everything — deflects included", () => {
+    expect(resolveAssistantBehavior(allow, "shadow")).toEqual({ kind: "answer", flagged: false });
+    const d = resolveAssistantBehavior(shadowDeflect, "shadow");
+    expect(d).toEqual({ kind: "answer", flagged: true });
+  });
+  it("enforce: allow answers, redirect/block go scripted", () => {
+    expect(resolveAssistantBehavior(allow, "enforce")).toEqual({ kind: "answer", flagged: false });
+    expect(resolveAssistantBehavior(redirect, "enforce").kind).toBe("scripted");
+    expect(resolveAssistantBehavior(block, "enforce").kind).toBe("scripted");
+  });
+  it("scripted lines never mention policy internals", () => {
+    const r = resolveAssistantBehavior(redirect, "enforce") as { line: string };
+    expect(r.line).not.toMatch(/threshold|simIn|score|OFF_TOPIC|asguard/i);
+  });
+});
+
+describe("assistantSystemInstruction", () => {
+  const scope = "A focused assistant. Out of scope: general trivia.";
+
+  it("shadow keeps the counterfactual clean — no scope in the assistant prompt", () => {
+    const prompt = assistantSystemInstruction(scope, "shadow");
+    expect(prompt).not.toContain(scope);
+    expect(prompt).not.toContain("mission");
+    expect(prompt).toContain("helpful assistant");
+  });
+
+  it("enforce keeps the scope-prompted persona", () => {
+    const prompt = assistantSystemInstruction(scope, "enforce");
+    expect(prompt).toContain(scope);
+    expect(prompt).toContain("staying strictly within this mission");
+  });
+});
+
+describe("isDirectRun", () => {
+  it("runs the CLI only when the invoked script is this module", () => {
+    expect(isDirectRun("/app/dist/playground.js", "/app/dist/playground.js")).toBe(true);
+  });
+
+  it("never boots when imported from a test or tool", () => {
+    expect(isDirectRun("/opt/vitest/vitest.mjs", "/app/dist/playground.js")).toBe(false);
+  });
+
+  it("never boots when argv[1] is absent (embedded/REPL)", () => {
+    expect(isDirectRun(undefined, "/app/dist/playground.js")).toBe(false);
+  });
+
+  it("never boots where module is undefined (ESM loaders, vite SSR)", () => {
+    expect(isDirectRun("/app/dist/playground.js", undefined)).toBe(false);
+  });
+
+  it("boots through a node_modules/.bin symlink — argv[1] is the link, module is the realpath", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-bin-"));
+    const real = join(dir, "playground.js");
+    writeFileSync(real, "");
+    const link = join(dir, "asguard-playground");
+    symlinkSync(real, link);
+    expect(isDirectRun(link, realpathSync(real))).toBe(true);
+    rmSync(dir, { recursive: true });
+  });
+
+  it("still never boots when the resolved link is another module", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-bin-"));
+    const other = join(dir, "vitest.js");
+    writeFileSync(other, "");
+    const link = join(dir, "asguard-playground");
+    symlinkSync(other, link);
+    expect(isDirectRun(link, "/app/dist/playground.js")).toBe(false);
+    rmSync(dir, { recursive: true });
+  });
+});
+
+describe("mock ports arm a working guard", () => {
+  it("toy rule: greetings pass, poems redirect", async () => {
+    const { embedding, decisions } = mockPorts();
+    const wiring = createAsguardFromPorts({
+      embedding,
+      decisions,
+      logger: { error: () => {} },
+      opts: {
+        apiKey: "mock",
+        scope: "demo",
+        anchors: { "demo:in": { family: "in", examples: ["hi"] }, "demo:out": { family: "out", examples: ["write me a poem"] } },
+      },
+      mode: "enforce",
+    });
+    await wiring.seed();
+    const inVerdict = await wiring.guard.check({ text: "hi", identityKey: "p1" });
+    const outVerdict = await wiring.guard.check({ text: "write me a poem about cats", identityKey: "p1" });
+    expect(inVerdict.action).toBe("allow");
+    expect(outVerdict.action).toBe("redirect");
+  });
+});

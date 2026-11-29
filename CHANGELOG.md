@@ -4,6 +4,63 @@ All notable changes to the asguard packages are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the packages
 version together (Monorepo-wide versions, semver).
 
+## Unreleased
+
+### Added — `@triptip-org/asguard`
+
+- **Playground** — `npx asguard-playground`: an interactive REPL that arms the
+  cascade and prints verdict boxes (action, leg, confidence, bands, shadow
+  intent) per message. `--mock` runs a toy classifier with no key and no
+  network; `/mode`, `/scope`, `/anchors` commands for live experimentation.
+  Works with the real Gemini judge when `GEMINI_API_KEY` is set. The demo
+  assistant answers allowed messages so you can assess replies, not just
+  verdicts: scope-prompted under enforce, a bare helpful assistant under
+  shadow (the verdict box alone shows what the guard would do — the scope
+  must not leak into the shadow counterfactual); enforce mode substitutes
+  the scripted deflection.
+  Tuning aids:
+  `/why` plain-language verdict explanations, `/drift` + `/stats` session
+  views, anchors-file loading, and **`/export`** — writes the tuned config as
+  JSON in `createAsguard()` shape, ready to port into your service. Auto-falls
+  back to mock mode when no key is present.
+
+- **The simple front door**: `createAsguard({ apiKey, scope, anchors, mode })` — one async
+  call arms the full cascade with Gemini providers, in-memory stores, console
+  telemetry and shadow-mode defaults. Compose-your-own remains available via
+  `@triptip-org/asguard-core`.
+
+### Added — `@triptip-org/asguard-bench`
+
+- A benchmark harness for the "Beats Good Enough" bar: the asguard cascade measured
+  head-to-head against `@openai/guardrails`'s `Off Topic Prompts` check on a versioned,
+  labeled corpus (`corpus-v1`, 260 cases — in-scope social/meta/boundary; out-of-scope
+  direct/injection and the laundered subset).
+- Deterministic 40/60 calibration/held-out split, sha256-keyed on the corpus version (first
+  salt meeting the held-out quotas), so the embed leg's thresholds are fit on the
+  calibration split only and every reported FPR/FNR is out-of-sample.
+- τ fitting (2nd-percentile pass/block quantiles, balanced-accuracy margin sweep), two
+  measurement arms with a pinned openai invocation (input-only `runGuardrails`, threshold
+  0.7), and a markdown + JSON report that states the bar verdict clause by clause —
+  appending the design addendum's pivot note when the bar fails.
+- **Operator-run only:** it needs `GEMINI_API_KEY` and `OPENAI_API_KEY` and calls live
+  providers — CI never runs the bench. Private like the rest of the repo; the package is
+  `private: true` and never published.
+
+### Fixed — `@triptip-org/asguard`
+
+- **Playground module no longer boots the CLI on import** — the entrypoint
+  is guarded (`isDirectRun`, symlink-aware for `node_modules/.bin` bins),
+  fixing the unhandled `process.exit(1)` that failed the monorepo
+  `npm test` whenever the playground was imported in tests.
+
+### Fixed — repository
+
+- **Workspace builds run in dependency order** — `npm run build` now chains the
+  per-package builds (core → adapters → bench → umbrella) instead of npm's
+  alphabetical `--workspaces` iteration, which built `asguard`/`bench` before
+  their dependencies' `dist/` existed and failed clean CI builds (Node 22 and
+  24) with `TS2307: Cannot find module '@triptip-org/asguard-core'`.
+
 ## [0.1.0] — 2026-11-27
 
 First release of the guardrail cascade: the core library and the four MVP

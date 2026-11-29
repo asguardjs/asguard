@@ -1,0 +1,37 @@
+{
+  "name": "@triptip-org/asguard",
+  "version": "0.1.13",
+  "description": "asguard's simple front door — one call to arm the cascade (Gemini in, verdicts out)",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "vitest run",
+    "playground": "tsx src/playground.ts"
+  },
+  "dependencies": {
+    "@triptip-org/asguard-core": "*",
+    "@triptip-org/asguard-decisions-google": "*",
+    "@triptip-org/asguard-embeddings-google": "*"
+  },
+  "devDependencies": {
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "tsx": "^4.23.15",
+    "@types/node": "^22.20.7"
+  },
+  "bin": {
+    "asguard-playground": "dist/playground.js"
+  }
+}
