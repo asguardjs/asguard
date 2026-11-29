@@ -53,7 +53,43 @@ function build(mode: "shadow" | "enforce", embedding = fakeEmbedding({ count: 0 
 }
 
 describe("createAsguardFromPorts", () => {
-  it("seeds every anchor utterance exactly once", async () => {
+  it("prints the effective configuration at arm time via the logger", async () => {
+    const logged: string[] = [];
+    const wiring = createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: fakeDecisionsPort().port,
+      logger: { error: (m: string) => logged.push(m) },
+      opts: {
+        apiKey: "unused",
+        scope: SCOPE,
+        anchors: ANCHORS,
+        timeouts: { embedMs: 2000 },
+      },
+      mode: "shadow",
+    });
+    await wiring.seed();
+    const printed = logged.join("\n");
+    expect(printed).toContain("asguard effective configuration");
+    expect(printed).toContain('"mode": "shadow"');
+    expect(printed).toContain(SCOPE);
+    expect(printed).toContain('"examples": 2');
+    expect(printed).toContain('"embedMs": 2000');
+    expect(printed).toContain("tauPass");
+    expect(wiring.errors).toEqual([]);
+  });
+
+  it("printConfigOnArm: false silences the config print", async () => {
+    const logged: string[] = [];
+    createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: fakeDecisionsPort().port,
+      logger: { error: (m: string) => logged.push(m) },
+      opts: { apiKey: "unused", scope: SCOPE, anchors: ANCHORS, printConfigOnArm: false },
+      mode: "shadow",
+    });
+  });
+
+    it("seeds every anchor utterance exactly once", async () => {
     const calls = { count: 0 };
     const { wiring } = build("shadow", fakeEmbedding(calls));
     await wiring.seed();

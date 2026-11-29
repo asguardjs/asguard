@@ -20,7 +20,6 @@ import {
   type Verdict,
 } from "@triptip-org/asguard-core";
 import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
-import { GoogleGenAI } from "@google/genai";
 import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
 import { createAsguardFromPorts } from "./create-asguard.js";
 import type {
@@ -350,13 +349,29 @@ async function main(): Promise<void> {
 
   // the demo assistant: a scope-prompted Gemini so users can assess replies,
   // not just verdicts. Mock mode uses a canned line (no network).
-  let genaiClient: GoogleGenAI | undefined;
+  type GenaiClient = { models: { generateContent(params: {
+    model: string;
+    contents: string;
+    config?: { systemInstruction?: string };
+  }): Promise<{ text?: string }> } };
+  let genaiClient: GenaiClient | undefined;
+  const getGenaiClient = async (): Promise<GenaiClient> => {
+    // cast at the SDK boundary: the GoogleGenAI instance satisfies the slice
+    // structurally (same idiom as the adapters' SDK-surface casts)
+    const client: GenaiClient = (genaiClient ?? (await import("@google/genai").then(
+      // v1beta: systemInstruction (developer instructions) is not served on the
+      // default v1 surface for AIza keys (400 INVALID_ARGUMENT, found live).
+      ({ GoogleGenAI }) => new GoogleGenAI({ apiKey: apiKey as string, httpOptions: { apiVersion: "v1beta" } }),
+    ))) as GenaiClient;
+    genaiClient = client;
+    return client;
+  };
   const answerAsAssistant = async (text: string): Promise<string> => {
     if (mock) {
       return "[mock assistant] With a live GEMINI_API_KEY, the Gemini reply would appear here — the verdict box above is fully real.";
     }
-    genaiClient ??= new GoogleGenAI({ apiKey: apiKey as string });
-    const res = await genaiClient.models.generateContent({
+    const client = await getGenaiClient();
+    const res = await client.models.generateContent({
       model: ASSISTANT_MODEL,
       contents: text,
       config: {

@@ -43,6 +43,8 @@ export interface AsguardOptions {
   logger?: LoggerPort;
   /** Provider call budgets in ms — defaults from core DEFAULT_CONFIG (300 embed / 1500 judge). */
   timeouts?: { embedMs?: number; decisionsMs?: number };
+  /** Print the effective configuration at arm time via the logger. Default true. */
+  printConfigOnArm?: boolean;
 }
 
 export interface AsguardCheckInput {
@@ -107,6 +109,45 @@ export function createAsguardFromPorts(deps: {
       DEFAULT_CONFIG.questions[2],
     ],
   };
+  if (opts.timeouts?.embedMs !== undefined) config.timeoutEmbedMs = opts.timeouts.embedMs;
+  if (opts.timeouts?.decisionsMs !== undefined) config.timeoutDecisionsMs = opts.timeouts.decisionsMs;
+  if (opts.thresholds?.tauPass !== undefined) config.tauPass = opts.thresholds.tauPass;
+  if (opts.thresholds?.tauBlock !== undefined) config.tauBlock = opts.thresholds.tauBlock;
+  if (opts.thresholds?.margin !== undefined) config.margin = opts.thresholds.margin;
+  if (opts.judgeBands?.allow !== undefined) config.llmAllow = opts.judgeBands.allow;
+  if (opts.judgeBands?.block !== undefined) config.llmBlock = opts.judgeBands.block;
+
+  // arm-time configuration printout: everything a maintainer needs to verify
+  // the guard is what they think it is. Anchor EXAMPLES are omitted (counts
+  // only) — they are operator-authored content, fine to show, but the summary
+  // stays compact.
+  if (opts.printConfigOnArm !== false) {
+    logger.error(
+      "asguard effective configuration:\n" +
+        JSON.stringify(
+          {
+            mode,
+            scope: opts.scope,
+            anchors: Object.entries(opts.anchors).map(([cluster, g]) => ({
+              cluster,
+              family: g.family,
+              examples: g.examples.length,
+            })),
+            timeouts: { embedMs: config.timeoutEmbedMs, decisionsMs: config.timeoutDecisionsMs },
+            thresholds: {
+              tauPass: config.tauPass,
+              tauBlock: config.tauBlock,
+              margin: config.margin,
+              llmAllow: config.llmAllow,
+              llmBlock: config.llmBlock,
+            },
+            questions: config.questions,
+          },
+          null,
+          2,
+        ),
+    );
+  }
   if (opts.timeouts?.embedMs !== undefined) config.timeoutEmbedMs = opts.timeouts.embedMs;
   if (opts.timeouts?.decisionsMs !== undefined) config.timeoutDecisionsMs = opts.timeouts.decisionsMs;
   if (opts.thresholds?.tauPass !== undefined) config.tauPass = opts.thresholds.tauPass;
