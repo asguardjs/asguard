@@ -1,0 +1,127 @@
+import {
+  type AnchorRow, type AnchorStore, type DriftStore, type GuardMode, type Modality,
+  type ModeStore, type VerdictSink,
+} from "./types";
+
+/**
+ * The ONE canonical in-memory implementation of core's four storage ports. Until now every
+ * consumer kept a private copy, and the copies diverged (the bench numbered synthesized anchors
+ * off the row count and never deduped; the asguard surface pushed id-less rows through as-is,
+ * made `remove` and mode `set` no-ops, and logged from its sink). This module is the reference
+ * those copies retire into: it defines what "correct store behavior" means, the pg stores
+ * implement the same semantics against real tables, and the contract suite asserts parity
+ * between the two.
+ *
+ * Deliberate, pinned semantics:
+ *   · `upsert` dedupes by id — replace-in-place, matching the pg `ON CONFLICT (id) DO UPDATE`
+ *     the pg package pins. A caller-minted id is kept as-is; an id-less upsert synthesizes
+ *     `anchor-N`, and N counts ONLY the synthesized ids (a caller's row never advances it).
+ *   · `isBlocked` is `until.getTime() > Date.now()` — a window is live only while `now` is
+ *     strictly before its deadline, so `now === until` is already expired. This is the exact
+ *     comparison every existing wiring runs; the reference pins it rather than re-deriving it.
+ *   · `mode.resolve` falls back to the configured default (the frozen "shadow" ship-state when
+ *     none is given), never to anything per-agent.
+ *   · `verdictSink.write` is a quiet no-op — consumers compose logging/collection on top of the
+ *     port, so the reference carries none of it.
+ *
+ * Rows come back by reference — in-memory aliasing, where pg hands back fresh query results.
+ * Pure TypeScript, zero dependencies, like the rest of core.
+ */
+
+/** Narrowing applied to every `load`: rows must match each key the filter sets, key by key. */
+export interface AnchorFilter { modelVersion?: string; corpusVersion?: string }
+
+export interface StoresBundle {
+  anchorStore: AnchorStore;
+  modeStore: ModeStore;
+  driftStore: DriftStore;
+  verdictSink: VerdictSink;
+}
+
+/** The anchor corpus: dedupe-by-id upserts, synthesized ids for id-less rows. */
+class MemoryAnchorStore implements AnchorStore {
+  private readonly rows: AnchorRow[] = [];
+  private synthCounter = 0;          // per store instance; counts only `anchor-N` mints
+
+  constructor(private readonly filter?: AnchorFilter) {}
+
+  async load(modality: Modality): Promise<AnchorRow[]> {
+    return this.rows.filter((row) => row.modality === modality && this.matches(row));
+  }
+
+  async upsert(row: Omit<AnchorRow, "id"> & { id?: string }): Promise<AnchorRow> {
+    const id = row.id ?? `anchor-${++this.synthCounter}`;
+    const stored: AnchorRow = { ...row, id };
+    const index = this.rows.findIndex((existing) => existing.id === id);
+    if (index === -1) this.rows.push(stored);
+    else this.rows[index] = stored;    // replace-in-place: insertion order survives an update
+    return stored;
+  }
+
+  async remove(id: string): Promise<void> {
+    const index = this.rows.findIndex((row) => row.id === id);
+    if (index !== -1) this.rows.splice(index, 1);
+  }
+
+  private matches(row: AnchorRow): boolean {
+    return (this.filter?.modelVersion === undefined || row.modelVersion === this.filter.modelVersion)
+      && (this.filter?.corpusVersion === undefined || row.corpusVersion === this.filter.corpusVersion);
+  }
+}
+
+/** Per-agent modes over a Map; an unset agent resolves to the configured default. */
+class MemoryModeStore implements ModeStore {
+  private readonly modes = new Map<string, GuardMode>();
+
+  constructor(private readonly fallback: GuardMode) {}
+
+  async resolve(agent: string): Promise<GuardMode> {
+    return this.modes.get(agent) ?? this.fallback;
+  }
+
+  async set(agent: string, mode: GuardMode): Promise<void> {
+    this.modes.set(agent, mode);
+  }
+}
+
+/** Streaks and block windows over two Maps; a window is live only strictly before its deadline. */
+class MemoryDriftStore implements DriftStore {
+  private readonly streaks = new Map<string, number>();
+  private readonly blockedUntil = new Map<string, Date>();
+
+  async isBlocked(identityKey: string): Promise<boolean> {
+    const until = this.blockedUntil.get(identityKey);
+    return until !== undefined && until.getTime() > Date.now();
+  }
+
+  async getStreak(identityKey: string): Promise<number> {
+    return this.streaks.get(identityKey) ?? 0;
+  }
+
+  async setStreak(identityKey: string, streak: number): Promise<void> {
+    this.streaks.set(identityKey, streak);
+  }
+
+  async block(identityKey: string, until: Date): Promise<void> {
+    this.blockedUntil.set(identityKey, until);
+  }
+}
+
+/** The quiet sink is stateless, so one instance serves every bundle. */
+const QUIET_SINK: VerdictSink = { write: async () => {} };
+
+/**
+ * Assembles the four reference stores. `defaultMode` seeds the mode fallback (absent → the
+ * frozen "shadow" ship-state); `anchorFilter` narrows every anchor `load` to the corpus/model
+ * versions the consumer's legs were built against.
+ */
+export function createMemoryStores(
+  opts?: { defaultMode?: GuardMode; anchorFilter?: AnchorFilter },
+): StoresBundle {
+  return {
+    anchorStore: new MemoryAnchorStore(opts?.anchorFilter),
+    modeStore: new MemoryModeStore(opts?.defaultMode ?? "shadow"),
+    driftStore: new MemoryDriftStore(),
+    verdictSink: QUIET_SINK,
+  };
+}
