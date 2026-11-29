@@ -13,8 +13,11 @@ version together (Monorepo-wide versions, semver).
   intent) per message. `--mock` runs a toy classifier with no key and no
   network; `/mode`, `/scope`, `/anchors` commands for live experimentation.
   Works with the real Gemini judge when `GEMINI_API_KEY` is set. The demo
-  assistant (scope-prompted Gemini) answers allowed messages so you can assess
-  replies, not just verdicts; enforce mode substitutes the scripted deflection.
+  assistant answers allowed messages so you can assess replies, not just
+  verdicts: scope-prompted under enforce, a bare helpful assistant under
+  shadow (the verdict box alone shows what the guard would do — the scope
+  must not leak into the shadow counterfactual); enforce mode substitutes
+  the scripted deflection.
   Tuning aids:
   `/why` plain-language verdict explanations, `/drift` + `/stats` session
   views, anchors-file loading, and **`/export`** — writes the tuned config as
@@ -42,6 +45,13 @@ version together (Monorepo-wide versions, semver).
 - **Operator-run only:** it needs `GEMINI_API_KEY` and `OPENAI_API_KEY` and calls live
   providers — CI never runs the bench. Private like the rest of the repo; the package is
   `private: true` and never published.
+
+### Fixed — `@triptip-org/asguard`
+
+- **Playground module no longer boots the CLI on import** — the entrypoint
+  is guarded (`isDirectRun`, symlink-aware for `node_modules/.bin` bins),
+  fixing the unhandled `process.exit(1)` that failed the monorepo
+  `npm test` whenever the playground was imported in tests.
 
 ## [0.1.0] — 2026-11-27
 

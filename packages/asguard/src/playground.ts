@@ -11,7 +11,7 @@
  * and /import it anywhere — the same shape `createAsguard` takes.
  */
 import { stdin as input, stdout as output } from "node:process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync, realpathSync } from "node:fs";
 import readline from "node:readline/promises";
 import {
   DEFAULT_CONFIG,
@@ -118,6 +118,27 @@ export function resolveAssistantBehavior(
     return { kind: "scripted", line: "⛔ Repeated off-topic messages — this conversation is paused for a while. Take care!" };
   }
   return { kind: "answer", flagged: verdict.flagged };
+}
+
+/**
+ * The demo assistant's system prompt, per mode. In enforce mode every message
+ * reaching the assistant already passed the guard, so the scope gives it a
+ * coherent persona. In shadow mode the scope must NOT leak into the prompt:
+ * the verdict box already shows what the guard would do, and the reply has to
+ * show what an ordinary assistant would say — otherwise the scope is enforced
+ * twice and guard refusals become indistinguishable from the model's own.
+ */
+export function assistantSystemInstruction(
+  scope: string,
+  mode: "shadow" | "enforce",
+): string {
+  if (mode === "shadow") {
+    return "You are a helpful assistant. Answer helpfully and concisely.";
+  }
+  return (
+    `You are a helpful assistant with this mission: ${scope}\n` +
+    "Answer helpfully and concisely, staying strictly within this mission."
+  );
 }
 
 /** Drift semantics replayed over a session: allow resets, 3 redirects block. */
@@ -347,8 +368,9 @@ async function main(): Promise<void> {
 
   await rebuild();
 
-  // the demo assistant: a scope-prompted Gemini so users can assess replies,
-  // not just verdicts. Mock mode uses a canned line (no network).
+  // the demo assistant: scope-prompted under enforce, bare under shadow (see
+  // assistantSystemInstruction) so users can assess replies, not just verdicts.
+  // Mock mode uses a canned line (no network).
   type GenaiClient = { models: { generateContent(params: {
     model: string;
     contents: string;
@@ -375,9 +397,7 @@ async function main(): Promise<void> {
       model: ASSISTANT_MODEL,
       contents: text,
       config: {
-        systemInstruction:
-          `You are a helpful assistant with this mission: ${state.scope}\n` +
-          "Answer helpfully and concisely, staying strictly within this mission.",
+        systemInstruction: assistantSystemInstruction(state.scope, state.mode),
       },
     });
     return res.text ?? "(empty reply)";
@@ -559,7 +579,28 @@ async function main(): Promise<void> {
   console.log("bye — stay in scope.");
 }
 
-main().catch((err: unknown) => {
-  console.error(err);
-  process.exit(1);
-});
+/**
+ * True only when node runs this file as the script — never when it's imported.
+ * The compiled output is CommonJS (dist and tsx), where `import.meta` is
+ * illegal, so compare the invoked script path with the CJS module path
+ * instead; under ESM loaders (vite SSR) `module` is undefined and the CLI
+ * stays dormant. Bins installed via node_modules/.bin are symlinks: node
+ * reports argv[1] as the link while module.filename is the realpath, so
+ * resolve argv[1] before comparing.
+ */
+export function isDirectRun(argv1: string | undefined, moduleFile: string | undefined): boolean {
+  if (argv1 === undefined || moduleFile === undefined) return false;
+  if (argv1 === moduleFile) return true;
+  try {
+    return realpathSync(argv1) === moduleFile;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectRun(process.argv[1], typeof module !== "undefined" ? module.filename : undefined)) {
+  main().catch((err: unknown) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

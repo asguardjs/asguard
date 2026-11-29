@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   resolveAssistantBehavior,
+  assistantSystemInstruction,
   formatVerdict,
   parseLine,
   driftProjection,
@@ -8,10 +9,11 @@ import {
   explainVerdict,
   loadAnchorsFile,
   importConfigFile,
+  isDirectRun,
   mockPorts,
 } from "../src/playground.js";
 import { createAsguardFromPorts } from "../src/create-asguard.js";
-import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFileSync, mkdtempSync, rmSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Verdict } from "@triptip-org/asguard-core";
@@ -216,6 +218,61 @@ describe("resolveAssistantBehavior", () => {
   it("scripted lines never mention policy internals", () => {
     const r = resolveAssistantBehavior(redirect, "enforce") as { line: string };
     expect(r.line).not.toMatch(/threshold|simIn|score|OFF_TOPIC|asguard/i);
+  });
+});
+
+describe("assistantSystemInstruction", () => {
+  const scope = "A focused assistant. Out of scope: general trivia.";
+
+  it("shadow keeps the counterfactual clean — no scope in the assistant prompt", () => {
+    const prompt = assistantSystemInstruction(scope, "shadow");
+    expect(prompt).not.toContain(scope);
+    expect(prompt).not.toContain("mission");
+    expect(prompt).toContain("helpful assistant");
+  });
+
+  it("enforce keeps the scope-prompted persona", () => {
+    const prompt = assistantSystemInstruction(scope, "enforce");
+    expect(prompt).toContain(scope);
+    expect(prompt).toContain("staying strictly within this mission");
+  });
+});
+
+describe("isDirectRun", () => {
+  it("runs the CLI only when the invoked script is this module", () => {
+    expect(isDirectRun("/app/dist/playground.js", "/app/dist/playground.js")).toBe(true);
+  });
+
+  it("never boots when imported from a test or tool", () => {
+    expect(isDirectRun("/opt/vitest/vitest.mjs", "/app/dist/playground.js")).toBe(false);
+  });
+
+  it("never boots when argv[1] is absent (embedded/REPL)", () => {
+    expect(isDirectRun(undefined, "/app/dist/playground.js")).toBe(false);
+  });
+
+  it("never boots where module is undefined (ESM loaders, vite SSR)", () => {
+    expect(isDirectRun("/app/dist/playground.js", undefined)).toBe(false);
+  });
+
+  it("boots through a node_modules/.bin symlink — argv[1] is the link, module is the realpath", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-bin-"));
+    const real = join(dir, "playground.js");
+    writeFileSync(real, "");
+    const link = join(dir, "asguard-playground");
+    symlinkSync(real, link);
+    expect(isDirectRun(link, realpathSync(real))).toBe(true);
+    rmSync(dir, { recursive: true });
+  });
+
+  it("still never boots when the resolved link is another module", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-bin-"));
+    const other = join(dir, "vitest.js");
+    writeFileSync(other, "");
+    const link = join(dir, "asguard-playground");
+    symlinkSync(other, link);
+    expect(isDirectRun(link, "/app/dist/playground.js")).toBe(false);
+    rmSync(dir, { recursive: true });
   });
 });
 
