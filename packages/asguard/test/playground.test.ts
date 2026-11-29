@@ -1,6 +1,17 @@
 import { describe, it, expect } from "vitest";
-import { formatVerdict, parseLine, mockPorts } from "../src/playground.js";
+import {
+  formatVerdict,
+  parseLine,
+  driftProjection,
+  summarizeSession,
+  explainVerdict,
+  loadAnchorsFile,
+  mockPorts,
+} from "../src/playground.js";
 import { createAsguardFromPorts } from "../src/create-asguard.js";
+import { writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Verdict } from "@triptip-org/asguard-core";
 
 const verdictFixture: Verdict = {
@@ -13,6 +24,8 @@ const verdictFixture: Verdict = {
   bands: { simIn: 0.91, simOut: 0.12, embedBand: "pass" },
   signals: { originalAction: "redirect" },
 };
+
+const CFG = { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 };
 
 describe("formatVerdict", () => {
   it("renders action, leg, confidence and shadow intent", () => {
@@ -44,9 +57,16 @@ describe("parseLine", () => {
   it("parses plain messages", () => {
     expect(parseLine("  write me a poem ")).toEqual({ type: "message", text: "write me a poem" });
   });
-  it("parses commands with args", () => {
+  it("parses commands with args (case-insensitive name)", () => {
     expect(parseLine("/mode enforce")).toEqual({ type: "command", name: "mode", arg: "enforce" });
     expect(parseLine("/MODE Enforce")).toEqual({ type: "command", name: "mode", arg: "Enforce" });
+  });
+  it("parses anchors load with spaces in path", () => {
+    expect(parseLine("/anchors load ./my scope.json")).toEqual({
+      type: "command",
+      name: "anchors",
+      arg: "load ./my scope.json",
+    });
   });
   it("parses bare commands and empty lines", () => {
     expect(parseLine("/anchors")).toEqual({ type: "command", name: "anchors", arg: "" });
@@ -54,14 +74,101 @@ describe("parseLine", () => {
   });
 });
 
-describe("mock ports", () => {
-  it("arm a guard whose verdicts follow the toy rule", async () => {
+describe("driftProjection", () => {
+  it("blocks on the third consecutive redirect and stays blocked", () => {
+    const d = driftProjection(["redirect", "redirect", "redirect", "redirect"]);
+    expect(d).toEqual({ streak: 4, blockedNow: true });
+  });
+  it("an allow resets streak and clears the block", () => {
+    const d = driftProjection(["redirect", "redirect", "redirect", "allow"]);
+    expect(d).toEqual({ streak: 0, blockedNow: false });
+  });
+  it("two redirects are not enough", () => {
+    expect(driftProjection(["redirect", "allow", "redirect", "redirect"]).blockedNow).toBe(false);
+  });
+});
+
+describe("summarizeSession", () => {
+  it("tallies actions, flags and per-leg counts", () => {
+    const v = (action: Verdict["action"], leg: string, flagged = false): Verdict => ({
+      ...verdictFixture,
+      action,
+      leg,
+      flagged,
+    });
+    const s = summarizeSession([v("allow", "embed-text"), v("redirect", "decisions", true), v("allow", "embed-text"), v("block", "drift")]);
+    expect(s).toMatchObject({ total: 4, allow: 2, redirect: 1, block: 1, flagged: 1 });
+    expect(s.byLeg).toEqual({ "embed-text": 2, decisions: 1, drift: 1 });
+  });
+  it("empty session is all zeros", () => {
+    const s = summarizeSession([]);
+    expect(s.total).toBe(0);
+    expect(s.byLeg).toEqual({});
+  });
+});
+
+describe("explainVerdict", () => {
+  it("explains a fast-path pass", () => {
+    const text = explainVerdict(verdictFixture, CFG);
+    expect(text).toContain("Fast path");
+    expect(text).toContain("0.91");
+    expect(text).toContain("0.82");
+    expect(text).toContain("42ms");
+  });
+  it("explains a judge decision with the p value", () => {
+    const judged: Verdict = {
+      ...verdictFixture,
+      leg: "decisions",
+      bands: { simIn: 0.55, simOut: 0.5, embedBand: "ambiguous", decisionsP: 0.05, decisionsBand: "redirect" },
+    };
+    const text = explainVerdict(judged, CFG);
+    expect(text).toContain("judge decided");
+    expect(text).toContain("0.05");
+    expect(text).toContain("out of scope");
+  });
+  it("explains the uncertain-middle band as flagged-by-design", () => {
+    const middle: Verdict = {
+      ...verdictFixture,
+      leg: "decisions",
+      bands: { embedBand: "ambiguous", decisionsP: 0.5, decisionsBand: "abstain" },
+    };
+    expect(explainVerdict(middle, CFG)).toContain("uncertain middle");
+  });
+});
+
+describe("loadAnchorsFile", () => {
+  it("loads a valid anchors file", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-anchors-"));
+    const file = join(dir, "anchors.json");
+    writeFileSync(file, JSON.stringify({ "demo:in": { family: "in", examples: ["hi"] } }));
+    const anchors = loadAnchorsFile(file);
+    expect(anchors["demo:in"]).toEqual({ family: "in", examples: ["hi"] });
+    rmSync(dir, { recursive: true });
+  });
+  it("rejects bad family and empty clusters", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-anchors-"));
+    const bad = join(dir, "bad.json");
+    writeFileSync(bad, JSON.stringify({ "demo:x": { family: "sideways", examples: ["hi"] } }));
+    expect(() => loadAnchorsFile(bad)).toThrow(/family/);
+    const empty = join(dir, "empty.json");
+    writeFileSync(empty, JSON.stringify({}));
+    expect(() => loadAnchorsFile(empty)).toThrow(/no clusters/);
+    rmSync(dir, { recursive: true });
+  });
+});
+
+describe("mock ports arm a working guard", () => {
+  it("toy rule: greetings pass, poems redirect", async () => {
     const { embedding, decisions } = mockPorts();
     const wiring = createAsguardFromPorts({
       embedding,
       decisions,
       logger: { error: () => {} },
-      opts: { apiKey: "mock", scope: "demo", anchors: { "demo:in": { family: "in", examples: ["hi"] }, "demo:out": { family: "out", examples: ["write me a poem"] } } },
+      opts: {
+        apiKey: "mock",
+        scope: "demo",
+        anchors: { "demo:in": { family: "in", examples: ["hi"] }, "demo:out": { family: "out", examples: ["write me a poem"] } },
+      },
       mode: "enforce",
     });
     await wiring.seed();

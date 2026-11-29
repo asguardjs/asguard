@@ -40,4 +40,10 @@ npx asguard-playground          # live judge
 npx asguard-playground --mock   # toy classifier, instant
 ```
 
-Commands: `/mode <shadow|enforce>`, `/scope <text>`, `/anchors`, `/help`, `/exit`.
+Commands: `/mode`, `/scope`, `/anchors load <file.json>`, `/why` (plain-language
+verdict explanation), `/drift`, `/stats`, **`/export`** (writes your tuned
+scope + mode + anchors as JSON — the same shape `createAsguard` takes, ready to
+port into your service), `/help`, `/exit`.
+
+No key? It starts in mock mode with a toy classifier — the whole flow works
+offline; export the config and wire the real judge later.

@@ -12,7 +12,11 @@ version together (Monorepo-wide versions, semver).
   cascade and prints verdict boxes (action, leg, confidence, bands, shadow
   intent) per message. `--mock` runs a toy classifier with no key and no
   network; `/mode`, `/scope`, `/anchors` commands for live experimentation.
-  Works with the real Gemini judge when `GEMINI_API_KEY` is set.
+  Works with the real Gemini judge when `GEMINI_API_KEY` is set. Tuning aids:
+  `/why` plain-language verdict explanations, `/drift` + `/stats` session
+  views, anchors-file loading, and **`/export`** — writes the tuned config as
+  JSON in `createAsguard()` shape, ready to port into your service. Auto-falls
+  back to mock mode when no key is present.
 
 - **The simple front door**: `createAsguard({ apiKey, scope, anchors, mode })` — one async
   call arms the full cascade with Gemini providers, in-memory stores, console

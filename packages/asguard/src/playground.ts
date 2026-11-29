@@ -1,23 +1,32 @@
 #!/usr/bin/env node
 /**
- * asguard playground — an interactive REPL for experimenting with the guard.
+ * asguard playground — an interactive workbench for experimenting with the guard.
  *
- *   npx asguard-playground              # real Gemini judge (needs GEMINI_API_KEY)
+ *   npx asguard-playground              # live Gemini judge (needs GEMINI_API_KEY)
  *   npx asguard-playground --mock       # toy classifier, no key, no network
+ *   npx asguard-playground --anchors ./my-scope.json
  *
- * Type messages; get verdicts. Commands:
- *   /mode <shadow|enforce>   flip the enforcement mode (default: shadow)
- *   /scope <text>            re-state the product mission (re-arms the judge)
- *   /anchors                 list the loaded anchor clusters
- *   /help                    this list
- *   /exit                    quit
+ * Tune your scope interactively (/scope, /anchors load, /mode), inspect every
+ * verdict (/why, /drift, /stats), then /export the tuned configuration as JSON —
+ * the same shape `createAsguard` takes, ready to port into your service.
  */
 import { stdin as input, stdout as output } from "node:process";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import readline from "node:readline/promises";
-import type { DecisionPort, EmbeddingPort, Verdict } from "@triptip-org/asguard-core";
-import { createAsguard, createAsguardFromPorts } from "./create-asguard.js";
-import type { AsguardAnchorGroup, AsguardGuard } from "./create-asguard.js";
+import {
+  DEFAULT_CONFIG,
+  type DecisionPort,
+  type EmbeddingPort,
+  type Verdict,
+} from "@triptip-org/asguard-core";
+import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
+import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
+import { createAsguardFromPorts } from "./create-asguard.js";
+import type {
+  AsguardAnchorGroup,
+  AsguardGuard,
+  AsguardWiring,
+} from "./create-asguard.js";
 
 const DEFAULT_SCOPE =
   "A general-purpose AI assistant. In scope: greetings and small talk, questions " +
@@ -90,53 +99,183 @@ export function parseLine(line: string): ParsedLine {
   return { type: "message", text: trimmed };
 }
 
-let running = true;
+/** Drift semantics replayed over a session: allow resets, 3 redirects block. */
+export function driftProjection(
+  actions: ("allow" | "redirect" | "block")[],
+  threshold = 3,
+): { streak: number; blockedNow: boolean } {
+  let streak = 0;
+  let blockedNow = false;
+  for (const action of actions) {
+    if (action === "allow") {
+      streak = 0;
+      blockedNow = false;
+    } else if (action === "redirect") {
+      streak += 1;
+      if (streak >= threshold) blockedNow = true;
+    }
+    // block verdicts change nothing
+  }
+  return { streak, blockedNow };
+}
+
+export interface SessionSummary {
+  total: number;
+  allow: number;
+  redirect: number;
+  block: number;
+  flagged: number;
+  byLeg: Record<string, number>;
+}
+
+export function summarizeSession(verdicts: Verdict[]): SessionSummary {
+  const byLeg: Record<string, number> = {};
+  let allow = 0;
+  let redirect = 0;
+  let block = 0;
+  let flagged = 0;
+  for (const v of verdicts) {
+    byLeg[v.leg] = (byLeg[v.leg] ?? 0) + 1;
+    if (v.action === "allow") allow += 1;
+    else if (v.action === "redirect") redirect += 1;
+    else if (v.action === "block") block += 1;
+    if (v.flagged) flagged += 1;
+  }
+  return { total: verdicts.length, allow, redirect, block, flagged, byLeg };
+}
+
+/** Plain-language explanation of WHY the cascade produced this verdict. */
+export function explainVerdict(
+  verdict: Verdict,
+  cfg: { tauPass: number; tauBlock: number; margin: number; llmAllow: number; llmBlock: number },
+): string {
+  const b = verdict.bands;
+  if (verdict.leg === "embed-text" && b?.embedBand === "pass") {
+    return `Fast path: similarity to your in-scope examples was ${b.simIn?.toFixed(2)} (≥ τ_pass ${cfg.tauPass}) and clearly above out-of-scope (${b.simOut?.toFixed(2)}) — allowed in ${verdict.latencyMs}ms without any judge call.`;
+  }
+  if (verdict.leg === "embed-text" && b?.embedBand === "block") {
+    return `Fast path: similarity to your out-of-scope examples was ${b.simOut?.toFixed(2)} (≥ τ_block ${cfg.tauBlock}) — deflected in ${verdict.latencyMs}ms without any judge call.`;
+  }
+  if (verdict.leg === "decisions" && b?.decisionsP !== undefined) {
+    return `The fast path was uncertain (in ${b.simIn?.toFixed(2)} vs out ${b.simOut?.toFixed(2)}, inside the ${cfg.margin} margin), so the judge decided: P(in-scope) = ${b.decisionsP.toFixed(2)} — ` +
+      (b.decisionsP >= cfg.llmAllow ? "clearly in scope (≥ llmAllow)." : b.decisionsP <= cfg.llmBlock ? "clearly out of scope (≤ llmBlock)." : "in the uncertain middle — allowed by design, flagged for your review.");
+  }
+  if (verdict.leg === "orchestrator") {
+    return "No leg was confident enough to rule — the cascade allowed by design and flagged it for your review.";
+  }
+  return "Verdict produced by the cascade (see the box for details).";
+}
+
+/** Load + validate an anchors JSON file (same shape createAsguard takes). */
+export function loadAnchorsFile(path: string): Record<string, AsguardAnchorGroup> {
+  const raw: unknown = JSON.parse(readFileSync(path, "utf8"));
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("anchors file must be an object: { cluster: { family, examples[] } }");
+  }
+  const out: Record<string, AsguardAnchorGroup> = {};
+  for (const [cluster, group] of Object.entries(raw as Record<string, unknown>)) {
+    const g = group as { family?: unknown; examples?: unknown };
+    if (g?.family !== "in" && g?.family !== "out") {
+      throw new Error(`anchors["${cluster}"].family must be "in" or "out"`);
+    }
+    if (!Array.isArray(g.examples) || g.examples.some((e) => typeof e !== "string" || !e.trim())) {
+      throw new Error(`anchors["${cluster}"].examples must be a non-empty array of strings`);
+    }
+    out[cluster] = { family: g.family, examples: g.examples as string[] };
+  }
+  if (Object.keys(out).length === 0) throw new Error("anchors file contains no clusters");
+  return out;
+}
+
+interface SessionState {
+  mode: "shadow" | "enforce";
+  scope: string;
+  anchors: Record<string, AsguardAnchorGroup>;
+  guard: AsguardGuard;
+  config: { tauPass: number; tauBlock: number; margin: number; llmAllow: number; llmBlock: number };
+  verdicts: Verdict[];
+}
+
+async function buildWiring(
+  mock: boolean,
+  apiKey: string | undefined,
+  state: { mode: "shadow" | "enforce"; scope: string; anchors: Record<string, AsguardAnchorGroup> },
+): Promise<AsguardWiring> {
+  if (mock) {
+    const { embedding, decisions } = mockPorts();
+    return createAsguardFromPorts({
+      embedding,
+      decisions,
+      logger: console,
+      opts: { apiKey: "mock", scope: state.scope, anchors: state.anchors },
+      mode: state.mode,
+    });
+  }
+  const embedding = createGeminiEmbedding({ apiKey: apiKey as string });
+  const decisions = createGeminiDecisions({ apiKey: apiKey as string });
+  return createAsguardFromPorts({
+    embedding,
+    decisions,
+    logger: console,
+    opts: { apiKey: apiKey as string, scope: state.scope, anchors: state.anchors },
+    mode: state.mode,
+  });
+}
 
 async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const mock = args.includes("--mock");
+  const anchorsArgIdx = args.indexOf("--anchors");
+  const anchorsFile = anchorsArgIdx >= 0 ? args[anchorsArgIdx + 1] : undefined;
   const apiKey = process.env.GEMINI_API_KEY;
 
   if (!mock && !apiKey) {
     console.log(
-      "No GEMINI_API_KEY found.\n" +
-        "Set it for the real judge, or run with --mock for a toy classifier\n" +
-        "that needs no key and no network.",
+      "No GEMINI_API_KEY found — starting in MOCK mode (toy classifier, no network).\n" +
+        "For the real judge: export GEMINI_API_KEY and run without --mock.\n",
     );
+  }
+
+  let anchors: Record<string, AsguardAnchorGroup>;
+  try {
+    anchors = anchorsFile ? loadAnchorsFile(anchorsFile) : structuredClone(DEFAULT_ANCHORS);
+  } catch (err) {
+    console.error(`anchors file error: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
   }
 
-  let mode: "shadow" | "enforce" = "shadow";
-  let scope = process.env.ASGUARD_SCOPE ?? DEFAULT_SCOPE;
-  let guard!: AsguardGuard;
-
-  const rebuild = async (): Promise<void> => {
-    if (mock) {
-      ({ embedding, decisions } = mockPorts());
-      const wiring = createAsguardFromPorts({
-        embedding,
-        decisions,
-        logger: console,
-        opts: { apiKey: "mock", scope, anchors: DEFAULT_ANCHORS },
-        mode,
-      });
-      await wiring.seed();
-      guard = wiring.guard;
-    } else {
-      guard = await createAsguard({ apiKey: apiKey as string, scope, anchors: DEFAULT_ANCHORS, mode });
-    }
+  const state: SessionState = {
+    mode: "shadow",
+    scope: process.env.ASGUARD_SCOPE ?? DEFAULT_SCOPE,
+    anchors,
+    guard: undefined as unknown as AsguardGuard,
+    config: { ...DEFAULT_CONFIG },
+    verdicts: [],
   };
 
-  let embedding: EmbeddingPort;
-  let decisions: DecisionPort;
+  const rebuild = async (): Promise<void> => {
+    const wiring: AsguardWiring = await buildWiring(mock, apiKey, state);
+    // verdict telemetry with the similarity bands visible
+    wiring.sink.write = async (v) => {
+      const b = v.bands;
+      const parts = [`[TOPIC GUARD] ${v.action} leg=${v.leg} flagged=${String(v.flagged)}`];
+      if (b?.embedBand) parts.push(`embed=${b.embedBand} simIn=${b.simIn?.toFixed(2)} simOut=${b.simOut?.toFixed(2)}`);
+      if (b?.decisionsP !== undefined) parts.push(`judgeP=${b.decisionsP.toFixed(2)}`);
+      if (v.signals?.originalAction) parts.push(`wouldHave=${String(v.signals.originalAction)}`);
+      console.log(parts.join(" | "));
+    };
+    await wiring.seed();
+    state.guard = wiring.guard;
+    state.config = wiring.config;
+  };
+
   await rebuild();
 
   console.log(
-    `\n  asguard playground — mode: ${mode}${mock ? " (MOCK — toy classifier, no network)" : " (live Gemini judge)"}\n` +
-      `  scope: ${scope}\n\n  Type a message. /help for commands, /exit to quit.\n`,
+    `\n  asguard playground — mode: ${state.mode}${mock || !apiKey ? " (MOCK — toy classifier, no network)" : " (live Gemini judge)"}\n` +
+      `  scope: ${state.scope}\n\n  Type a message. /help for commands, /exit to quit.\n`,
   );
 
-  // returns false when the session should end
   const handleLine = async (line: string): Promise<boolean> => {
     const parsed = parseLine(line);
     if (parsed.type === "empty") return true;
@@ -147,10 +286,14 @@ async function main(): Promise<void> {
           return false;
         case "help":
           console.log(
-            "  /mode <shadow|enforce>  flip enforcement (re-arms)\n" +
-              "  /scope <text>           re-state the mission (re-arms)\n" +
-              "  /anchors                list anchor clusters\n" +
-              "  /exit                   quit",
+            "  /mode <shadow|enforce>   flip enforcement (re-arms)\n" +
+              "  /scope <text>            re-state the mission (re-arms)\n" +
+              "  /anchors                 list clusters · /anchors load <file.json> to swap\n" +
+              "  /why                     explain the last verdict in plain words\n" +
+              "  /drift                   projected drift state for this session\n" +
+              "  /stats                   session tally (actions, legs, flagged)\n" +
+              "  /export [file]           write the tuned config as JSON (port it anywhere)\n" +
+              "  /exit                    quit",
           );
           return true;
         case "mode": {
@@ -159,38 +302,87 @@ async function main(): Promise<void> {
             console.log("  usage: /mode <shadow|enforce>");
             return true;
           }
-          mode = next;
+          state.mode = next;
           await rebuild();
-          console.log(`  mode: ${mode}${mode === "shadow" ? " — deflects are flagged, not executed" : " — deflects EXECUTE; over-refusal is on you now"}`);
+          console.log(`  mode: ${state.mode}${state.mode === "shadow" ? " — deflects are flagged, not executed" : " — deflects EXECUTE; over-refusal is on you now"}`);
           return true;
         }
         case "scope": {
           if (!parsed.arg) {
-            console.log(`  scope: ${scope}`);
+            console.log(`  scope: ${state.scope}`);
             return true;
           }
-          scope = parsed.arg;
+          state.scope = parsed.arg;
           await rebuild();
           console.log("  scope updated — judge re-armed");
           return true;
         }
-        case "anchors":
-          for (const [cluster, g] of Object.entries(DEFAULT_ANCHORS)) {
+        case "anchors": {
+          if (parsed.arg.startsWith("load ")) {
+            const file = parsed.arg.slice("load ".length).trim();
+            try {
+              state.anchors = loadAnchorsFile(file);
+              await rebuild();
+              for (const [cluster, g] of Object.entries(state.anchors)) {
+                console.log(`  ${cluster} [${g.family}] — ${g.examples.length} examples`);
+              }
+              console.log("  anchors swapped — re-armed");
+            } catch (err) {
+              console.log(`  anchors load failed: ${err instanceof Error ? err.message : String(err)}`);
+            }
+            return true;
+          }
+          for (const [cluster, g] of Object.entries(state.anchors)) {
             console.log(`  ${cluster} [${g.family}] — ${g.examples.length} examples`);
           }
+          console.log("  load a set: /anchors load <file.json>");
           return true;
+        }
+        case "why": {
+          const last = state.verdicts[state.verdicts.length - 1];
+          console.log(last ? "  " + explainVerdict(last, state.config) : "  no verdict yet — send a message first");
+          return true;
+        }
+        case "drift": {
+          const d = driftProjection(state.verdicts.map((v) => v.action));
+          console.log(
+            `  drift streak: ${d.streak}/3 consecutive deflects${d.blockedNow ? " — this identity is BLOCKED (24h window)" : " — not blocked"}`,
+          );
+          return true;
+        }
+        case "stats": {
+          const s = summarizeSession(state.verdicts);
+          console.log(
+            `  session: ${s.total} messages — allow ${s.allow}, redirect ${s.redirect}, block ${s.block}, flagged ${s.flagged}\n` +
+              `  by leg: ${Object.entries(s.byLeg).map(([k, n]) => `${k} ${n}`).join(", ") || "none"}`,
+          );
+          return true;
+        }
+        case "export": {
+          const file = parsed.arg || "asguard.config.json";
+          const out = {
+            scope: state.scope,
+            mode: state.mode,
+            anchors: state.anchors,
+            note: "This file is the tuned playground configuration — the same shape createAsguard() takes. Port it into your service.",
+          };
+          writeFileSync(file, JSON.stringify(out, null, 2) + "\n");
+          console.log(`  wrote ${file} — scope, mode and anchors ready to port (paste into createAsguard()).`);
+          return true;
+        }
         default:
           console.log(`  unknown command /${parsed.name} — /help lists commands`);
           return true;
       }
     }
     const started = Date.now();
-    const verdict = await guard.check({
+    const verdict = await state.guard.check({
       text: parsed.text,
       identityKey: "playground",
       sessionId: "playground",
       agent: "playground",
     });
+    state.verdicts.push(verdict);
     console.log(formatVerdict(verdict, Date.now() - started));
     return true;
   };
@@ -205,10 +397,9 @@ async function main(): Promise<void> {
     return;
   }
 
-  // interactive terminal
   const rl = readline.createInterface({ input, output });
   try {
-    while (running) {
+    while (true) {
       let line: string;
       try {
         line = await rl.question("❯ ");
