@@ -44,6 +44,12 @@ If embeds time out on your machine (core's default budget is 300ms), the
 playground already runs with a 2s budget — override with
 `ASGUARD_TIMEOUT_EMBED_MS`.
 
+The demo assistant (scope-prompted Gemini) **answers in-scope messages** so you
+can assess replies, not just verdicts — and in enforce mode, deflected messages
+get the scripted deflection instead. If embeds time out on your machine (core's
+default budget is 300ms), the playground already runs with a 2s budget — override
+with `ASGUARD_TIMEOUT_EMBED_MS`.
+
 Commands: `/mode`, `/scope`, `/anchors load <file.json>`, `/why` (plain-language
 verdict explanation), `/drift`, `/stats`, **`/export`** (writes your tuned
 scope + mode + anchors as JSON — the same shape `createAsguard` takes, ready to

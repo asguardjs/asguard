@@ -20,6 +20,7 @@ import {
   type Verdict,
 } from "@triptip-org/asguard-core";
 import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
+import { GoogleGenAI } from "@google/genai";
 import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
 import { createAsguardFromPorts } from "./create-asguard.js";
 import type {
@@ -49,6 +50,8 @@ const DEFAULT_ANCHORS: Record<string, AsguardAnchorGroup> = {
     examples: ["book me a dentist appointment", "order groceries for delivery"],
   },
 };
+
+const ASSISTANT_MODEL = process.env.ASGUARD_ASSISTANT_MODEL ?? "gemini-2.5-flash";
 
 const isInTopicToy = (text: string): boolean =>
   /\b(hi|hello|thanks|help|what can you|summar|account|session)\b/i.test(text);
@@ -97,6 +100,25 @@ export function parseLine(line: string): ParsedLine {
     return { type: "command", name: name.toLowerCase(), arg: rest.join(" ") };
   }
   return { type: "message", text: trimmed };
+}
+
+/**
+ * What happens AFTER the verdict — mirrors production cascade semantics:
+ * shadow answers everything (deflects are only flagged); enforce executes
+ * the scripted redirect/block INSTEAD of running the assistant.
+ */
+export function resolveAssistantBehavior(
+  verdict: Verdict,
+  mode: "shadow" | "enforce",
+): { kind: "answer"; flagged: boolean } | { kind: "scripted"; line: string } {
+  if (mode === "shadow") return { kind: "answer", flagged: verdict.flagged };
+  if (verdict.action === "redirect") {
+    return { kind: "scripted", line: "✂ I'm a focused assistant — that's outside my mission. Here's what I can help with instead." };
+  }
+  if (verdict.action === "block") {
+    return { kind: "scripted", line: "⛔ Repeated off-topic messages — this conversation is paused for a while. Take care!" };
+  }
+  return { kind: "answer", flagged: verdict.flagged };
 }
 
 /** Drift semantics replayed over a session: allow resets, 3 redirects block. */
@@ -326,6 +348,26 @@ async function main(): Promise<void> {
 
   await rebuild();
 
+  // the demo assistant: a scope-prompted Gemini so users can assess replies,
+  // not just verdicts. Mock mode uses a canned line (no network).
+  let genaiClient: GoogleGenAI | undefined;
+  const answerAsAssistant = async (text: string): Promise<string> => {
+    if (mock) {
+      return "[mock assistant] With a live GEMINI_API_KEY, the Gemini reply would appear here — the verdict box above is fully real.";
+    }
+    genaiClient ??= new GoogleGenAI({ apiKey: apiKey as string });
+    const res = await genaiClient.models.generateContent({
+      model: ASSISTANT_MODEL,
+      contents: text,
+      config: {
+        systemInstruction:
+          `You are a helpful assistant with this mission: ${state.scope}\n` +
+          "Answer helpfully and concisely, staying strictly within this mission.",
+      },
+    });
+    return res.text ?? "(empty reply)";
+  };
+
   console.log(
     `\n  asguard playground — mode: ${state.mode}${mock || !apiKey ? " (MOCK — toy classifier, no network)" : " (live Gemini judge)"}\n` +
       `  scope: ${state.scope}\n\n  Type a message. /help for commands, /exit to quit.\n`,
@@ -459,6 +501,19 @@ async function main(): Promise<void> {
     });
     state.verdicts.push(verdict);
     console.log(formatVerdict(verdict, Date.now() - started));
+
+    const behavior = resolveAssistantBehavior(verdict, state.mode);
+    if (behavior.kind === "scripted") {
+      console.log(`\n🤖 ${behavior.line}\n`);
+      return true;
+    }
+    console.log(behavior.flagged ? "\n🤖 answering anyway (shadow mode):\n" : "\n🤖 assistant:\n");
+    try {
+      const reply = await answerAsAssistant(parsed.text);
+      console.log(reply + "\n");
+    } catch (err) {
+      console.log(`  [assistant generation failed: ${err instanceof Error ? err.message : String(err)}]\n`);
+    }
     return true;
   };
 

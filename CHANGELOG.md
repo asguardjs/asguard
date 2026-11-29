@@ -12,7 +12,10 @@ version together (Monorepo-wide versions, semver).
   cascade and prints verdict boxes (action, leg, confidence, bands, shadow
   intent) per message. `--mock` runs a toy classifier with no key and no
   network; `/mode`, `/scope`, `/anchors` commands for live experimentation.
-  Works with the real Gemini judge when `GEMINI_API_KEY` is set. Tuning aids:
+  Works with the real Gemini judge when `GEMINI_API_KEY` is set. The demo
+  assistant (scope-prompted Gemini) answers allowed messages so you can assess
+  replies, not just verdicts; enforce mode substitutes the scripted deflection.
+  Tuning aids:
   `/why` plain-language verdict explanations, `/drift` + `/stats` session
   views, anchors-file loading, and **`/export`** — writes the tuned config as
   JSON in `createAsguard()` shape, ready to port into your service. Auto-falls

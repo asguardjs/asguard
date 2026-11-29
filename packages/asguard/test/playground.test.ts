@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  resolveAssistantBehavior,
   formatVerdict,
   parseLine,
   driftProjection,
@@ -193,6 +194,28 @@ describe("importConfigFile", () => {
     writeFileSync(badAnchors, JSON.stringify({ anchors: { "demo:x": { family: "in", examples: [] } } }));
     expect(() => importConfigFile(badAnchors)).toThrow(/examples/);
     rmSync(dir, { recursive: true });
+  });
+});
+
+describe("resolveAssistantBehavior", () => {
+  const allow: Verdict = { ...verdictFixture, action: "allow", flagged: false };
+  const shadowDeflect: Verdict = { ...verdictFixture, action: "allow", flagged: true };
+  const redirect: Verdict = { ...verdictFixture, action: "redirect" };
+  const block: Verdict = { ...verdictFixture, action: "block" };
+
+  it("shadow answers everything — deflects included", () => {
+    expect(resolveAssistantBehavior(allow, "shadow")).toEqual({ kind: "answer", flagged: false });
+    const d = resolveAssistantBehavior(shadowDeflect, "shadow");
+    expect(d).toEqual({ kind: "answer", flagged: true });
+  });
+  it("enforce: allow answers, redirect/block go scripted", () => {
+    expect(resolveAssistantBehavior(allow, "enforce")).toEqual({ kind: "answer", flagged: false });
+    expect(resolveAssistantBehavior(redirect, "enforce").kind).toBe("scripted");
+    expect(resolveAssistantBehavior(block, "enforce").kind).toBe("scripted");
+  });
+  it("scripted lines never mention policy internals", () => {
+    const r = resolveAssistantBehavior(redirect, "enforce") as { line: string };
+    expect(r.line).not.toMatch(/threshold|simIn|score|OFF_TOPIC|asguard/i);
   });
 });
 
