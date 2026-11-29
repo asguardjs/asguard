@@ -63,8 +63,9 @@ describePg("createPgStores", () => {
     const stores = await createPgStores({ connectionString: PG_URL as string });
     try {
       await expect(stores.provision()).resolves.toEqual({ ok: true });
-      // Store fields are memory references interim (Tasks 6-8 swap them): the bundle shape
-      // is complete from Task 4 onward.
+      // anchorStore and verdictSink are still memory references interim (Tasks 7-8 swap
+      // them); modeStore and driftStore are real pg stores as of Task 6. The bundle shape
+      // is complete from Task 4 onward either way.
       expect(stores.anchorStore).toBeDefined();
       expect(stores.modeStore).toBeDefined();
       expect(stores.driftStore).toBeDefined();
