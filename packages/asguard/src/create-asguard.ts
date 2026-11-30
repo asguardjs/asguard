@@ -109,7 +109,9 @@ function wrapWords(text: string, width: number): string[] {
  */
 export function formatConfigArt(art: ConfigArt): string {
   const labelWidth = Math.max(...["mode", "scope", "anchors", "thresholds", "timeouts", "questions"].map((l) => l.length));
-  const valueIndent = 2 + labelWidth + 2; // "│ " padding + label column + gap
+  // indent of the value column in CONTENT units: label column + gap. The "│ " border padding
+  // is already part of every emitted line, so it must not be counted again here.
+  const valueIndent = labelWidth + 2;
   const paint = (code: string, text: string): string =>
     art.colored ? `\x1b[${code}m${text}\x1b[0m` : text;
 
@@ -175,9 +177,12 @@ export function formatConfigArt(art: ConfigArt): string {
 
   const body: Segment[][] = [];
   for (const row of rows) {
-    // the first line shares its width with the label column; continuations hang from the value
-    const contIndent = row.label === undefined ? row.indent + row.hang : valueIndent;
-    const firstWidth = CONFIG_BOX_INNER - 2 - row.indent - (row.label === undefined ? 0 : labelWidth + 2);
+    // the first line spends columns on the label column AND its own prefix; continuations hang
+    // from the value column, plus the prefix width so they align under the item's own text
+    const prefixWidth = row.prefix?.length ?? 0;
+    const labelSpend = row.label === undefined ? 0 : labelWidth + 2;
+    const contIndent = row.indent + row.hang + labelSpend;
+    const firstWidth = CONFIG_BOX_INNER - 2 - row.indent - labelSpend - prefixWidth;
     const avail = Math.min(firstWidth, CONFIG_BOX_INNER - 2 - contIndent);
     const wrapped =
       row.raw && row.text.length <= avail ? [row.text] : wrapWords(row.text, avail);

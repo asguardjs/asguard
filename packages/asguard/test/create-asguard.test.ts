@@ -76,6 +76,26 @@ function expectRectangle(box: string): void {
   expect(new Set(lines.map((l) => l.length))).toEqual(new Set([lines[0].length]));
 }
 
+/** Absolute column (inside the rendered line) where `needle` starts on `line`. */
+function columnIn(line: string, needle: string): number {
+  const at = line.indexOf(needle);
+  expect(at, `${JSON.stringify(needle)} not on ${JSON.stringify(line)}`).toBeGreaterThan(-1);
+  return at;
+}
+
+/** Absolute column of the first non-space character after the │ border (the indent). */
+function indentColumn(line: string): number {
+  const body = line.slice(2); // past "│ "
+  return 2 + body.length - body.trimStart().length;
+}
+
+/** The line of `box` carrying `needle`, asserted to exist. */
+function lineWith(lines: string[], needle: string): string {
+  const line = lines.find((l) => l.includes(needle));
+  expect(line, `no line containing ${JSON.stringify(needle)}`).toBeDefined();
+  return line as string;
+}
+
 describe("formatConfigArt", () => {
   it("renders a bordered box covering every field the JSON dump showed", () => {
     const box = formatConfigArt(ART);
@@ -113,6 +133,50 @@ describe("formatConfigArt", () => {
     expect(valueColumn("mode", "shadow")).toBe(valueColumn("anchors", "demo:in"));
     expect(valueColumn("mode", "shadow")).toBe(valueColumn("timeouts", "embed"));
     expect(valueColumn("mode", "shadow")).toBe(valueColumn("questions", "1. "));
+  });
+
+  it("aligns EVERY continuation, table and list row on the value column, not two past it", () => {
+    // a scope long enough to wrap: the continuation carries "lambda"
+    const box = formatConfigArt({
+      ...ART,
+      scope: "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu",
+    });
+    const lines = box.split("\n");
+    const valueAt = columnIn(lineWith(lines, "shadow"), "shadow");
+
+    // anchor table: rows 2+ sit exactly under row 1 (the columns stay columns)
+    const anchorLines = lines.filter((l) => l.includes("demo:in") || l.includes("demo:out"));
+    expect(anchorLines).toHaveLength(2);
+    expect(columnIn(anchorLines[0], "demo:in")).toBe(valueAt);
+    expect(columnIn(anchorLines[1], "demo:out")).toBe(columnIn(anchorLines[0], "demo:in"));
+    expect(indentColumn(anchorLines[1])).toBe(valueAt);
+    // the family column of the second anchor lines up with the first one's
+    expect(columnIn(anchorLines[1], "out")).toBe(columnIn(anchorLines[0], "in"));
+
+    // thresholds' second line (the judge bands) is on the value column too
+    expect(indentColumn(lineWith(lines, "judge allow"))).toBe(valueAt);
+
+    // scope continuations hang on the value column
+    expect(indentColumn(lineWith(lines, "lambda"))).toBe(valueAt);
+
+    // questions: items 2 and 3 under item 1, all on the value column
+    const q1 = lineWith(lines, "1. ");
+    expect(columnIn(q1, "1. ")).toBe(valueAt);
+    expect(columnIn(lineWith(lines, "2. "), "2. ")).toBe(columnIn(q1, "1. "));
+    expect(columnIn(lineWith(lines, "3. "), "3. ")).toBe(columnIn(q1, "1. "));
+    // and Q1's own continuation hangs under Q1's text, not left of it
+    const q1Text = columnIn(q1, "Is this");
+    expect(indentColumn(lineWith(lines, "billing,"))).toBe(q1Text);
+  });
+
+  it("keeps the rectangle when a question hard-breaks (the '1. ' prefix spends columns too)", () => {
+    const box = formatConfigArt({ ...ART, questions: ["z".repeat(200)] });
+    expectRectangle(box);
+    const zs = box
+      .split("\n")
+      .map((l) => l.replace(/[^z]/g, ""))
+      .join("");
+    expect(zs.length).toBe(200); // nothing dropped, nothing outside the frame
   });
 
   it("wraps long prose inside the border without losing a word", () => {
