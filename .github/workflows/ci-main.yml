@@ -29,6 +29,14 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 5s
           --health-timeout 5s --health-retries 10
+      # no vector extension: the "missing pgvector" provisioning case runs here for real
+      asguard-pg-plain:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: asguard }
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v5
 
@@ -47,5 +55,7 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        env: { ASGUARD_PG_TEST_URL: "postgres://postgres:asguard@localhost:5432/postgres" }
+        env:
+          ASGUARD_PG_TEST_URL: "postgres://postgres:asguard@localhost:5432/postgres"
+          ASGUARD_PG_NOEXT_URL: "postgres://postgres:asguard@localhost:5433/postgres"
         run: npm test
