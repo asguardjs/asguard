@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import type { DecisionPort, EmbeddingPort, VerdictSink } from "@triptip-org/asguard-core";
+import type { DecisionPort, EmbeddingPort, StoresBundle, Verdict, VerdictSink } from "@triptip-org/asguard-core";
 import { createAsguardFromPorts } from "../src/create-asguard";
 
 const SCOPE = "A demo assistant that helps with demo things.";
@@ -149,6 +149,52 @@ describe("createAsguardFromPorts", () => {
     await expect(wiring.seed()).rejects.toThrow("transient embed outage");
     await wiring.seed(); // retry allowed — the seeded promise was reset
     expect(attempts).toBe(4); // 1 failed utterance, then 3 successful ones
+  });
+});
+
+describe("stores wiring — the plugin surface", () => {
+  /** The file's mock-ports fixtures; `inject` decides whether the collector rides in as `stores.verdictSink`. */
+  function buildWithStores(mode: "shadow" | "enforce", inject: boolean) {
+    const logged: string[] = [];
+    const collector: VerdictSink & { writes: Verdict[] } = {
+      writes: [],
+      write: async (v) => {
+        collector.writes.push(v);
+      },
+    };
+    const stores: Partial<StoresBundle> | undefined = inject ? { verdictSink: collector } : undefined;
+    const wiring = createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: fakeDecisionsPort().port,
+      logger: { error: (m: string) => void logged.push(m) },
+      opts: { apiKey: "unused", scope: SCOPE, anchors: ANCHORS },
+      mode,
+      ...(stores === undefined ? {} : { stores }),
+    });
+    return { wiring, logged, collector };
+  }
+
+  it("an injected store wins per-field: the injected verdictSink collects the verdicts", async () => {
+    const { wiring, collector } = buildWithStores("shadow", true);
+    await wiring.seed();
+    await wiring.guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(collector.writes.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("unset stores default to the reference: the mode store is live, not fixed at creation", async () => {
+    const { wiring } = buildWithStores("shadow", false);
+    await wiring.seed();
+    await expect(wiring.modeStore.resolve("nobody")).resolves.toBe("shadow");
+    await wiring.modeStore.set("nobody", "enforce");
+    await expect(wiring.modeStore.resolve("nobody")).resolves.toBe("enforce");
+  });
+
+  it("the logging sink decorates rather than replaces: log line AND injected sink both fire", async () => {
+    const { wiring, logged, collector } = buildWithStores("shadow", true);
+    await wiring.seed();
+    await wiring.guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(logged.some((m) => m.startsWith("verdict "))).toBe(true);
+    expect(collector.writes.length).toBeGreaterThanOrEqual(1);
   });
 });
 
