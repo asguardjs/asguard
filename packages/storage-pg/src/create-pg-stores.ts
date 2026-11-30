@@ -25,7 +25,11 @@ import { provisionStores, type ProvisionResult } from "./schema";
 export type PgDeps = { connectionString: string } | { pool: Pool };
 
 export interface PgStoresOpts {
-  /** Absent or true → the verdicts ledger is provisioned; `false` withholds it entirely. */
+  /**
+   * Absent or true → the verdicts ledger is provisioned; `false` withholds it entirely (no
+   * table, no index, a quiet no-op sink) and emits one boot line — via `logger` — saying
+   * calibration data will not accumulate.
+   */
   telemetry?: boolean;
   /** Receives the boot-time provisioning failure. Absent → failures are swallowed silently. */
   logger?: LoggerPort;
@@ -61,6 +65,10 @@ const QUIET_SINK: VerdictSink = { write: async () => {} };
 
 const PROVISION_FAILED =
   "asguard storage-pg: provisioning failed — stores will throw per operation";
+
+/** The one boot line `telemetry: false` owes the operator: the ledger is off, by choice. */
+const TELEMETRY_DISABLED =
+  "asguard storage-pg: telemetry disabled — verdicts are not stored, calibration data will not accumulate";
 
 const OWNED_POOL_OPTIONS = { statement_timeout: 5000 } as const;
 
@@ -99,6 +107,15 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
       if (ownsPool) await pool.end();
     },
   };
+
+  // The design's telemetry constraint: opting out must be VISIBLE. The sink stays quiet and
+  // the ledger is never created, but boot emits this one line — so an operator reading the
+  // boot output can tell a chosen silence from a broken sink when no calibration data shows
+  // up. One line, once, at construction; silent for a no-logger caller, like every other
+  // line this factory emits.
+  if (!telemetry) {
+    (opts.logger ?? QUIET_LOGGER).error(TELEMETRY_DISABLED);
+  }
 
   // Provision at boot, but never from a throwing path: a cold database is a normal state,
   // and `provision()` exists precisely so the caller can check and retry. The provisioner

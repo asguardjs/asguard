@@ -102,6 +102,11 @@ the sink becomes a quiet no-op (writes resolve, land nowhere, log nothing). The 
 intent is silence, so the no-op is deliberate rather than a thrower that would spam
 `logger.error` per message through the orchestrator's sink-failure path.
 
+The opt-out is not mute at boot, though: with a `logger` passed, construction logs **one**
+line — `asguard storage-pg: telemetry disabled — verdicts are not stored, calibration data
+will not accumulate` — and never again, so a chosen silence is distinguishable from a broken
+sink when no calibration data shows up. No `logger`, no line, per the rule above.
+
 The ledger stores what the cascade produced, never what the user said: there is no content
 column. Band fields, actions, latencies, reasons and the derived embedding are all there;
 message text is not, so calibration analysis never reads utterances.

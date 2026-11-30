@@ -57,10 +57,11 @@ version together (Monorepo-wide versions, semver).
   Pool ownership is one rule: a factory-built pool ends on `close()`, an injected pool is
   never configured and never ended.
 - **Telemetry you can switch off.** `telemetry: false` withholds the verdicts ledger
-  entirely — no table, no index, and a quiet no-op sink rather than a thrower. The ledger has
-  no content column, so verdicts are analyzable without storing message text. Retention is
-  consumer-scheduled (`runRetention`, default 30 days, strictly `<`), carried by the bundle
-  and exposed standalone.
+  entirely — no table, no index, and a quiet no-op sink rather than a thrower — but boot
+  still logs one line (when a `logger` is passed) that calibration data will not accumulate.
+  The ledger has no content column, so verdicts are analyzable without storing message text.
+  Retention is consumer-scheduled (`runRetention`, default 30 days, strictly `<`), carried by
+  the bundle and exposed standalone.
 - **Guards where correctness needs them, none where it would hurt.** The anchor path rejects
   non-768-dim and non-unit vectors before any SQL (`DIMENSION_MISMATCH` / `NON_UNIT_VECTOR`,
   and `anchorFilter` narrows loads by model/corpus version); the sink's embedding is ungated —

@@ -236,10 +236,16 @@ describePg("pg verdict sink", () => {
     expect((await rowByAgent(pool, "pg-sink/latency"))?.latency_ms).toBe(124);
   });
 
-  it("telemetry: false → the factory's sink writes nothing and logs nothing", async () => {
+  it("telemetry: false → the factory's sink writes nothing and logs nothing per write", async () => {
     const { calls, logger } = fakeLogger();
     const stores = await createPgStores({ pool }, { telemetry: false, logger });
     try {
+      // The opt-out's ONE boot line (the design's telemetry constraint: a chosen silence must
+      // be visible) — and nothing else, before a single write happens.
+      expect(calls).toHaveLength(1);
+      expect(calls[0][0]).toContain("telemetry disabled");
+      const bootLines = calls.length;
+
       await expect(stores.verdictSink.write(minimalVerdict())).resolves.toBeUndefined();
 
       // The ledger this write would have fed is absent (telemetry withheld its DDL) — or, on
@@ -255,8 +261,9 @@ describePg("pg verdict sink", () => {
         expect(count.rows[0]?.n).toBe(0);
       }
 
-      // And the quiet half: not one logger.error across the whole write path.
-      expect(calls).toHaveLength(0);
+      // And the quiet half: not one logger.error across the whole write path — the boot line
+      // above is still the only thing the logger ever saw.
+      expect(calls).toHaveLength(bootLines);
     } finally {
       await stores.close(); // injected pool — stays open for the other cases
     }

@@ -60,6 +60,39 @@ describe("createPgStores credentials", () => {
   });
 });
 
+// The telemetry opt-out's boot line. Database-free on purpose — the line is construction
+// behavior, so it must hold on the plain `npm test` path, and the black-hole endpoint is
+// there to prove the line is ONE line that coexists with a provisioning failure rather than
+// replacing it.
+describe("createPgStores telemetry boot line", () => {
+  const BLACK_HOLE = "postgres://postgres:asguard@127.0.0.1:5999/postgres";
+
+  it("telemetry: false logs exactly once — verdicts not stored, calibration data will not accumulate", async () => {
+    const { calls, logger } = fakeLogger();
+    const stores = await createPgStores(
+      { connectionString: BLACK_HOLE },
+      { telemetry: false, logger },
+    );
+    const telemetryLines = calls.filter(([message]) => message.includes("telemetry disabled"));
+    expect(telemetryLines).toHaveLength(1);
+    expect(telemetryLines[0][0]).toContain("calibration data will not accumulate");
+    // the opt-out line and the provisioning failure are two distinct lines — one config, one fault
+    expect(calls.some(([message]) => message.includes("provisioning failed"))).toBe(true);
+
+    // re-provisioning and re-reading the bundle never repeat it: the line is boot-only
+    await stores.provision();
+    expect(calls.filter(([message]) => message.includes("telemetry disabled"))).toHaveLength(1);
+    await stores.close();
+  });
+
+  it("telemetry on (the default) never logs the opt-out line", async () => {
+    const { calls, logger } = fakeLogger();
+    const stores = await createPgStores({ connectionString: BLACK_HOLE }, { logger });
+    expect(calls.some(([message]) => message.includes("telemetry disabled"))).toBe(false);
+    await stores.close();
+  });
+});
+
 describePg("createPgStores", () => {
   it("with a bad connectionString: resolves, logs once, provision() reports ok: false", async () => {
     const { calls, logger } = fakeLogger();
