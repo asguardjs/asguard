@@ -7,6 +7,7 @@ import { createPgAnchorStore } from "./pg-anchor-store";
 import { createPgDriftStore } from "./pg-drift-store";
 import { createPgModeStore } from "./pg-mode-store";
 import { createPgVerdictSink } from "./pg-verdict-sink";
+import { runRetention } from "./retention";
 import { provisionStores, type ProvisionResult } from "./schema";
 
 /**
@@ -38,8 +39,9 @@ export interface PgStores extends StoresBundle {
   /** Re-runs the DDL idempotently; reports the status, never throws, never logs. */
   provision(): Promise<ProvisionResult>;
   /**
-   * Deletes verdicts older than the window. Task 9 implements the body — the interface is
-   * stable now so wiring and tests can be written against it.
+   * Deletes verdicts older than the window (default 30 days) and reports the count. Delegates
+   * to the standalone `runRetention` — the consumer schedules the call; the bundle just
+   * carries it so the pool the factory owns is the pool the job runs on.
    */
   runRetention(opts?: { verdictsDays?: number }): Promise<{ deleted: number }>;
   /** Ends the pool ONLY if the factory created it; an injected pool stays open. */
@@ -92,7 +94,7 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
     driftStore: createPgDriftStore(pool),
     verdictSink: telemetry ? createPgVerdictSink(pool) : QUIET_SINK,
     provision: () => provisionStores(pool, { telemetry }),
-    runRetention: async () => ({ deleted: 0 }),
+    runRetention: (retentionOpts) => runRetention(pool, retentionOpts),
     close: async () => {
       if (ownsPool) await pool.end();
     },

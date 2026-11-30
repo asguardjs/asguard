@@ -1,8 +1,9 @@
 // The package's public surface: the pgvector text-literal helpers (both directions of the
 // round trip), the storage error, the schema of record (its DDL and the provisioners that
-// run it), and the store factory. The DDL strings are exported because a consumer embedding
-// asguard into its own migration system needs the exact statements — copying them here would
-// fork the schema. All four stores are pg now, the verdict sink included.
+// run it), the store factory, and the retention job the factory's method delegates to. The
+// DDL strings are exported because a consumer embedding asguard into its own migration
+// system needs the exact statements — copying them here would fork the schema. All four
+// stores are pg now, the verdict sink included.
 
 export { AsguardPgError } from "./error";
 export { assertUnitVector, fromPgVector, toPgVector } from "./serialize";
@@ -17,3 +18,4 @@ export { createPgDriftStore } from "./pg-drift-store";
 export { createPgModeStore, type PgModeStoreOpts } from "./pg-mode-store";
 export { createPgVerdictSink, type PgSinkInput } from "./pg-verdict-sink";
 export { createPgStores, type PgDeps, type PgStores, type PgStoresOpts } from "./create-pg-stores";
+export { runRetention } from "./retention";
