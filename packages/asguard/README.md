@@ -31,45 +31,72 @@ the mode.
 
 ## Playground
 
-Experiment without writing code — interactive REPL, verdict boxes, mode
-flipping, scope re-stating. Needs `GEMINI_API_KEY` for the real judge, or
-`--mock` for a toy classifier with no key and no network:
+Experiment without writing code — an interactive REPL that arms the cascade:
+verdict boxes per message, a demo assistant answering in-scope messages, mode
+flipping, scope re-stating. `GEMINI_API_KEY` gives you the real judge; without
+it (or with `--mock`) a toy classifier runs the whole flow offline:
 
 ```bash
-npx asguard-playground          # live judge
-npx asguard-playground --mock   # toy classifier, instant
+npx asguard-playground              # live Gemini judge (needs GEMINI_API_KEY)
+npx asguard-playground --mock       # toy classifier: no key, no network
+npx asguard-playground --anchors ./my-scope.json   # start from an anchors file
+npx asguard-playground --pg postgres://user:pass@localhost:5432/mydb   # persist in Postgres
 ```
 
-State persists in Postgres with `--pg <url>` (or `ASGUARD_PG_URL`): anchors,
-verdicts, drift and `/mode` flips go through
-`@triptip-org/asguard-storage-pg` instead of memory, and the startup banner
-tells you which storage you got — the arm-time configuration box carries a
-`storage` row naming the host, port, database and schema (never credentials):
+`--anchors` takes the same shape `createAsguard` does —
+`{ "cluster": { "family": "in" | "out", "examples": ["…"] } }`. Local Postgres
+without TLS? Append `?sslmode=disable` to the URL:
 
 ```bash
-npx asguard-playground --pg postgres://user:pass@localhost:5432/mydb
-# local server without TLS? append ?sslmode=disable to the URL:
 npx asguard-playground --pg "postgres://user:pass@localhost:5432/mydb?sslmode=disable"
 ```
 
-A database that is down never blocks the REPL — one warning line, then
-in-memory, with the banner saying so; `--mock` still wins over `--pg` (the toy
-classifier keeps no state).
+**Environment variables**
+
+- `GEMINI_API_KEY` — the judge and the demo assistant. Absent → mock mode.
+- `ASGUARD_PG_URL` — same as `--pg`; the flag beats the env when both are set,
+  and a bare `--pg` with neither source is a usage error (never a silent
+  memory run).
+- `ASGUARD_SCOPE` — replaces the default demo mission on boot.
+- `ASGUARD_ASSISTANT_MODEL` — the demo assistant's Gemini model (default
+  `gemini-2.5-flash`; the judge itself is unaffected).
+- `NO_COLOR` — turns off the arm-time configuration box's colors.
 
 If embeds time out on your machine (core's default budget is 300ms), the
-playground already runs with a 2s budget — override with
-`ASGUARD_TIMEOUT_EMBED_MS`.
+playground already arms with a 2s embed budget — there is no override flag; it
+is what the playground ships.
 
-The demo assistant (scope-prompted Gemini) **answers in-scope messages** so you
-can assess replies, not just verdicts — and in enforce mode, deflected messages
-get the scripted deflection instead. If embeds time out on your machine (core's
-default budget is 300ms), the playground already runs with a 2s budget — override
-with `ASGUARD_TIMEOUT_EMBED_MS`.
+**Storage.** With `--pg <url>` (or `ASGUARD_PG_URL`) anchors, verdicts, drift
+and `/mode` flips go through `@triptip-org/asguard-storage-pg` instead of
+memory, and the arm-time configuration box carries a `storage` row naming the
+host, port, database and schema (never credentials). A database that is down
+never blocks the REPL — one warning line, then in-memory, with the banner
+saying so; `--mock` still wins over `--pg` (the toy classifier keeps no state).
+How to configure the storage package itself:
+[packages/storage-pg/README.md](../storage-pg/README.md#configuration).
 
-Commands: `/mode`, `/scope`, `/anchors load <file.json>`, `/why` (plain-language
-verdict explanation), `/drift`, `/stats`, **`/export`** (writes your tuned
-scope + mode + anchors as JSON — the same shape `createAsguard` takes, ready to
-port into your service), `/help`, `/exit`.
+**The demo assistant.** It answers in-scope messages so you can assess replies,
+not just verdicts: scope-prompted under enforce (every message reaching it has
+already passed the guard), a bare helpful assistant under shadow — the verdict
+box already shows what the guard would do, so the scope must not leak into the
+reply and turn guard refusals into the model's own.
+
+**Chat commands.** Any line that does not start with `/` is a message: it runs
+the cascade, prints the verdict box, then the demo assistant replies (in
+enforce mode, a redirect or block verdict substitutes the scripted deflection).
+
+| Command | What it does |
+|---|---|
+| `/mode <shadow\|enforce>` | Flip enforcement and re-arm. `shadow` (default) flags deflects instead of executing them; `enforce` executes the scripted redirect/block. With `--pg` wired the flip persists; without it, memory only. |
+| `/scope` | No argument: prints the current mission. `/scope <text>` re-states it and re-arms. |
+| `/anchors` | Lists the loaded clusters (`cluster [family] — N examples`). `/anchors load <file.json>` swaps the corpus and re-arms. |
+| `/why` | Explains the last verdict in plain words — which leg ruled and on which numbers. |
+| `/drift` | The projected drift state for this session: the consecutive-deflect streak out of 3, and whether this identity is blocked (24h window). |
+| `/stats` | Session tally: total messages, allow/redirect/block, flagged, verdicts per leg. |
+| `/export [file]` | Writes the tuned config as JSON — `{ scope, mode, anchors }` (plus a `note` field) — the same shape `createAsguard()` takes, ready to port into your service. Default file: `asguard.config.json`. |
+| `/import <file.json>` | Loads an `/export`-shaped (or hand-tuned) config: scope, mode and anchors applied, then re-arms. |
+| `/help` | The command list. |
+| `/exit` | Quits (closes the pg pool when one is open). `/quit` is the same. |
 
 No key? It starts in mock mode with a toy classifier — the whole flow works
 offline; export the config and wire the real judge later.

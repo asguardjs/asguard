@@ -16,8 +16,9 @@ bot, HR assistant — and deflects everything else with a deterministic reply,
 before the request ever reaches your LLM.
 
 **Status: core, provider adapters, and the pgvector storage plugin implemented** —
-v0.1.0, see [CHANGELOG.md](CHANGELOG.md) for exactly what ships and what doesn't
-yet. Anchor packs and the NestJS module are on the roadmap (below). The
+core and the adapters shipped in v0.1.0; storage-pg is on open PR #3, see
+[CHANGELOG.md](CHANGELOG.md) for exactly what ships and what doesn't yet.
+Anchor packs and the NestJS module are on the roadmap (below). The
 repo is **private** until first public release; design docs are internal.
 
 ## How it works
@@ -45,15 +46,19 @@ message ─▶ embedding fast path (~10–30ms)
 
 | Package | Contents | Status |
 |---|---|---|
-| `@triptip-org/asguard` | **the front door** — `createAsguard()`, one call to arm everything | ✅ this PR |
-| `@triptip-org/asguard-core` | orchestrator, legs, scorer, drift, types — **zero dependencies** | ✅ this PR |
-| `@triptip-org/asguard-embeddings-google` | `gemini-embedding-001` encoder adapter | ✅ this PR |
-| `@triptip-org/asguard-embeddings-openai` | `text-embedding-3` encoder adapter | ✅ this PR |
-| `@triptip-org/asguard-decisions-google` | `gemini-decision-1` judge adapter | ✅ this PR |
-| `@triptip-org/asguard-decisions-openai` | structured-output judge adapter | ✅ this PR |
-| `@triptip-org/asguard-storage-pg` | `createPgStores()` — Postgres/pgvector implementation of the four store ports | ✅ shipped |
+| `@triptip-org/asguard` | **the front door** — `createAsguard()`, one call to arm everything | ✅ shipped |
+| `@triptip-org/asguard-core` | orchestrator, legs, scorer, drift, types — **zero dependencies** | ✅ shipped |
+| `@triptip-org/asguard-embeddings-google` | `gemini-embedding-001` encoder adapter | ✅ shipped |
+| `@triptip-org/asguard-embeddings-openai` | `text-embedding-3` encoder adapter | ✅ shipped |
+| `@triptip-org/asguard-decisions-google` | `gemini-decision-1` judge adapter | ✅ shipped |
+| `@triptip-org/asguard-decisions-openai` | structured-output judge adapter | ✅ shipped |
+| `@triptip-org/asguard-storage-pg` | `createPgStores()` — Postgres/pgvector implementation of the four store ports | 🔨 PR #3 |
+| `@triptip-org/asguard-bench` | the "Beats Good Enough" benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus | ✅ shipped (operator-run) |
 | `@triptip-org/asguard-nestjs` | NestJS module + DI wiring | roadmap |
 | anchor packs (`@asguard/anchors-*`) | ready-made starter anchor corpora | roadmap |
+
+Status key: **✅ shipped** = merged to `main` (PRs #1 and #2); **🔨 PR #3** =
+landed on the open storage-pg branch, not merged yet.
 
 Public release renames the scope to `@asguard/*` on npmjs.com; package
 identity and registry scope are deliberately decoupled.
@@ -97,6 +102,12 @@ npx asguard-playground --mock
 Type messages, watch verdict boxes, flip modes with `/mode enforce` — the full
 cascade in your terminal. With `GEMINI_API_KEY` set, drop the flag for the real
 judge. (Details: [packages/asguard/README.md](packages/asguard/README.md).)
+
+Want the session to survive a restart? Point the playground at Postgres —
+`npx asguard-playground --pg postgres://…` puts anchors, verdicts, drift and
+mode flips in your database. Wiring storage into your own service is the same
+one factory: `createPgStores()` — every option documented in
+[packages/storage-pg/README.md](packages/storage-pg/README.md#configuration).
 
 ## Usage
 

@@ -25,6 +25,54 @@ file forks the schema, and the schema of record would then live in two places. P
 is idempotent (`IF NOT EXISTS` throughout): re-running it over a provisioned database is a
 no-op, not an error.
 
+## Configuration
+
+One call configures everything — `createPgStores(deps, opts?)` → `PgStores`.
+
+**`deps` — where the connection comes from (pick one shape):**
+
+| Shape | What you get |
+|---|---|
+| `{ connectionString }` | The factory builds the `Pool` and owns it: built with `statement_timeout: 5000`, ended by `close()`. A string that is absent, not a string, or blank after trimming throws `MISSING_CREDENTIALS` at construction — the one boot throw. |
+| `{ pool }` | Your `Pool`, used exactly as given: never configured, never ended — `close()` resolves and leaves it open, because you may share it with other code. |
+
+**`opts` — every field optional:**
+
+| Option | Default | Effect |
+|---|---|---|
+| `schema` | `"asguard"` | The schema the four tables live under — see [Schema](#schema). Must match `/^[A-Za-z_][A-Za-z0-9_]*$/` (it is interpolated into statement text); anything else throws a plain `Error` at construction, before any connection is opened. |
+| `telemetry` | `true` | The verdicts ledger. `false` withholds it entirely — no `asguard_verdicts` table, no index, and the sink becomes a quiet no-op (writes resolve, land nowhere, log nothing). The opt-out is still visible: one boot line says calibration data will not accumulate. |
+| `logger` | quiet | Receives the boot-time provisioning failure (and the telemetry opt-out line). Absent → a quiet logger swallows them silently — **pass `console` in production**. |
+| `defaultMode` | `"shadow"` | Mode fallback for agents with no stored override — core's ship-state. |
+| `anchorFilter` | — | `{ modelVersion?, corpusVersion? }` — narrows every anchor `load` to the versions your legs expect; wrong-version rows stay unread in SQL. |
+
+**The returned `PgStores`** — the four port stores of [What it
+implements](#what-it-implements), plus:
+
+| Member | What it does |
+|---|---|
+| `info` | `{ kind: "pg", host, port, database, schema }` — where the data lives, derived at construction. No user, no password — absent by shape, not redacted, so it is safe to print, log or serialize. |
+| `provision()` | Re-runs the DDL idempotently and **reports**: `{ ok: true }` or `{ ok: false, error }`. Never throws, never logs. Provisioning already ran at construction, so this is the check-and-retry handle. |
+| `runRetention({ verdictsDays = 30 })` | Deletes verdicts older than the window, returns `{ deleted }`. You schedule it; the bundle carries it. `verdictsDays` must be a positive integer (≥ 1) — anything else throws before any pool access. |
+| `close()` | Ends the pool — but only a pool the factory created; an injected pool stays open. |
+
+A configured example — custom schema, telemetry off, failures visible:
+
+```typescript
+// DATABASE_URL=postgres://user:pass@db.internal/mydb
+const stores = await createPgStores(
+  { connectionString: process.env.DATABASE_URL },
+  { schema: "myapp_asguard", telemetry: false, logger: console },
+);
+
+// where the tables land:
+//   "myapp_asguard".asguard_anchors      ("myapp_asguard".asguard_agent_modes,
+//    "myapp_asguard".asguard_drift       — no asguard_verdicts: telemetry is off)
+console.log(stores.info);
+// { kind: 'pg', host: 'db.internal', port: 5432, database: 'mydb', schema: 'myapp_asguard' }
+// (port 5432 is pg's default — the URL omitted one)
+```
+
 ## Schema
 
 The four tables live under a **dedicated schema — `"asguard"` by default — and never in
@@ -63,6 +111,10 @@ const guard = await createAsguard({
 // `stores.provision()` / `stores.runRetention()` / `stores.close()` stay yours to call.
 ```
 
+Every option, the pool-ownership rule and the full `PgStores` surface:
+[Configuration](#configuration). Telemetry has a deeper write-up under
+[its own heading](#telemetry-the-verdicts-ledger-and-opting-out).
+
 Passing a full bundle is the common shape, but `createAsguard` takes the bundle one field at
 a time (`stores?: Partial<StoresBundle>`), so `stores: { verdictSink: stores.verdictSink }`
 puts just the ledger on Postgres and keeps the in-memory reference for the rest. Anchors are
@@ -75,22 +127,6 @@ database is down, check `provision().ok` first, or catch the rejection from your
 that armed with zero anchors would abstain in ways that look like enforcement. Compose-your-own
 wiring (`createTopicGuard` + the legs) takes the same bundle from
 `@triptip-org/asguard-core` — see [core's README](../core/README.md).
-
-## Two inlets, one ownership rule
-
-```typescript
-createPgStores({ connectionString })   // the factory builds the Pool and owns it
-createPgStores({ pool })               // the caller's Pool is used exactly as given
-```
-
-Pool ownership is the one lifetime rule. A pool the factory created is built with
-`statement_timeout: 5000` and ended by `close()`; an injected pool is never configured and
-never ended, because the caller may share it with other code — `close()` on an injected pool
-resolves and leaves it open.
-
-The only thing that aborts boot is missing credentials: a `connectionString` that is absent,
-not a string, or blank after trimming throws `MISSING_CREDENTIALS` at construction. A
-database that is *unreachable* is not a boot failure (below).
 
 ## Boot never fails: the provisioning contract
 
