@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import { createPgStores, type PgDeps } from "../src/create-pg-stores";
+import { createPgVerdictSink, type PgSinkInput } from "../src/pg-verdict-sink";
 import { describePg, PG_URL, pgPool } from "./pg-harness";
 
 type ErrorCall = [message: string, meta: Record<string, unknown> | undefined];
@@ -13,6 +14,21 @@ type ErrorCall = [message: string, meta: Record<string, unknown> | undefined];
 function fakeLogger(): { calls: ErrorCall[]; logger: { error(m: string, meta?: Record<string, unknown>): void } } {
   const calls: ErrorCall[] = [];
   return { calls, logger: { error: (message, meta) => void calls.push([message, meta]) } };
+}
+
+/** A minimal verdict: only core's required `Verdict` fields plus the port's two identity keys. */
+function minimalVerdict(overrides: Partial<PgSinkInput> = {}): PgSinkInput {
+  return {
+    action: "allow",
+    confidence: 0.77,
+    leg: "embed-text",
+    modality: "text",
+    latencyMs: 12,
+    flagged: false,
+    agent: "factory-retention/agent",
+    identityKey: "factory-retention/identity",
+    ...overrides,
+  };
 }
 
 describe("createPgStores credentials", () => {
@@ -101,9 +117,32 @@ describePg("createPgStores", () => {
     }
   });
 
-  it("runRetention is the Task 9 stub — { deleted: 0 }, interface stable now", async () => {
+  it("runRetention delegates to the real job — default window deletes the backdated row only", async () => {
+    // The ledger's contents are THIS case's fixture, not whatever the shared database happens
+    // to hold: TRUNCATE first, so the factory's DELETE can only ever touch rows written here.
+    // The Task 4 stub pin this replaces asserted { deleted: 0 } on an uncontrolled table —
+    // vacuous against the stub, and a destructive no-op lottery once the real job landed.
+    await pgPool.query("TRUNCATE asguard_verdicts");
+    const sink = createPgVerdictSink(pgPool);
+    await sink.write(minimalVerdict({ agent: "factory-retention/fresh" }));
+    await sink.write(minimalVerdict({ agent: "factory-retention/backdated" }));
+    await pgPool.query(
+      "UPDATE asguard_verdicts SET ts = now() - interval '31 days' WHERE agent = $1",
+      ["factory-retention/backdated"],
+    );
+
     const stores = await createPgStores({ pool: pgPool });
-    await expect(stores.runRetention()).resolves.toEqual({ deleted: 0 });
-    await expect(stores.runRetention({ verdictsDays: 30 })).resolves.toEqual({ deleted: 0 });
+    try {
+      // No args → the default 30-day window. The stub returned { deleted: 0 } unconditionally,
+      // so exactly 1 is the delegation pin: only the real job on the real window produces it.
+      await expect(stores.runRetention()).resolves.toEqual({ deleted: 1 });
+    } finally {
+      await stores.close(); // injected pool — stays open for the other cases
+    }
+
+    const survivors = await pgPool.query<{ agent: string }>(
+      "SELECT agent FROM asguard_verdicts ORDER BY agent",
+    );
+    expect(survivors.rows.map((row) => row.agent)).toEqual(["factory-retention/fresh"]);
   });
 });
