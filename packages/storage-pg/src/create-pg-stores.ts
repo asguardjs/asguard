@@ -1,4 +1,4 @@
-import { Pool } from "pg";
+import { Pool, type PoolConfig } from "pg";
 import type {
   AnchorFilter, GuardMode, LoggerPort, StoresBundle, VerdictSink,
 } from "@triptip-org/asguard-core";
@@ -50,7 +50,32 @@ export interface PgStoresOpts {
   anchorFilter?: AnchorFilter;
 }
 
+/**
+ * Where the data lives, as data — the factory's own answer to "which database am I writing
+ * to?", derived at construction from the connection string (or the injected pool's config)
+ * and the resolved schema. It is what the config art's `storage` row renders.
+ *
+ * Credentials are absent BY SHAPE: there is no user, no password, and no place a URL could
+ * hide in — the same discipline as the playground's `describePgUrl`, which is what makes the
+ * field safe to print, log, or serialize. `JSON.stringify(info)` is the proof, and it is
+ * pinned by a test rather than asserted here.
+ */
+export interface PgStorageInfo {
+  /** Constant `"pg"` — the label the config art renders the row with. */
+  kind: "pg";
+  /** Hostname from the connection string (`localhost` when the pool was configured without one). */
+  host: string;
+  /** Port from the connection string — pg's own default, 5432, when the URL omits one. */
+  port: number;
+  /** Database name (the URL path minus its leading slash); query strings never reach it. */
+  database: string;
+  /** The schema the bundle was constructed with — `"asguard"` unless named. */
+  schema: string;
+}
+
 export interface PgStores extends StoresBundle {
+  /** Where the data lives — host, port, database, schema. No credentials, by shape. */
+  readonly info: PgStorageInfo;
   /** Re-runs the DDL idempotently; reports the status, never throws, never logs. */
   provision(): Promise<ProvisionResult>;
   /**
@@ -85,6 +110,47 @@ const TELEMETRY_DISABLED =
 
 const OWNED_POOL_OPTIONS = { statement_timeout: 5000 } as const;
 
+/** pg's own connection defaults — the URL's job when it omits a field. */
+const PG_DEFAULT_HOST = "localhost";
+const PG_DEFAULT_PORT = 5432;
+
+/**
+ * `PgStorageInfo` from the pool's config. The connection string is the primary source: a URL
+ * gives host, port (5432 when the URL omits one) and database (the path minus its slash), and
+ * a query string like `?sslmode=disable` is transport business that lands in no field. A
+ * string that is not a URL at all does NOT throw — pg tolerates it at construction and fails
+ * per operation, and boot must not start failing on configuration any more than it does on a
+ * down database — so the derivation falls back to the config's own fields and pg's defaults
+ * (the database defaults to the user name, exactly as a libpq client resolves it). Either
+ * way the shape stays five fields: no credential ever has anywhere to go.
+ */
+function pgStorageInfo(
+  cfg: Pick<PoolConfig, "connectionString" | "host" | "port" | "database" | "user">,
+  schema: string,
+): PgStorageInfo {
+  if (cfg.connectionString) {
+    try {
+      const parsed = new URL(cfg.connectionString);
+      return {
+        kind: "pg",
+        host: parsed.hostname,
+        port: parsed.port ? Number(parsed.port) : PG_DEFAULT_PORT,
+        database: parsed.pathname.replace(/^\//, ""),
+        schema,
+      };
+    } catch {
+      // not a URL — the fields below are the honest residue; nothing throws at boot
+    }
+  }
+  return {
+    kind: "pg",
+    host: cfg.host ?? PG_DEFAULT_HOST,
+    port: cfg.port ?? PG_DEFAULT_PORT,
+    database: cfg.database ?? cfg.user ?? "",
+    schema,
+  };
+}
+
 export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Promise<PgStores> {
   // The schema guard is the FIRST thing construction does — before the pool exists, before
   // any credential is read, before a line is logged — because the schema name rides inside
@@ -117,6 +183,12 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
   // rather than substituting another writer — the ledger is not provisioned, so its sink is
   // the quiet no-op (writes resolve, land nowhere, log nothing).
   const stores: PgStores = {
+    // an owned pool is described by the connection string it was built from; an injected one
+    // by its own config (`pool.options`), because that is the connection it will actually open
+    info: pgStorageInfo(
+      ownsPool ? { connectionString: given } : pool.options,
+      schema,
+    ),
     anchorStore: createPgAnchorStore(pool, { anchorFilter: opts.anchorFilter, schema }),
     modeStore: createPgModeStore(pool, { defaultMode: opts.defaultMode, schema }),
     driftStore: createPgDriftStore(pool, { schema }),

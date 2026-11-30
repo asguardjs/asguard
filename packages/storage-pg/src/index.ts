@@ -22,5 +22,8 @@ export { createPgAnchorStore, type PgAnchorStoreOpts } from "./pg-anchor-store";
 export { createPgDriftStore, type PgDriftStoreOpts } from "./pg-drift-store";
 export { createPgModeStore, type PgModeStoreOpts } from "./pg-mode-store";
 export { createPgVerdictSink, type PgSinkInput, type PgVerdictSinkOpts } from "./pg-verdict-sink";
-export { createPgStores, type PgDeps, type PgStores, type PgStoresOpts } from "./create-pg-stores";
+export {
+  createPgStores,
+  type PgDeps, type PgStorageInfo, type PgStores, type PgStoresOpts,
+} from "./create-pg-stores";
 export { runRetention, type RetentionOpts } from "./retention";

@@ -251,9 +251,16 @@ this schema would score identically to today's in-JS cosine without a data migra
 
 ## Surface
 
-- `createPgStores(deps, opts?)` → `PgStores` — the `StoresBundle` plus `provision()`,
+- `createPgStores(deps, opts?)` → `PgStores` — the `StoresBundle` plus `info`, `provision()`,
   `runRetention(opts?)`, `close()`. `deps` is `{ connectionString }` or `{ pool }`; `opts`
   is `schema`, `telemetry`, `logger`, `defaultMode`, `anchorFilter`.
+- `info: PgStorageInfo` — where the data lives, as data: `{ kind: "pg", host, port, database,
+  schema }`, derived at construction from the connection string (port defaults to 5432 when
+  the URL omits one, query strings like `?sslmode=disable` land in no field) and the resolved
+  schema; with an injected pool, the pool's own config is described instead. There is no user
+  and no password field — not redacted, absent — so the object is safe to print, log or
+  serialize (`JSON.stringify(info)` is pinned by a test), which is what makes the
+  `@triptip-org/asguard` config art able to render it.
 - `runRetention(pool, opts?)` — the standalone retention job the factory's method delegates
   to; `opts` is `verdictsDays` and `schema`.
 - `provisionStores` / `provisionAnchors` / `provisionModes` / `provisionDrift` /

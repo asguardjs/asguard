@@ -66,9 +66,12 @@ version together (Monorepo-wide versions, semver).
   default schema's statements; the new `*Ddl(schema)` builders emit them for a custom one.
 - **The first storage plugin**: Postgres/pgvector implementations of all four ports on four
   tables (`asguard_anchors`, `asguard_agent_modes`, `asguard_drift`, `asguard_verdicts`),
-  behind one `createPgStores({ connectionString | pool })` factory — plus the exported schema
-  of record (the `*_DDL` statements and their provisioners) so a consumer embedding asguard
-  into its own migration system runs the exact DDL instead of a forked copy.
+  behind one `createPgStores({ connectionString | pool })` factory — plus `info`, the bundle's
+  `PgStorageInfo` (`kind`, `host`, `port`, `database`, `schema` — derived from the connection
+  string, no user or password field to leak) so a deployment can say where its data lives —
+  and the exported schema of record (the `*_DDL` statements and their provisioners) so a
+  consumer embedding asguard into its own migration system runs the exact DDL instead of a
+  forked copy.
 - **Provisioning never aborts boot.** The DDL is idempotent and runs at construction; a
   database that is down, mid-migration, or missing pgvector still yields the bundle,
   `provision()` reports `{ ok: true } | { ok: false, error }` (never throws), and the stores
