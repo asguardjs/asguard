@@ -8,21 +8,42 @@ Postgres tables, proven identical by the shared contract suite (below).
 
 ## What it implements
 
-One factory, four ports, four tables — `AnchorStore` → `asguard_anchors`, `ModeStore` →
-`asguard_agent_modes`, `DriftStore` → `asguard_drift`, `VerdictSink` → `asguard_verdicts`:
+One factory, four ports, four tables — under the `asguard` schema (see [Schema](#schema)):
+`AnchorStore` → `asguard_anchors`, `ModeStore` → `asguard_agent_modes`, `DriftStore` →
+`asguard_drift`, `VerdictSink` → `asguard_verdicts`:
 
 | Port | Table | What lives there |
 |---|---|---|
-| `anchorStore` | `asguard_anchors` | the anchor corpus: 768-dim `vector` embeddings, version-stamped |
-| `modeStore` | `asguard_agent_modes` | per-agent `shadow`/`enforce`/`disabled` overrides (CHECK-pinned) |
-| `driftStore` | `asguard_drift` | per-identity deflect streaks and block windows |
-| `verdictSink` | `asguard_verdicts` | the telemetry ledger — one row per verdict |
+| `anchorStore` | `"asguard".asguard_anchors` | the anchor corpus: 768-dim `vector` embeddings, version-stamped |
+| `modeStore` | `"asguard".asguard_agent_modes` | per-agent `shadow`/`enforce`/`disabled` overrides (CHECK-pinned) |
+| `driftStore` | `"asguard".asguard_drift` | per-identity deflect streaks and block windows |
+| `verdictSink` | `"asguard".asguard_verdicts` | the telemetry ledger — one row per verdict |
 
 The DDL is exported (`ANCHORS_DDL`, `VERDICTS_DDL`, …) because a consumer embedding asguard
 into its own migration system needs the exact statements — copying them into a migration
 file forks the schema, and the schema of record would then live in two places. Provisioning
 is idempotent (`IF NOT EXISTS` throughout): re-running it over a provisioned database is a
 no-op, not an error.
+
+## Schema
+
+The four tables live under a **dedicated schema — `"asguard"` by default — and never in
+`public`**. Provisioning starts with `CREATE SCHEMA IF NOT EXISTS "asguard"` and every
+statement this package runs (the DDL, all four stores' SQL, retention's DELETE) is
+schema-qualified, so asguard's tables coexist with your own under one schema and nothing in
+`public` is ever touched. Name your own with the `schema` option:
+
+```typescript
+const stores = await createPgStores({ connectionString }, { schema: "myapp_asguard" });
+```
+
+The name must be a plain identifier (`/^[A-Za-z_][A-Za-z0-9_]*$/`, because it is interpolated
+into statement text — identifiers cannot be query parameters). Anything else throws a plain
+`Error` at construction, before any connection is opened: it is a configuration error, not a
+transport failure, and it is never a new `AsguardPgError` code. A consumer with a custom
+schema builds its migration statements from the same functions the constants come from
+(`anchorsDdl("myapp_asguard")`, `verdictsDdl(…)`, …) — `ANCHORS_DDL` and friends are those
+statements for the default schema.
 
 ## Quick start
 
@@ -232,12 +253,16 @@ this schema would score identically to today's in-JS cosine without a data migra
 
 - `createPgStores(deps, opts?)` → `PgStores` — the `StoresBundle` plus `provision()`,
   `runRetention(opts?)`, `close()`. `deps` is `{ connectionString }` or `{ pool }`; `opts`
-  is `telemetry`, `logger`, `defaultMode`, `anchorFilter`.
-- `runRetention(pool, opts?)` — the standalone retention job the factory's method delegates to.
+  is `schema`, `telemetry`, `logger`, `defaultMode`, `anchorFilter`.
+- `runRetention(pool, opts?)` — the standalone retention job the factory's method delegates
+  to; `opts` is `verdictsDays` and `schema`.
 - `provisionStores` / `provisionAnchors` / `provisionModes` / `provisionDrift` /
   `provisionVerdicts` — the provisioners; `ProvisionResult` is `{ ok: true } | { ok: false; error }`.
 - `ANCHORS_DDL`, `ANCHORS_INDEX_DDL`, `MODES_DDL`, `DRIFT_DDL`, `VERDICTS_DDL`,
-  `VERDICTS_TS_INDEX_DDL`, `VECTOR_EXTENSION_DDL` — the schema of record, for migration systems.
+  `VERDICTS_TS_INDEX_DDL`, `VECTOR_EXTENSION_DDL` — the schema of record for the default
+  `"asguard"` schema, for migration systems. `anchorsDdl` / `anchorsIndexDdl` / `modesDdl` /
+  `driftDdl` / `verdictsDdl` / `verdictsTsIndexDdl` / `createSchemaDdl` build the same
+  statements for a custom schema; `DEFAULT_PG_SCHEMA` is that default.
 - `createPgAnchorStore` / `createPgModeStore` / `createPgDriftStore` / `createPgVerdictSink` —
   the individual stores, if you assemble the bundle yourself (`PgSinkInput` is the sink's
   widened input: band fields, `embedding`, `messageId`, `lang`).

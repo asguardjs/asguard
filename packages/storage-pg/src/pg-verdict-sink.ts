@@ -1,10 +1,12 @@
 import type { Pool } from "pg";
 import type { Verdict, VerdictSink } from "@triptip-org/asguard-core";
 import { AsguardPgError } from "./error";
+import { assertSchemaName, DEFAULT_PG_SCHEMA } from "./schema";
 import { toPgVector } from "./serialize";
 
 /**
- * The telemetry ledger's writer: one row per verdict, on `asguard_verdicts`. The port only
+ * The telemetry ledger's writer: one row per verdict, on `asguard_verdicts` under the
+ * configured schema. The port only
  * promises to accept, and the pg sink accepts more than the port names — the legs' band
  * fields (`bands`), the redirect reason, the pre-deflection action off `signals`, and the
  * extended-embedding extras (`embedding`, `messageId`, `lang`) all land in their own columns.
@@ -46,22 +48,23 @@ const VERDICT_COLUMNS = [
 /** The one column present in exactly one of the two shapes. */
 const EMBEDDING_COLUMN = "embedding";
 
+/** `"schema".asguard_verdicts` — both statement shapes are qualified by the sink's schema. */
+const TABLE = (schema: string): string => `"${schema}".asguard_verdicts`;
+
 /**
  * Build one of the sink's two fixed statement shapes. Every name comes from the literals
  * above — nothing a caller sends can reach the statement text; values ride as numbered
  * parameters, and the embedding's placeholder is the one cast (`::vector`), since pgvector
- * takes that column as its text literal.
+ * takes that column as its text literal. Only the table's own schema-qualified name is
+ * interpolated into the text.
  */
-function buildInsertSql(withEmbedding: boolean): string {
+function buildInsertSql(withEmbedding: boolean, schema: string): string {
   const columns = withEmbedding ? [...VERDICT_COLUMNS, EMBEDDING_COLUMN] : [...VERDICT_COLUMNS];
   const placeholders = columns.map((column, index) =>
     column === EMBEDDING_COLUMN ? `$${index + 1}::vector` : `$${index + 1}`,
   );
-  return `INSERT INTO asguard_verdicts (${columns.join(", ")}) VALUES (${placeholders.join(", ")})`;
+  return `INSERT INTO ${TABLE(schema)} (${columns.join(", ")}) VALUES (${placeholders.join(", ")})`;
 }
-
-const INSERT_SQL = buildInsertSql(false);
-const INSERT_WITH_EMBEDDING_SQL = buildInsertSql(true);
 
 /**
  * Sink-path pool errors arrive as one thing: `PG_UNREACHABLE`, the original message, the
@@ -79,12 +82,22 @@ function wrapPgError(err: unknown): AsguardPgError {
   return failure;
 }
 
+/** Options for the pg verdict sink. */
+export interface PgVerdictSinkOpts {
+  /** The schema `asguard_verdicts` lives under. Absent → the default `"asguard"`. */
+  schema?: string;
+}
+
 /**
  * The pg `VerdictSink`: `write` accepts the widened input and resolves once the row is in.
  * Absent band fields, reason, and extras store NULL — a partial verdict is a row with holes,
  * not a failure, because the ledger's job is to record what the cascade actually produced.
  */
-export function createPgVerdictSink(pool: Pool): VerdictSink {
+export function createPgVerdictSink(pool: Pool, opts: PgVerdictSinkOpts = {}): VerdictSink {
+  const schema = opts.schema ?? DEFAULT_PG_SCHEMA;
+  assertSchemaName(schema);
+  const INSERT_SQL = buildInsertSql(false, schema);
+  const INSERT_WITH_EMBEDDING_SQL = buildInsertSql(true, schema);
   return {
     async write(verdict: PgSinkInput): Promise<void> {
       const bands = verdict.bands ?? {};

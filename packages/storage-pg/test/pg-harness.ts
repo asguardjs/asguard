@@ -40,3 +40,40 @@ export function describePg(name: string, fn: () => void): void {
     fn();
   });
 }
+
+/** The connection string re-pointed at `dbName`, preserving any query string. */
+export function withDb(url: string, dbName: string): string {
+  const parsed = new URL(url);
+  parsed.pathname = `/${dbName}`;
+  return parsed.toString();
+}
+
+/**
+ * Run `fn` against a brand-new database on the same server as the shared pool. CREATE
+ * DATABASE cannot run inside a transaction, so the shared pool's bare `query` is the right
+ * tool; `WITH (FORCE)` drops through any lingering backend on the teardown path.
+ *
+ * Live here rather than in one suite because two suites need it (provisioning and the
+ * schema cases): both assert DDL semantics that deserve a clean slate, and a throwaway
+ * database is what keeps a shared database's existing tables out of the assertion.
+ */
+export async function withFreshDb(
+  dbName: string,
+  fn: (pool: Pool) => Promise<void>,
+): Promise<void> {
+  await pgPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
+  await pgPool.query(`CREATE DATABASE ${dbName}`);
+  const pool = new Pool({ connectionString: withDb(PG_URL as string, dbName), statement_timeout: 5000 });
+  // The FORCE drop in the finally below terminates this pool's backends server-side
+  // (FATAL 57P01 ProcessInterrupts), and pg's end-handshake can still be in flight when
+  // it lands — pool.end() does not guarantee the socket is down. That termination noise
+  // is expected teardown, not a test failure: swallow it so it can never surface as an
+  // unhandled rejection (CI-flake class: one Node version wins the race, another loses).
+  pool.on("error", () => {});
+  try {
+    await fn(pool);
+  } finally {
+    await pool.end();
+    await pgPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => {});
+  }
+}

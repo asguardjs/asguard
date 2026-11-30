@@ -35,7 +35,7 @@ describePg("pg mode + drift stores", () => {
    * which is what keeps "first id-less mint is anchor-1" true for the collision block.
    */
   const make = async (opts: { defaultMode?: GuardMode } = {}): Promise<StoresBundle> => {
-    await pool.query("TRUNCATE asguard_agent_modes, asguard_drift");
+    await pool.query("TRUNCATE \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift");
     const references = createMemoryStores(opts);
     return {
       ...references,
@@ -52,7 +52,7 @@ describePg("pg mode + drift stores", () => {
     await modes.set("pg/agent/twice", "enforce");
 
     const result = await pool.query<{ n: number; updated_at: Date }>(
-      "SELECT count(*)::int AS n, max(updated_at) AS updated_at FROM asguard_agent_modes WHERE agent = $1",
+      "SELECT count(*)::int AS n, max(updated_at) AS updated_at FROM \"asguard\".asguard_agent_modes WHERE agent = $1",
       ["pg/agent/twice"],
     );
     expect(result.rows[0]?.n).toBe(1); // ON CONFLICT (agent) DO UPDATE — one row, not two

@@ -49,6 +49,13 @@ version together (Monorepo-wide versions, semver).
 
 ### Added — `@triptip-org/asguard-storage-pg`
 
+- **Schema-qualified storage**: the four tables live under a dedicated schema — `"asguard"`
+  by default, configurable with `createPgStores(deps, { schema })` — and never in `public`,
+  so they coexist with a consumer's own tables under one schema. Provisioning creates the
+  schema first (`CREATE SCHEMA IF NOT EXISTS`) and every statement (DDL, stores, retention)
+  is schema-qualified; the name must be a plain identifier and anything else throws a plain
+  `Error` at construction, before any connection is opened. The `*_DDL` constants are the
+  default schema's statements; the new `*Ddl(schema)` builders emit them for a custom one.
 - **The first storage plugin**: Postgres/pgvector implementations of all four ports on four
   tables (`asguard_anchors`, `asguard_agent_modes`, `asguard_drift`, `asguard_verdicts`),
   behind one `createPgStores({ connectionString | pool })` factory — plus the exported schema

@@ -65,7 +65,7 @@ describePg("pg anchor store", () => {
    * table behind it is empty).
    */
   const make = async (): Promise<StoresBundle> => {
-    await pool.query("TRUNCATE asguard_anchors, asguard_agent_modes, asguard_drift");
+    await pool.query("TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift");
     return {
       ...createMemoryStores(),
       anchorStore: createPgAnchorStore(pool),
@@ -79,7 +79,7 @@ describePg("pg anchor store", () => {
    * drift, or the sink — so the rest of the bundle stays fresh memory references.
    */
   const makeFiltered = async (filter: AnchorFilter): Promise<StoresBundle> => {
-    await pool.query("TRUNCATE asguard_anchors, asguard_agent_modes, asguard_drift");
+    await pool.query("TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift");
     return {
       ...createMemoryStores(),
       anchorStore: createPgAnchorStore(pool, { anchorFilter: filter }),
@@ -147,7 +147,7 @@ describePg("pg anchor store", () => {
   });
 
   it("anchorFilter narrows in SQL — a store built with modelVersion m1 loads only m1 rows", async () => {
-    await pool.query("TRUNCATE asguard_anchors");
+    await pool.query("TRUNCATE \"asguard\".asguard_anchors");
     const anchors = createPgAnchorStore(pool, { anchorFilter: { modelVersion: "pg-m1" } });
     await anchors.upsert(anchorRow("pg/anchors/filter-match", { modelVersion: "pg-m1" }));
     await anchors.upsert(anchorRow("pg/anchors/filter-other", { modelVersion: "pg-m2" }));

@@ -1,28 +1,33 @@
 import type { Pool } from "pg";
 import type { AnchorFilter, AnchorRow, AnchorStore, Modality } from "@triptip-org/asguard-core";
 import { AsguardPgError } from "./error";
+import { assertSchemaName, DEFAULT_PG_SCHEMA } from "./schema";
 import { assertUnitVector, fromPgVector, toPgVector } from "./serialize";
 
 /**
- * The anchor corpus, on `asguard_anchors`. Two invariants are checked BEFORE any SQL —
- * the embedding pin (768 dims, the `vector(768)` column would reject anything else anyway,
- * but the guard is what turns a provider misconfiguration into a named, actionable error
- * instead of a raw pg message) and unit length (pgvector scores an unnormalized vector
- * wrongly, silently). Semantics mirror core's memory reference: `upsert` dedupes by id and
- * hands back the INPUT row under its id — a caller-minted id is kept as-is, an id-less
- * upsert mints `anchor-N` from a counter that only synthesized mints advance — and `load`
- * narrows by modality plus whatever keys the configured `anchorFilter` sets, applied in
- * SQL so a narrowed store never even reads the rows it must not return.
+ * The anchor corpus, on `asguard_anchors` under the configured schema. Two invariants are
+ * checked BEFORE any SQL — the embedding pin (768 dims, the `vector(768)` column would
+ * reject anything else anyway, but the guard is what turns a provider misconfiguration into
+ * a named, actionable error instead of a raw pg message) and unit length (pgvector scores
+ * an unnormalized vector wrongly, silently). Semantics mirror core's memory reference:
+ * `upsert` dedupes by id and hands back the INPUT row under its id — a caller-minted id is
+ * kept as-is, an id-less upsert mints `anchor-N` from a counter that only synthesized mints
+ * advance — and `load` narrows by modality plus whatever keys the configured `anchorFilter`
+ * sets, applied in SQL so a narrowed store never even reads the rows it must not return.
  */
 
 /** The embedding pin: this store accepts 768-dim vectors only. */
 const ANCHOR_DIMS = 768;
 
-const UPSERT_SQL = `INSERT INTO asguard_anchors (id, modality, cluster, utterance, embedding, corpus_version, model_version)
+/** `"schema".asguard_anchors` — every statement below is qualified by the store's schema. */
+const TABLE = (schema: string): string => `"${schema}".asguard_anchors`;
+
+const upsertSql = (schema: string): string =>
+  `INSERT INTO ${TABLE(schema)} (id, modality, cluster, utterance, embedding, corpus_version, model_version)
 VALUES ($1,$2,$3,$4,$5::vector,$6,$7)
 ON CONFLICT (id) DO UPDATE SET modality=$2, cluster=$3, utterance=$4, embedding=$5::vector, corpus_version=$6, model_version=$7`;
 
-const REMOVE_SQL = "DELETE FROM asguard_anchors WHERE id = $1";
+const removeSql = (schema: string): string => `DELETE FROM ${TABLE(schema)} WHERE id = $1`;
 
 /** The anchor columns as pg hands them back; `embedding` is read as its text literal. */
 interface AnchorRecord {
@@ -41,7 +46,10 @@ interface AnchorRecord {
  * parameterized clause. Filter VALUES ride as parameters like everything else — nothing a
  * caller configured is ever interpolated into the statement text.
  */
-function buildLoad(filter?: AnchorFilter): { sql: string; filterParams: string[] } {
+function buildLoad(
+  schema: string,
+  filter?: AnchorFilter,
+): { sql: string; filterParams: string[] } {
   const predicates = ["modality = $1"];
   const filterParams: string[] = [];
   for (const [column, value] of [
@@ -54,7 +62,7 @@ function buildLoad(filter?: AnchorFilter): { sql: string; filterParams: string[]
   }
   return {
     sql: `SELECT id, modality, cluster, utterance, embedding::text AS embedding, corpus_version, model_version
-FROM asguard_anchors WHERE ${predicates.join(" AND ")}`,
+FROM ${TABLE(schema)} WHERE ${predicates.join(" AND ")}`,
     filterParams,
   };
 }
@@ -79,6 +87,8 @@ function wrapPgError(err: unknown): AsguardPgError {
 export interface PgAnchorStoreOpts {
   /** Narrows every `load` to the corpus/model versions the consumer's legs expect. */
   anchorFilter?: AnchorFilter;
+  /** The schema `asguard_anchors` lives under. Absent → the default `"asguard"`. */
+  schema?: string;
 }
 
 /**
@@ -86,8 +96,12 @@ export interface PgAnchorStoreOpts {
  * the test harness run the DDL), async to use. Parameterized queries only, every statement.
  */
 export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): AnchorStore {
+  const schema = opts.schema ?? DEFAULT_PG_SCHEMA;
+  assertSchemaName(schema);
   let mints = 0; // synthesized-id counter: per store instance, only id-less upserts advance it
-  const { sql: LOAD_SQL, filterParams } = buildLoad(opts.anchorFilter);
+  const { sql: LOAD_SQL, filterParams } = buildLoad(schema, opts.anchorFilter);
+  const UPSERT_SQL = upsertSql(schema);
+  const REMOVE_SQL = removeSql(schema);
 
   return {
     async load(modality: Modality): Promise<AnchorRow[]> {
