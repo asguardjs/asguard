@@ -5,10 +5,14 @@
  *   npx asguard-playground              # live Gemini judge (needs GEMINI_API_KEY)
  *   npx asguard-playground --mock       # toy classifier, no key, no network
  *   npx asguard-playground --anchors ./my-scope.json
+ *   npx asguard-playground --pg postgres://…   # state persists in Postgres
  *
  * Tune your scope interactively (/scope, /anchors load, /mode), inspect every
  * verdict (/why, /drift, /stats), then /export the tuned configuration as JSON
- * and /import it anywhere — the same shape `createAsguard` takes.
+ * and /import it anywhere — the same shape `createAsguard` takes. `--pg` (or
+ * ASGUARD_PG_URL) puts anchors, verdicts, drift and mode flips in Postgres; a
+ * database that is down never blocks the REPL — it falls back to memory and
+ * the banner says so.
  */
 import { stdin as input, stdout as output } from "node:process";
 import { readFileSync, writeFileSync, realpathSync } from "node:fs";
@@ -17,8 +21,10 @@ import {
   DEFAULT_CONFIG,
   type DecisionPort,
   type EmbeddingPort,
+  type LoggerPort,
   type Verdict,
 } from "@triptip-org/asguard-core";
+import { createPgStores, type PgStores } from "@triptip-org/asguard-storage-pg";
 import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
 import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
 import { createAsguardFromPorts } from "./create-asguard.js";
@@ -185,6 +191,52 @@ export function formatStorageLine(
   return `  storage: in-memory${why}`;
 }
 
+/**
+ * The reason a pg open failed, fit for the banner. pg's own text when it has one — but a
+ * `localhost` refusal on a dual-stack host arrives as an AggregateError with an EMPTY
+ * message (Node's auto-select-family tried ::1 and 127.0.0.1), which the plugin then reports
+ * verbatim. The errno codes on that aggregate are the only honest detail left, and a blank
+ * string from a provision result means the same dead connection: never print empty parens.
+ */
+export function pgReason(err: unknown): string {
+  const message = err instanceof Error ? err.message : err == null ? "" : String(err);
+  if (message.trim()) return message;
+  const codes = new Set<string>();
+  for (const cause of (err as { errors?: unknown[] } | undefined)?.errors ?? []) {
+    const code = (cause as { code?: unknown }).code;
+    if (typeof code === "string") codes.add(code);
+  }
+  if (codes.size > 0) return [...codes].join(" + ");
+  return "pg unreachable";
+}
+
+/**
+ * The playground's ONE pg open: build the bundle, verify it actually provisioned, and hand
+ * back either the working bundle or `undefined` — the caller then runs in-memory. A database
+ * that is down never refuses the REPL to boot: one loud line names the real error, the pool
+ * is closed, and the session goes on. The factory is given no logger of its own, because a
+ * failed open means the bundle is discarded here — its "stores will throw per operation"
+ * line would be noise about stores nobody keeps. The reason also travels as `{ error }` meta
+ * so the caller's logger can keep the raw text for the honest banner line.
+ */
+export async function openPgStores(url: string, logger: LoggerPort): Promise<PgStores | undefined> {
+  let stores: PgStores | undefined;
+  let why: string;
+  try {
+    stores = await createPgStores({ connectionString: url });
+    const status = await stores.provision();
+    if (status.ok) return stores;
+    why = pgReason(status.error);
+  } catch (err) {
+    why = pgReason(err);
+  }
+  await stores?.close();
+  logger.error(`asguard playground: pg provisioning failed — falling back to in-memory (${why})`, {
+    error: why,
+  });
+  return undefined;
+}
+
 /** Drift semantics replayed over a session: allow resets, 3 redirects block. */
 export function driftProjection(
   actions: ("allow" | "redirect" | "block")[],
@@ -314,24 +366,47 @@ export function loadAnchorsFile(path: string): Record<string, AsguardAnchorGroup
   return out;
 }
 
-interface SessionState {
+export interface SessionState {
   mode: "shadow" | "enforce";
   scope: string;
   anchors: Record<string, AsguardAnchorGroup>;
   guard: AsguardGuard;
   config: { tauPass: number; tauBlock: number; margin: number; llmAllow: number; llmBlock: number };
   verdicts: Verdict[];
+  /** Opened once per process (`openPgStores`) — every rebuild reuses it, `/exit` closes it. */
+  stores?: PgStores;
 }
 
-async function buildWiring(
-  mock: boolean,
-  apiKey: string | undefined,
-  state: { mode: "shadow" | "enforce"; scope: string; anchors: Record<string, AsguardAnchorGroup> },
-): Promise<AsguardWiring> {
+/**
+ * The `/mode` flip, in one place: state first, then the store — `set` is what makes an
+ * enforce flip survive a restart (the playground never wrote the mode store before), then
+ * the rebuild. `rebuild` is a parameter so tests spy it instead of booting a guard.
+ */
+export async function modeFlip(
+  state: SessionState,
+  rebuild: () => Promise<void>,
+  next: "shadow" | "enforce",
+): Promise<void> {
+  state.mode = next;
+  await state.stores?.modeStore.set("playground", state.mode);
+  await rebuild();
+}
+
+async function buildWiring(mock: boolean, apiKey: string | undefined, state: SessionState): Promise<AsguardWiring> {
   // dev machines are rarely co-located with Google's embed endpoint — core's
   // 300ms default times out real embeds here, so the playground gives the fast
   // path room.
   const timeouts = { embedMs: 2000 };
+  // PgStores also carries provision()/runRetention()/close(); deps takes the four-field
+  // storage subset — the bundle methods stay the playground's to close.
+  const stores = state.stores
+    ? {
+        anchorStore: state.stores.anchorStore,
+        modeStore: state.stores.modeStore,
+        driftStore: state.stores.driftStore,
+        verdictSink: state.stores.verdictSink,
+      }
+    : undefined;
   if (mock) {
     const { embedding, decisions } = mockPorts();
     return createAsguardFromPorts({
@@ -345,6 +420,7 @@ async function buildWiring(
         timeouts,
       },
       mode: state.mode,
+      stores,
     });
   }
   const embedding = createGeminiEmbedding({ apiKey: apiKey as string });
@@ -360,6 +436,7 @@ async function buildWiring(
       timeouts,
     },
     mode: state.mode,
+    stores,
   });
 }
 
@@ -369,6 +446,13 @@ async function main(): Promise<void> {
   const anchorsArgIdx = args.indexOf("--anchors");
   const anchorsFile = anchorsArgIdx >= 0 ? args[anchorsArgIdx + 1] : undefined;
   const apiKey = process.env.GEMINI_API_KEY;
+  const pg = resolvePgUrl(args, { ASGUARD_PG_URL: process.env.ASGUARD_PG_URL });
+
+  // the toy classifier keeps no state, so pg has nothing to do — say so instead of quietly
+  // connecting to a database the run will never touch.
+  if (mock && pg !== undefined) {
+    console.log("  --mock wins: the toy classifier keeps no state — --pg / ASGUARD_PG_URL ignored.\n");
+  }
 
   if (!mock && !apiKey) {
     console.log(
@@ -394,6 +478,32 @@ async function main(): Promise<void> {
     verdicts: [],
   };
 
+  // ONE pg open per process, here — before the rebuild closure exists — so /mode /scope
+  // /anchors storms reuse this bundle and never re-provision or leak a pool.
+  let storageLine: string | undefined;
+  if (!mock && pg && "url" in pg) {
+    // the open's logger: the warning still reaches the console, and the banner keeps the
+    // raw reason so the in-memory line is honest about why.
+    const boot: { why?: string } = {};
+    const pgLogger: LoggerPort = {
+      error: (message: string, meta?: Record<string, unknown>) => {
+        const reason = meta?.error;
+        if (typeof reason === "string") boot.why = reason;
+        console.error(message);
+      },
+    };
+    const stores = await openPgStores(pg.url, pgLogger);
+    if (stores) {
+      state.stores = stores;
+      storageLine = formatStorageLine(pg.url, true, false);
+    } else {
+      // never describe an unprovisioned URL — the fallback line carries the real error
+      storageLine = formatStorageLine(pg.url, false, true, boot.why ?? "pg unavailable");
+    }
+  } else if (!mock && pg && "error" in pg) {
+    console.log(`  ${pg.error}\n  continuing in-memory.\n`);
+  }
+
   const rebuild = async (): Promise<void> => {
     const wiring: AsguardWiring = await buildWiring(mock, apiKey, state);
     // verdict telemetry with the similarity bands visible
@@ -408,6 +518,14 @@ async function main(): Promise<void> {
     await wiring.seed();
     state.guard = wiring.guard;
     state.config = wiring.config;
+  };
+
+  // pg-pool rejects a second end(), so the close is once-per-process no matter which exit
+  // path fires first (/exit, ctrl-D, piped stdin) — the later calls are no-ops.
+  const closeStores = async (): Promise<void> => {
+    const stores = state.stores;
+    state.stores = undefined;
+    if (stores) await stores.close();
   };
 
   await rebuild();
@@ -449,7 +567,9 @@ async function main(): Promise<void> {
 
   console.log(
     `\n  asguard playground — mode: ${state.mode}${mock || !apiKey ? " (MOCK — toy classifier, no network)" : " (live Gemini judge)"}\n` +
-      `  scope: ${state.scope}\n\n  Type a message. /help for commands, /exit to quit.\n`,
+      `  scope: ${state.scope}\n` +
+      (storageLine ? storageLine + "\n" : "") +
+      `\n  Type a message. /help for commands, /exit to quit.\n`,
   );
 
   const handleLine = async (line: string): Promise<boolean> => {
@@ -459,10 +579,11 @@ async function main(): Promise<void> {
       switch (parsed.name) {
         case "exit":
         case "quit":
+          await closeStores();
           return false;
         case "help":
           console.log(
-            "  /mode <shadow|enforce>   flip enforcement (re-arms)\n" +
+            "  /mode <shadow|enforce>   flip enforcement (re-arms; persists when --pg is on)\n" +
               "  /scope <text>            re-state the mission (re-arms)\n" +
               "  /anchors                 list clusters · /anchors load <file.json> to swap\n" +
               "  /why                     explain the last verdict in plain words\n" +
@@ -470,6 +591,8 @@ async function main(): Promise<void> {
               "  /stats                   session tally (actions, legs, flagged)\n" +
               "  /export [file]           write the tuned config as JSON (port it anywhere)\n" +
               "  /import <file.json>      load an exported/hand-tuned config\n" +
+              "  persist state: start with --pg <url> (or ASGUARD_PG_URL) — anchors, verdicts,\n" +
+              "                           drift and /mode flips live in Postgres; without it, memory\n" +
               "  /exit                    quit",
           );
           return true;
@@ -479,8 +602,7 @@ async function main(): Promise<void> {
             console.log("  usage: /mode <shadow|enforce>");
             return true;
           }
-          state.mode = next;
-          await rebuild();
+          await modeFlip(state, rebuild, next);
           console.log(`  mode: ${state.mode}${state.mode === "shadow" ? " — deflects are flagged, not executed" : " — deflects EXECUTE; over-refusal is on you now"}`);
           return true;
         }
@@ -602,6 +724,7 @@ async function main(): Promise<void> {
     for (const line of lines) {
       if (!(await handleLine(line))) break;
     }
+    await closeStores();
     console.log("bye — stay in scope.");
     return;
   }
@@ -620,6 +743,7 @@ async function main(): Promise<void> {
   } finally {
     rl.close();
   }
+  await closeStores();
   console.log("bye — stay in scope.");
 }
 

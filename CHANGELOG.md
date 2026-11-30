@@ -33,6 +33,11 @@ version together (Monorepo-wide versions, semver).
   `createPgStores()` from `@triptip-org/asguard-storage-pg`). Unset fields
   keep core's in-memory reference; anchors seed through whatever store is
   wired.
+- **Durable playground state** — `npx asguard-playground --pg <url>` (or
+  `ASGUARD_PG_URL`) persists anchors, verdicts, drift and `/mode` flips through
+  the storage plugin; the banner names the backend, `--mock` wins, and a
+  database that is down falls back to in-memory with the banner saying so —
+  the REPL never refuses to boot over storage.
 
 ### Added — `@triptip-org/asguard-core`
 

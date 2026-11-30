@@ -14,12 +14,17 @@ import {
   resolvePgUrl,
   describePgUrl,
   formatStorageLine,
+  openPgStores,
+  pgReason,
+  modeFlip,
+  type SessionState,
 } from "../src/playground.js";
-import { createAsguardFromPorts } from "../src/create-asguard.js";
+import { createAsguardFromPorts, type AsguardGuard } from "../src/create-asguard.js";
 import { writeFileSync, mkdtempSync, rmSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Verdict } from "@triptip-org/asguard-core";
+import { createMemoryStores, type LoggerPort, type Verdict } from "@triptip-org/asguard-core";
+import type { PgStores } from "@triptip-org/asguard-storage-pg";
 
 const verdictFixture: Verdict = {
   action: "allow",
@@ -308,6 +313,89 @@ describe("formatStorageLine", () => {
     const fell = formatStorageLine(url, false, true, "boom");
     expect(fell).toMatch(/^ {2}storage: /);
     expect(fell).not.toContain("\n");
+  });
+});
+
+describe("openPgStores", () => {
+  it("a dead database never refuses boot: undefined + ONE loud line naming the error", async () => {
+    const calls: [string, Record<string, unknown>?][] = [];
+    const logger: LoggerPort = { error: (message, meta) => calls.push([message, meta]) };
+    // refused port — deterministic, no DB needed (same endpoint the storage-pg suite pins)
+    const stores = await openPgStores("postgres://postgres:asguard@localhost:5999/nope", logger);
+    expect(stores).toBeUndefined();
+    const provisioning = calls.filter(([message]) => message.includes("provisioning"));
+    expect(provisioning).toHaveLength(1);
+    expect(provisioning[0][0]).toContain("in-memory"); // the fallback is stated, not implied
+    const reason = provisioning[0][1]?.error; // what the banner's fallback line will carry
+    expect(typeof reason).toBe("string");
+    expect((reason as string).length).toBeGreaterThan(0); // never empty parens in the banner
+  });
+});
+
+describe("pgReason", () => {
+  it("keeps pg's own message when it has one", () => {
+    expect(pgReason(new Error("connect ECONNREFUSED 127.0.0.1:5999"))).toContain("ECONNREFUSED");
+  });
+
+  it("rebuilds the blank AggregateError a dual-stack localhost refusal produces", () => {
+    // Node hands back one AggregateError per family, message "", the real cause in .errors[]
+    const agg = new AggregateError([Object.assign(new Error(""), { code: "ECONNREFUSED" })], "");
+    expect(pgReason(agg)).toBe("ECONNREFUSED");
+  });
+
+  it("never lets a blank provision error print empty parens", () => {
+    expect(pgReason("")).toBe("pg unreachable");
+    expect(pgReason(undefined)).toBe("pg unreachable");
+  });
+});
+
+describe("modeFlip", () => {
+  const sessionState = (stores?: PgStores): SessionState => ({
+    mode: "shadow",
+    scope: "demo",
+    anchors: {},
+    guard: undefined as unknown as AsguardGuard,
+    config: { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 },
+    verdicts: [],
+    stores,
+  });
+
+  it("persists the flip with set('playground', …) on the wired store, then rebuilds once", async () => {
+    const mem = createMemoryStores();
+    const sets: [string, string][] = [];
+    const bundle: PgStores = {
+      ...mem,
+      modeStore: {
+        resolve: (agent) => mem.modeStore.resolve(agent),
+        set: async (agent, mode) => {
+          sets.push([agent, mode]);
+          await mem.modeStore.set(agent, mode);
+        },
+      },
+      provision: async () => ({ ok: true }),
+      runRetention: async () => ({ deleted: 0 }),
+      close: async () => {},
+    };
+    const state = sessionState(bundle);
+    let rebuilds = 0;
+    await modeFlip(state, async () => {
+      rebuilds += 1;
+    }, "enforce");
+    expect(sets).toEqual([["playground", "enforce"]]);
+    expect(rebuilds).toBe(1);
+    expect(state.mode).toBe("enforce");
+    // durable in the store, not just on the state object — a restart would read this back
+    await expect(bundle.modeStore.resolve("playground")).resolves.toBe("enforce");
+  });
+
+  it("no pg wired: still flips and rebuilds — the store write is optional, the flip is not", async () => {
+    const state = sessionState();
+    let rebuilds = 0;
+    await modeFlip(state, async () => {
+      rebuilds += 1;
+    }, "enforce");
+    expect(state.mode).toBe("enforce");
+    expect(rebuilds).toBe(1);
   });
 });
 

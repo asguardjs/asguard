@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard-embeddings-google",
-  "version": "0.1.16",
+  "version": "0.1.17",
   "description": "Gemini embedding adapter for asguard — maps @google/genai onto asguard-core's EmbeddingPort",
   "license": "MIT",
   "main": "dist/index.js",
