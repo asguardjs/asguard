@@ -43,8 +43,11 @@ version together (Monorepo-wide versions, semver).
   re-arm) is a bordered, color-coded box instead of a raw JSON dump: mode,
   scope, anchors with example counts, thresholds (τ pass/block, margin, judge
   bands), timeouts and the three judge questions, word-wrapped inside the
-  frame. Colors appear only when stderr is a TTY and `NO_COLOR` is unset;
-  the machine-readable config stays on `wiring.config` and the playground's
+  frame — plus a `storage` row when pg is wired (`createAsguard({ storage })`,
+  the playground's `--pg` pass it `info`: host, port, database, schema, and no
+  credential by shape); absent, the memory rendering is unchanged. Colors
+  appear only when stderr is a TTY and `NO_COLOR` is unset; the
+  machine-readable config stays on `wiring.config` and the playground's
   `/export`.
 
 ### Added — `@triptip-org/asguard-core`

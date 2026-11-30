@@ -48,6 +48,14 @@ export interface AsguardOptions {
   stores?: Partial<StoresBundle>;
   /** Provider call budgets in ms — defaults from core DEFAULT_CONFIG (300 embed / 1500 judge). */
   timeouts?: { embedMs?: number; decisionsMs?: number };
+  /**
+   * Where pg storage lives — pass `createPgStores(...).info` (its `PgStorageInfo`, whose
+   * extra `kind` field is ignored) and the arm-time art gains a `storage` row naming the
+   * host, port, database and schema. Display metadata only: the shape has no field a
+   * credential could ride in, so the printout inherits storage-pg's never-print guarantee.
+   * Absent (in-memory) → no row at all, and the boot output is exactly what it always was.
+   */
+  storage?: { host: string; port: number; database: string; schema: string };
   /** Print the effective configuration at arm time via the logger. Default true. */
   printConfigOnArm?: boolean;
 }
@@ -63,6 +71,8 @@ export interface ConfigArt {
   thresholds: { tauPass: number; tauBlock: number; margin: number; llmAllow: number; llmBlock: number };
   timeouts: { embedMs: number; decisionsMs: number };
   questions: readonly string[];
+  /** Where pg storage lives — `PgStorageInfo` minus its `kind`. Absent → no `storage` row. */
+  storage?: { host: string; port: number; database: string; schema: string };
   /** ANSI escape codes in the rendering — the caller gates this (stderr is a TTY, no NO_COLOR). */
   colored: boolean;
 }
@@ -108,7 +118,11 @@ function wrapWords(text: string, width: number): string[] {
  * label column, dim list numbers.
  */
 export function formatConfigArt(art: ConfigArt): string {
-  const labelWidth = Math.max(...["mode", "scope", "anchors", "thresholds", "timeouts", "questions"].map((l) => l.length));
+  // the label column is as wide as the labels THIS rendering uses — an absent field does not
+  // spend columns, so an in-memory boot renders exactly what it always rendered
+  const labels = ["mode", "scope", "anchors", "thresholds", "timeouts", "questions"];
+  if (art.storage) labels.push("storage");
+  const labelWidth = Math.max(...labels.map((l) => l.length));
   // indent of the value column in CONTENT units: label column + gap. The "│ " border padding
   // is already part of every emitted line, so it must not be counted again here.
   const valueIndent = labelWidth + 2;
@@ -161,6 +175,20 @@ export function formatConfigArt(art: ConfigArt): string {
     `judge allow ≥ ${two(art.thresholds.llmAllow)} · judge redirect ≤ ${two(art.thresholds.llmBlock)}`,
   );
   field("timeouts", `embed ${art.timeouts.embedMs}ms · decisions ${art.timeouts.decisionsMs}ms`);
+  // where the data lives, only when the caller wired pg: the fields are `PgStorageInfo`'s,
+  // which carries no credential by shape — the printout cannot leak what it never receives.
+  // Pre-aligned like the anchor table (`pg` is a kind tag, set off from the value by two
+  // spaces, which the word-wrapper would otherwise collapse) — and, like that table, still
+  // wrapping rather than breaking the rectangle when a long host runs out of columns.
+  if (art.storage) {
+    rows.push({
+      indent: 0,
+      label: "storage",
+      text: `pg  ${art.storage.host}:${art.storage.port}/${art.storage.database} · schema ${art.storage.schema}`,
+      hang: 0,
+      raw: true,
+    });
+  }
   if (art.questions.length === 0) field("questions", "(none)");
   else {
     art.questions.forEach((question, i) => {
@@ -298,6 +326,7 @@ export function createAsguardFromPorts(deps: {
         },
         timeouts: { embedMs: config.timeoutEmbedMs, decisionsMs: config.timeoutDecisionsMs },
         questions: config.questions,
+        storage: opts.storage,
         colored,
       }),
     );

@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { DecisionPort, EmbeddingPort, StoresBundle, Verdict, VerdictSink } from "@triptip-org/asguard-core";
+import type { PgStorageInfo } from "@triptip-org/asguard-storage-pg";
 import { createAsguardFromPorts, formatConfigArt, type ConfigArt } from "../src/create-asguard";
 
 const SCOPE = "A demo assistant that helps with demo things.";
@@ -69,6 +70,24 @@ const ART: ConfigArt = {
   ],
   colored: false,
 };
+
+/**
+ * The storage row's data — exactly what `createPgStores().info` provides (the `kind` field
+ * rides along unused, the way the real object arrives). The credentials the connection
+ * string carried are kept next to it as strings that must never appear in the rendering:
+ * the row's input type has no field for them, and the pin below keeps it that way.
+ */
+const PG_INFO: PgStorageInfo = {
+  kind: "pg",
+  host: "pg.internal",
+  port: 5433,
+  database: "triptip",
+  schema: "myapp_asguard",
+};
+const URL_CREDENTIALS = ["triptip_user", "triptip_password"];
+const STORAGE_ROW = `pg  ${PG_INFO.host}:${PG_INFO.port}/${PG_INFO.database} · schema ${PG_INFO.schema}`;
+/** The art with the storage row present — everything else identical to `ART`. */
+const ART_WITH_STORAGE: ConfigArt = { ...ART, storage: { ...PG_INFO } };
 
 /** A rectangle test: every line of the rendering is exactly the same width. */
 function expectRectangle(box: string): void {
@@ -216,6 +235,62 @@ describe("formatConfigArt", () => {
     expect(colored).toContain("\x1b[1m"); // bold label column
     expect(colored).toContain("\x1b[2m"); // dim question numbers
   });
+
+  it("a wired database gets its own aligned row: pg  host:port/db · schema <name>", () => {
+    const box = formatConfigArt(ART_WITH_STORAGE);
+    const lines = box.split("\n");
+    const row = lineWith(lines, PG_INFO.host);
+    expect(row).toContain(STORAGE_ROW);
+    expectRectangle(box);
+    // the row sits on the SAME value column as every other row — the label is shorter than
+    // "thresholds", so wiring pg must not move anyone else's column either
+    const valueAt = columnIn(lineWith(lines, "shadow"), "shadow");
+    expect(columnIn(row, "pg  ")).toBe(valueAt);
+    expect(columnIn(lineWith(lines, "timeouts"), "embed")).toBe(valueAt);
+  });
+
+  it("the storage row is painted with the rest of the box when colored", () => {
+    const plain = formatConfigArt(ART_WITH_STORAGE);
+    const colored = formatConfigArt({ ...ART_WITH_STORAGE, colored: true });
+    expect(colored).toMatch(/\x1b\[\d+m/);
+    // color is still decoration: stripping the escapes yields exactly the plain rendering,
+    // storage row included — and the bold label column reaches the new row
+    expect(colored.replace(/\x1b\[\d+m/g, "")).toBe(plain);
+    expect(colored).toContain("\x1b[1mstorage");
+  });
+
+  it("a host too long for the line wraps instead of breaking the rectangle", () => {
+    const longHost = `${"h".repeat(60)}.internal`;
+    const box = formatConfigArt({
+      ...ART_WITH_STORAGE,
+      storage: { ...PG_INFO, host: longHost },
+    });
+    expectRectangle(box);
+    const lines = box.split("\n");
+    // the host is hard-broken, not dropped: port, database and schema survive intact, and the
+    // row spills onto continuations instead of pushing through the frame
+    expect(box).toContain(".internal:5433/triptip · schema myapp_asguard");
+    const head = lines.findIndex((l) => l.includes("storage"));
+    expect(head).toBeGreaterThan(-1);
+    const nextLabel = lines.findIndex((l, i) => i > head && /^│ [a-z]/.test(l));
+    expect(lines.length).toBeGreaterThan(head + 2); // it really did wrap
+    const valueAt = columnIn(lineWith(lines, "shadow"), "shadow");
+    for (const continuation of lines.slice(head + 1, nextLabel)) {
+      expect(indentColumn(continuation)).toBe(valueAt);
+    }
+  });
+
+  it("no storage wired → no row at all: the memory rendering is untouched", () => {
+    const memory = formatConfigArt(ART);
+    expect(memory.split("\n").some((l) => l.startsWith("│ storage"))).toBe(false);
+    // and adding storage adds ONLY that row — the memory box is byte-identical without it
+    const withRow = formatConfigArt(ART_WITH_STORAGE).split("\n");
+    expect(withRow.filter((l) => !l.includes(PG_INFO.host)).join("\n")).toBe(memory);
+    for (const credential of URL_CREDENTIALS) {
+      expect(memory).not.toContain(credential);
+      expect(withRow.join("\n")).not.toContain(credential);
+    }
+  });
 });
 
 describe("createAsguardFromPorts", () => {
@@ -245,6 +320,26 @@ describe("createAsguardFromPorts", () => {
     // the test runner's stderr is not a TTY — the arm-time print must be plain
     expect(printed).not.toMatch(/\x1b/);
     expect(wiring.errors).toEqual([]);
+  });
+
+  it("prints the storage row when the arm carried pg storage info", async () => {
+    const logged: string[] = [];
+    createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: fakeDecisionsPort().port,
+      logger: { error: (m: string) => logged.push(m) },
+      opts: {
+        apiKey: "unused",
+        scope: SCOPE,
+        anchors: ANCHORS,
+        // what the playground passes: `state.stores.info`, verbatim
+        storage: { ...PG_INFO },
+      },
+      mode: "shadow",
+    });
+    const printed = logged.join("\n");
+    expect(printed).toContain(STORAGE_ROW);
+    for (const credential of URL_CREDENTIALS) expect(printed).not.toContain(credential);
   });
 
   it("colors the arm-time print only for a TTY stderr with NO_COLOR unset", async () => {

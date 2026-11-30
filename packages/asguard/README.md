@@ -43,7 +43,8 @@ npx asguard-playground --mock   # toy classifier, instant
 State persists in Postgres with `--pg <url>` (or `ASGUARD_PG_URL`): anchors,
 verdicts, drift and `/mode` flips go through
 `@triptip-org/asguard-storage-pg` instead of memory, and the startup banner
-tells you which storage you got:
+tells you which storage you got — the arm-time configuration box carries a
+`storage` row naming the host, port, database and schema (never credentials):
 
 ```bash
 npx asguard-playground --pg postgres://user:pass@localhost:5432/mydb

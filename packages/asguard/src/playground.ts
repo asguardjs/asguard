@@ -31,6 +31,7 @@ import { createAsguardFromPorts } from "./create-asguard.js";
 import type {
   AsguardAnchorGroup,
   AsguardGuard,
+  AsguardOptions,
   AsguardWiring,
 } from "./create-asguard.js";
 
@@ -392,13 +393,20 @@ export async function modeFlip(
   await rebuild();
 }
 
-async function buildWiring(mock: boolean, apiKey: string | undefined, state: SessionState): Promise<AsguardWiring> {
+/**
+ * One rebuild of the wiring around the session's current scope/anchors/mode — the bundle is
+ * reused (`state.stores` was opened once in `main`), only the ports and the art are new.
+ * Exported for the tests, which drive it with the mock ports and spy the logger it prints
+ * the arm-time art through.
+ */
+export async function buildWiring(mock: boolean, apiKey: string | undefined, state: SessionState): Promise<AsguardWiring> {
   // dev machines are rarely co-located with Google's embed endpoint — core's
   // 300ms default times out real embeds here, so the playground gives the fast
   // path room.
   const timeouts = { embedMs: 2000 };
-  // PgStores also carries provision()/runRetention()/close(); deps takes the four-field
-  // storage subset — the bundle methods stay the playground's to close.
+  // PgStores also carries provision()/runRetention()/close()/info; deps takes the four-field
+  // storage subset — the bundle methods stay the playground's to close, and `info` is what
+  // the arm-time art's storage row renders.
   const stores = state.stores
     ? {
         anchorStore: state.stores.anchorStore,
@@ -407,37 +415,21 @@ async function buildWiring(mock: boolean, apiKey: string | undefined, state: Ses
         verdictSink: state.stores.verdictSink,
       }
     : undefined;
+  const opts: AsguardOptions = {
+    apiKey: mock ? "mock" : (apiKey as string),
+    scope: state.scope,
+    anchors: state.anchors,
+    timeouts,
+    // where the data lives — undefined when pg is not wired, which renders no row at all
+    storage: state.stores?.info,
+  };
   if (mock) {
     const { embedding, decisions } = mockPorts();
-    return createAsguardFromPorts({
-      embedding,
-      decisions,
-      logger: console,
-      opts: {
-        apiKey: "mock",
-        scope: state.scope,
-        anchors: state.anchors,
-        timeouts,
-      },
-      mode: state.mode,
-      stores,
-    });
+    return createAsguardFromPorts({ embedding, decisions, logger: console, opts, mode: state.mode, stores });
   }
   const embedding = createGeminiEmbedding({ apiKey: apiKey as string });
   const decisions = createGeminiDecisions({ apiKey: apiKey as string });
-  return createAsguardFromPorts({
-    embedding,
-    decisions,
-    logger: console,
-    opts: {
-      apiKey: apiKey as string,
-      scope: state.scope,
-      anchors: state.anchors,
-      timeouts,
-    },
-    mode: state.mode,
-    stores,
-  });
+  return createAsguardFromPorts({ embedding, decisions, logger: console, opts, mode: state.mode, stores });
 }
 
 async function main(): Promise<void> {
