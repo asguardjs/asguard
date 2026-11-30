@@ -47,7 +47,12 @@ a time (`stores?: Partial<StoresBundle>`), so `stores: { verdictSink: stores.ver
 puts just the ledger on Postgres and keeps the in-memory reference for the rest. Anchors are
 seeded through whatever `anchorStore` is wired: with this package, `createAsguard` writes your
 anchor examples into `asguard_anchors` (under `${cluster}:${utterance}` ids) the first time it
-arms. Compose-your-own wiring (`createTopicGuard` + the legs) takes the same bundle from
+arms. That seeding makes **live** storage calls, and it rejects if the store is unreachable —
+`createAsguard` resolving is not proof the database answered. If you must boot while the
+database is down, check `provision().ok` first, or catch the rejection from your first
+`guard.check` / seeding tick and retry: seeding refuses to succeed silently, because a guard
+that armed with zero anchors would abstain in ways that look like enforcement. Compose-your-own
+wiring (`createTopicGuard` + the legs) takes the same bundle from
 `@triptip-org/asguard-core` — see [core's README](../core/README.md).
 
 ## Two inlets, one ownership rule
@@ -78,6 +83,13 @@ you will fix and retry, not a reason to refuse to start. What you get instead:
   and never logs;
 - the per-operation stores surface whatever is actually wrong when they are used, as a typed
   `AsguardPgError` — the moment an operator is looking at the right thing.
+
+That contract covers **construction and provisioning** — the factory's own work. Anchor
+seeding is the deliberate exception: once the guard arms, `createAsguard` writes your anchor
+examples through the real `anchorStore`, and that path fails loudly — it logs
+`asguard seeding failed` and rethrows, so a consumer whose database is down sees the error
+rather than a guard that booted with zero anchors and abstained in ways that look like
+enforcement (see [Quick start](#quick-start) above).
 
 **Provisioning failures are silent unless you pass a logger.** With no `logger` option the
 factory's boot-time failure line goes to a quiet logger and you will see nothing at all:
@@ -149,6 +161,11 @@ const { deleted } = await runRetention(pool, { verdictsDays: 30 });
 One parameterized DELETE by `ts` (the ledger's only index), counting what it removed. The
 comparison is strictly `<`, so a row exactly `verdictsDays` old survives — a daily job at the
 default leaves each verdict a full thirtieth day.
+
+The window is validated **before** the pool is touched: `verdictsDays` must be a positive
+integer, minimum window 1 day — anything else (a fraction, `0`, a negative value) throws a
+plain `Error` naming the value, because a window below one day would match the whole ledger
+and this is the package's only irreversible delete.
 
 ## Local development
 

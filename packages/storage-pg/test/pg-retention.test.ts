@@ -10,6 +10,10 @@
 // DELETE reads — so every case exercises the write path a consumer actually has. Isolation is
 // the sink suite's discipline: TRUNCATE per case, read back by agent key, keys namespaced
 // under pg-retention/* so nothing depends on vitest's execution order.
+//
+// The window-validation cases live in a plain `describe`, deliberately outside `describePg`:
+// the guard must throw before the pool is touched, so these need no database at all — and
+// keeping them un-gated means the guard holds even in a suite run with no pg configured.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import { createPgStores } from "../src/create-pg-stores";
@@ -136,5 +140,60 @@ describePg("pg retention", () => {
     } finally {
       await dead.end();
     }
+  });
+});
+
+/**
+ * A pool that must never be reached. Retention is the package's one unrecoverable-data-loss
+ * API, so a bad window has to be refused in the caller's process, before any connection is
+ * opened — the poisoned query fails the case loudly if the DELETE ever gets sent.
+ */
+function poisonedPool(): { pool: Pool; attempts: () => number } {
+  let attempts = 0;
+  const pool = {
+    query: async () => {
+      attempts += 1;
+      throw new Error("the window guard must throw before the pool is touched");
+    },
+  } as unknown as Pool;
+  return { pool, attempts: () => attempts };
+}
+
+describe("retention window validation", () => {
+  it("a negative window throws before any pool access — no connection is opened, nothing is deleted", async () => {
+    const { pool, attempts } = poisonedPool();
+
+    const failure = await runRetention(pool, { verdictsDays: -1 })
+      .then(() => null)
+      .catch((err: unknown) => err);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain("-1");
+    expect((failure as Error).message).toContain("positive integer");
+    expect(attempts()).toBe(0); // the guard preceded connection — `ts < now() + 1 day` never ran
+  });
+
+  it("a fractional window throws — a non-integer day count must not surface later as a pg cast error", async () => {
+    const { pool, attempts } = poisonedPool();
+
+    const failure = await runRetention(pool, { verdictsDays: 0.5 })
+      .then(() => null)
+      .catch((err: unknown) => err);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain("0.5");
+    expect(attempts()).toBe(0);
+  });
+
+  it("zero days throws with the minimum-window message — keep-nothing deletes the whole ledger", async () => {
+    const { pool, attempts } = poisonedPool();
+
+    const failure = await runRetention(pool, { verdictsDays: 0 })
+      .then(() => null)
+      .catch((err: unknown) => err);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toContain("minimum window 1 day");
+    expect(attempts()).toBe(0);
   });
 });
