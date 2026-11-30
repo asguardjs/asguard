@@ -38,6 +38,14 @@ version together (Monorepo-wide versions, semver).
   the storage plugin; the banner names the backend, `--mock` wins, and a
   database that is down falls back to in-memory with the banner saying so —
   the REPL never refuses to boot over storage.
+- **Rendered configuration at arm time** — the effective-configuration printout
+  (`createAsguard`, and the playground on every `/mode` `/scope` `/anchors`
+  re-arm) is a bordered, color-coded box instead of a raw JSON dump: mode,
+  scope, anchors with example counts, thresholds (τ pass/block, margin, judge
+  bands), timeouts and the three judge questions, word-wrapped inside the
+  frame. Colors appear only when stderr is a TTY and `NO_COLOR` is unset;
+  the machine-readable config stays on `wiring.config` and the playground's
+  `/export`.
 
 ### Added — `@triptip-org/asguard-core`
 

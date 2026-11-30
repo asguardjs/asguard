@@ -52,6 +52,161 @@ export interface AsguardOptions {
   printConfigOnArm?: boolean;
 }
 
+/**
+ * The effective arm-time configuration, as data — `formatConfigArt` renders it. The same
+ * fields the arm-time printout has always shown, just laid out instead of dumped.
+ */
+export interface ConfigArt {
+  mode: "shadow" | "enforce";
+  scope: string;
+  anchors: { cluster: string; family: "in" | "out"; examples: number }[];
+  thresholds: { tauPass: number; tauBlock: number; margin: number; llmAllow: number; llmBlock: number };
+  timeouts: { embedMs: number; decisionsMs: number };
+  questions: readonly string[];
+  /** ANSI escape codes in the rendering — the caller gates this (stderr is a TTY, no NO_COLOR). */
+  colored: boolean;
+}
+
+/** Inner width of the config box (chars between the two │ borders) — fits an 80-column terminal. */
+const CONFIG_BOX_INNER = 72;
+/** Box title, spelled into the top border. */
+const CONFIG_TITLE = "asguard effective configuration";
+
+/** Word-wrap to `width`; a single token longer than the line is hard-broken across lines. */
+function wrapWords(text: string, width: number): string[] {
+  if (width <= 0) return [text];
+  const lines: string[] = [];
+  let line = "";
+  const place = (chunk: string): void => {
+    if (line !== "" && line.length + 1 + chunk.length > width) {
+      lines.push(line);
+      line = "";
+    }
+    if (line !== "") line += " ";
+    line += chunk;
+  };
+  for (const word of text.split(/\s+/)) {
+    if (word === "") continue;
+    if (word.length <= width) {
+      place(word);
+      continue;
+    }
+    if (line !== "") {
+      lines.push(line);
+      line = "";
+    }
+    for (let i = 0; i < word.length; i += width) place(word.slice(i, i + width));
+  }
+  if (line !== "") lines.push(line);
+  return lines;
+}
+
+/**
+ * The arm-time configuration as a bordered box. Pure: the layout is computed on plain text
+ * and the escape codes are applied per segment afterwards, so stripping them yields exactly
+ * the `colored: false` rendering — color never moves a character. Colors: cyan frame, bold
+ * label column, dim list numbers.
+ */
+export function formatConfigArt(art: ConfigArt): string {
+  const labelWidth = Math.max(...["mode", "scope", "anchors", "thresholds", "timeouts", "questions"].map((l) => l.length));
+  const valueIndent = 2 + labelWidth + 2; // "│ " padding + label column + gap
+  const paint = (code: string, text: string): string =>
+    art.colored ? `\x1b[${code}m${text}\x1b[0m` : text;
+
+  type Segment = { text: string; color?: string };
+  type Row = {
+    indent: number;
+    label?: string;
+    prefix?: string;
+    text: string;
+    hang: number;
+    /** pre-aligned (the anchor table): never re-wrapped, so the columns stay columns */
+    raw?: boolean;
+  };
+  const rows: Row[] = [];
+  const field = (label: string, text: string): void => {
+    rows.push({ indent: 0, label, text, hang: 0 });
+  };
+  const sub = (text: string, hang = 0): void => {
+    rows.push({ indent: valueIndent, text, hang });
+  };
+
+  const two = (n: number): string => n.toFixed(2);
+  const anchorWidth = Math.max(...art.anchors.map((a) => a.cluster.length), 0);
+  const anchorRow = (a: ConfigArt["anchors"][number]): string =>
+    `${a.cluster.padEnd(anchorWidth)}  ${a.family}  ${a.examples} example${a.examples === 1 ? "" : "s"}`;
+
+  field("mode", art.mode);
+  field("scope", art.scope);
+  if (art.anchors.length === 0) field("anchors", "(none)");
+  else {
+    art.anchors.forEach((anchor, i) => {
+      rows.push({
+        indent: i === 0 ? 0 : valueIndent,
+        label: i === 0 ? "anchors" : undefined,
+        text: anchorRow(anchor),
+        hang: 0,
+        raw: true,
+      });
+    });
+  }
+  field(
+    "thresholds",
+    `τ pass ≥ ${two(art.thresholds.tauPass)} · τ block ≥ ${two(art.thresholds.tauBlock)}` +
+      ` · margin ≥ ${two(art.thresholds.margin)}`,
+  );
+  sub(
+    `judge allow ≥ ${two(art.thresholds.llmAllow)} · judge redirect ≤ ${two(art.thresholds.llmBlock)}`,
+  );
+  field("timeouts", `embed ${art.timeouts.embedMs}ms · decisions ${art.timeouts.decisionsMs}ms`);
+  if (art.questions.length === 0) field("questions", "(none)");
+  else {
+    art.questions.forEach((question, i) => {
+      const prefix = `${i + 1}. `;
+      rows.push({
+        indent: i === 0 ? 0 : valueIndent,
+        label: i === 0 ? "questions" : undefined,
+        prefix,
+        text: question,
+        hang: prefix.length,
+      });
+    });
+  }
+
+  const body: Segment[][] = [];
+  for (const row of rows) {
+    // the first line shares its width with the label column; continuations hang from the value
+    const contIndent = row.label === undefined ? row.indent + row.hang : valueIndent;
+    const firstWidth = CONFIG_BOX_INNER - 2 - row.indent - (row.label === undefined ? 0 : labelWidth + 2);
+    const avail = Math.min(firstWidth, CONFIG_BOX_INNER - 2 - contIndent);
+    const wrapped =
+      row.raw && row.text.length <= avail ? [row.text] : wrapWords(row.text, avail);
+    if (wrapped.length === 0) wrapped.push("");
+
+    const head: Segment[] = [];
+    if (row.indent > 0) head.push({ text: " ".repeat(row.indent) });
+    if (row.label !== undefined) head.push({ text: `${row.label.padEnd(labelWidth)}  `, color: "1" });
+    if (row.prefix !== undefined) head.push({ text: row.prefix, color: "2" });
+    head.push({ text: wrapped[0] });
+    body.push(head);
+    for (const chunk of wrapped.slice(1)) body.push([{ text: `${" ".repeat(contIndent)}${chunk}` }]);
+  }
+
+  const frame = (left: string, right: string, fill: string): string =>
+    paint("36", `${left}${fill}${right}`);
+  return [
+    frame("┌─", "┐", ` ${CONFIG_TITLE} ${"─".repeat(CONFIG_BOX_INNER - 3 - CONFIG_TITLE.length)}`),
+    ...body.map((segments) => {
+      const plain = segments.map((s) => s.text).join("");
+      const colored = segments
+        .map((s) => (s.color === undefined ? s.text : paint(s.color, s.text)))
+        .join("");
+      return `│ ${colored}${" ".repeat(Math.max(0, CONFIG_BOX_INNER - 2 - plain.length))} │`;
+    }),
+    frame("└", "┘", "─".repeat(CONFIG_BOX_INNER)),
+  ].join("\n");
+}
+
 export interface AsguardCheckInput {
   text: string;
   identityKey: string;
@@ -111,34 +266,35 @@ export function createAsguardFromPorts(deps: {
   if (opts.judgeBands?.block !== undefined) config.llmBlock = opts.judgeBands.block;
 
   // arm-time configuration printout: everything a maintainer needs to verify
-  // the guard is what they think it is. Anchor EXAMPLES are omitted (counts
-  // only) — they are operator-authored content, fine to show, but the summary
-  // stays compact.
+  // the guard is what they think it is, laid out instead of dumped. Anchor
+  // EXAMPLES are omitted (counts only) — they are operator-authored content,
+  // fine to show, but the summary stays compact. The machine-readable path is
+  // `wiring.config` (and the playground's `/export`), not this print.
   if (opts.printConfigOnArm !== false) {
+    // color rides the same stderr the logger writes to: only a real terminal
+    // gets escapes, and NO_COLOR (the de-facto no-color standard) turns them
+    // off even there.
+    const colored = process.stderr.isTTY === true && !process.env.NO_COLOR;
     logger.error(
-      "asguard effective configuration:\n" +
-        JSON.stringify(
-          {
-            mode,
-            scope: opts.scope,
-            anchors: Object.entries(opts.anchors).map(([cluster, g]) => ({
-              cluster,
-              family: g.family,
-              examples: g.examples.length,
-            })),
-            timeouts: { embedMs: config.timeoutEmbedMs, decisionsMs: config.timeoutDecisionsMs },
-            thresholds: {
-              tauPass: config.tauPass,
-              tauBlock: config.tauBlock,
-              margin: config.margin,
-              llmAllow: config.llmAllow,
-              llmBlock: config.llmBlock,
-            },
-            questions: config.questions,
-          },
-          null,
-          2,
-        ),
+      formatConfigArt({
+        mode,
+        scope: opts.scope,
+        anchors: Object.entries(opts.anchors).map(([cluster, group]) => ({
+          cluster,
+          family: group.family,
+          examples: group.examples.length,
+        })),
+        thresholds: {
+          tauPass: config.tauPass,
+          tauBlock: config.tauBlock,
+          margin: config.margin,
+          llmAllow: config.llmAllow,
+          llmBlock: config.llmBlock,
+        },
+        timeouts: { embedMs: config.timeoutEmbedMs, decisionsMs: config.timeoutDecisionsMs },
+        questions: config.questions,
+        colored,
+      }),
     );
   }
   if (opts.timeouts?.embedMs !== undefined) config.timeoutEmbedMs = opts.timeouts.embedMs;

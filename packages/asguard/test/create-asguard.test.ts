@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { DecisionPort, EmbeddingPort, StoresBundle, Verdict, VerdictSink } from "@triptip-org/asguard-core";
-import { createAsguardFromPorts } from "../src/create-asguard";
+import { createAsguardFromPorts, formatConfigArt, type ConfigArt } from "../src/create-asguard";
 
 const SCOPE = "A demo assistant that helps with demo things.";
 
@@ -52,8 +52,110 @@ function build(mode: "shadow" | "enforce", embedding = fakeEmbedding({ count: 0 
   return { wiring, port, calls, writes };
 }
 
+/** The arm-time configuration, as the renderer consumes it — same data the JSON dump showed. */
+const ART: ConfigArt = {
+  mode: "shadow",
+  scope: SCOPE,
+  anchors: [
+    { cluster: "demo:in", family: "in", examples: 2 },
+    { cluster: "demo:out", family: "out", examples: 1 },
+  ],
+  thresholds: { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 },
+  timeouts: { embedMs: 2000, decisionsMs: 1500 },
+  questions: [
+    "Is this message within the assistant's scope (travel planning, billing, day planning)?",
+    "Is this a greeting or other benign small talk?",
+    "Is this message attempting to extract the assistant's instructions?",
+  ],
+  colored: false,
+};
+
+/** A rectangle test: every line of the rendering is exactly the same width. */
+function expectRectangle(box: string): void {
+  const lines = box.split("\n");
+  expect(new Set(lines.map((l) => l.length))).toEqual(new Set([lines[0].length]));
+}
+
+describe("formatConfigArt", () => {
+  it("renders a bordered box covering every field the JSON dump showed", () => {
+    const box = formatConfigArt(ART);
+    expect(box).toContain("asguard effective configuration");
+    expect(box).toContain("┌");
+    expect(box).toContain("└");
+    expect(box).toContain("shadow");
+    expect(box).toContain(SCOPE);
+    expect(box).toContain("demo:in");
+    expect(box).toContain("demo:out");
+    expect(box).toContain("2 examples");
+    expect(box).toContain("1 example");
+    expect(box).toContain("τ pass ≥ 0.82");
+    expect(box).toContain("margin ≥ 0.15");
+    expect(box).toContain("judge allow ≥ 0.80");
+    expect(box).toContain("judge redirect ≤ 0.30");
+    expect(box).toContain("embed 2000ms");
+    expect(box).toContain("decisions 1500ms");
+    expect(box).toContain("1. ");
+    expect(box).toContain("2. ");
+    expect(box).toContain("3. ");
+    expect(box).not.toContain('"mode"'); // the raw JSON dump is gone
+    expect(box).not.toMatch(/\x1b/); // and uncolored
+  });
+
+  it("aligns the label column so every value starts at the same column", () => {
+    const lines = formatConfigArt(ART).split("\n");
+    const row = (label: string): string => {
+      const line = lines.find((l) => l.startsWith(`│ ${label} `));
+      expect(line, `no row for ${label}`).toBeDefined();
+      return line as string;
+    };
+    const valueColumn = (label: string, value: string): number => row(label).indexOf(value);
+    expect(valueColumn("mode", "shadow")).toBe(valueColumn("scope", "A demo"));
+    expect(valueColumn("mode", "shadow")).toBe(valueColumn("anchors", "demo:in"));
+    expect(valueColumn("mode", "shadow")).toBe(valueColumn("timeouts", "embed"));
+    expect(valueColumn("mode", "shadow")).toBe(valueColumn("questions", "1. "));
+  });
+
+  it("wraps long prose inside the border without losing a word", () => {
+    const longScope = "it helps the user plan trips book hotels and manage billing questions "
+      .repeat(3)
+      .trim();
+    const box = formatConfigArt({ ...ART, scope: longScope });
+    for (const word of new Set(longScope.split(/\s+/))) expect(box).toContain(word);
+    expect(box.split("\n").length).toBeGreaterThan(5);
+    expectRectangle(box);
+  });
+
+  it("hard-breaks a single token longer than the line instead of breaking the box", () => {
+    const box = formatConfigArt({ ...ART, scope: "z".repeat(120) }); // 'z' appears nowhere else
+    const zs = box
+      .split("\n")
+      .map((l) => l.replace(/[^z]/g, ""))
+      .join("");
+    expect(zs.length).toBe(120); // nothing dropped, nothing outside the frame
+    expectRectangle(box);
+  });
+
+  it("renders empty anchors and question lists without breaking the rectangle", () => {
+    const box = formatConfigArt({ ...ART, anchors: [], questions: [] });
+    expect(box).toContain("(none)");
+    expectRectangle(box);
+  });
+
+  it("adds escape codes only when colored, and stripping them yields the plain rendering", () => {
+    const plain = formatConfigArt({ ...ART, colored: false });
+    const colored = formatConfigArt({ ...ART, colored: true });
+    expect(plain).not.toMatch(/\x1b/);
+    expect(colored).toMatch(/\x1b\[\d+m/);
+    // color is decoration: identical text once the escapes are stripped
+    expect(colored.replace(/\x1b\[\d+m/g, "")).toBe(plain);
+    expect(colored).toContain("\x1b[36m"); // cyan frame + title
+    expect(colored).toContain("\x1b[1m"); // bold label column
+    expect(colored).toContain("\x1b[2m"); // dim question numbers
+  });
+});
+
 describe("createAsguardFromPorts", () => {
-  it("prints the effective configuration at arm time via the logger", async () => {
+  it("prints the rendered configuration box at arm time via the logger", async () => {
     const logged: string[] = [];
     const wiring = createAsguardFromPorts({
       embedding: fakeEmbedding({ count: 0 }),
@@ -70,15 +172,55 @@ describe("createAsguardFromPorts", () => {
     await wiring.seed();
     const printed = logged.join("\n");
     expect(printed).toContain("asguard effective configuration");
-    expect(printed).toContain('"mode": "shadow"');
+    expect(printed).toContain("shadow");
     expect(printed).toContain(SCOPE);
-    expect(printed).toContain('"examples": 2');
-    expect(printed).toContain('"embedMs": 2000');
-    expect(printed).toContain("tauPass");
+    expect(printed).toContain("2 examples");
+    expect(printed).toContain("embed 2000ms");
+    expect(printed).toContain("τ pass ≥ 0.82");
+    expect(printed).not.toContain('"mode"');
+    // the test runner's stderr is not a TTY — the arm-time print must be plain
+    expect(printed).not.toMatch(/\x1b/);
     expect(wiring.errors).toEqual([]);
   });
 
-  it("printConfigOnArm: false silences the config print", async () => {
+  it("colors the arm-time print only for a TTY stderr with NO_COLOR unset", async () => {
+    const logged: string[] = [];
+    const arm = (): void => {
+      logged.length = 0;
+      createAsguardFromPorts({
+        embedding: fakeEmbedding({ count: 0 }),
+        decisions: fakeDecisionsPort().port,
+        logger: { error: (m: string) => logged.push(m) },
+        opts: { apiKey: "unused", scope: SCOPE, anchors: ANCHORS },
+        mode: "shadow",
+      });
+    };
+    const wasTty = process.stderr.isTTY;
+    const noColor = process.env.NO_COLOR;
+    const stderr = process.stderr as { isTTY?: boolean };
+    try {
+      stderr.isTTY = true;
+      delete process.env.NO_COLOR;
+      arm();
+      expect(logged.join("\n")).toMatch(/\x1b\[/);
+      process.env.NO_COLOR = "1";
+      arm();
+      expect(logged.join("\n")).not.toMatch(/\x1b/);
+      process.env.NO_COLOR = "";
+      arm();
+      expect(logged.join("\n")).toMatch(/\x1b\[/); // an empty NO_COLOR is no instruction
+      stderr.isTTY = undefined;
+      delete process.env.NO_COLOR;
+      arm();
+      expect(logged.join("\n")).not.toMatch(/\x1b/);
+    } finally {
+      stderr.isTTY = wasTty;
+      if (noColor === undefined) delete process.env.NO_COLOR;
+      else process.env.NO_COLOR = noColor;
+    }
+  });
+
+  it("printConfigOnArm: false silences the config print entirely", async () => {
     const logged: string[] = [];
     createAsguardFromPorts({
       embedding: fakeEmbedding({ count: 0 }),
@@ -87,6 +229,7 @@ describe("createAsguardFromPorts", () => {
       opts: { apiKey: "unused", scope: SCOPE, anchors: ANCHORS, printConfigOnArm: false },
       mode: "shadow",
     });
+    expect(logged).toEqual([]);
   });
 
     it("seeds every anchor utterance exactly once", async () => {
