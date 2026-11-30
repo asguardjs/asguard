@@ -54,6 +54,12 @@ async function withFreshDb(
   await pgPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
   await pgPool.query(`CREATE DATABASE ${dbName}`);
   const pool = new Pool({ connectionString: withDb(PG_URL as string, dbName), statement_timeout: 5000 });
+  // The FORCE drop in the finally below terminates this pool's backends server-side
+  // (FATAL 57P01 ProcessInterrupts), and pg's end-handshake can still be in flight when
+  // it lands — pool.end() does not guarantee the socket is down. That termination noise
+  // is expected teardown, not a test failure: swallow it so it can never surface as an
+  // unhandled rejection (CI-flake class: one Node version wins the race, another loses).
+  pool.on("error", () => {});
   try {
     await fn(pool);
   } finally {
