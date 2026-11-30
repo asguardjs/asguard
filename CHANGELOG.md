@@ -28,6 +28,60 @@ version together (Monorepo-wide versions, semver).
   call arms the full cascade with Gemini providers, in-memory stores, console
   telemetry and shadow-mode defaults. Compose-your-own remains available via
   `@triptip-org/asguard-core`.
+- **`stores`** — optional per-field storage override on `createAsguard`
+  (`anchorStore` / `modeStore` / `driftStore` / `verdictSink`, e.g.
+  `createPgStores()` from `@triptip-org/asguard-storage-pg`). Unset fields
+  keep core's in-memory reference; anchors seed through whatever store is
+  wired.
+- **Durable playground state** — `npx asguard-playground --pg <url>` (or
+  `ASGUARD_PG_URL`) persists anchors, verdicts, drift and `/mode` flips through
+  the storage plugin; the banner names the backend, `--mock` wins, and a
+  database that is down falls back to in-memory with the banner saying so —
+  the REPL never refuses to boot over storage.
+
+### Added — `@triptip-org/asguard-core`
+
+- **`createMemoryStores(opts?)`** — the ONE canonical in-memory implementation of the four
+  storage ports, the reference every storage arm is measured against: dedupe-by-id upserts,
+  synthesized `anchor-N` ids (counting only the mints), strictly-expiring block windows,
+  default-mode fallback, and a quiet sink consumers compose on top of. `defaultMode` seeds
+  the fallback; `anchorFilter` narrows every load by corpus/model version.
+
+### Added — `@triptip-org/asguard-storage-pg`
+
+- **The first storage plugin**: Postgres/pgvector implementations of all four ports on four
+  tables (`asguard_anchors`, `asguard_agent_modes`, `asguard_drift`, `asguard_verdicts`),
+  behind one `createPgStores({ connectionString | pool })` factory — plus the exported schema
+  of record (the `*_DDL` statements and their provisioners) so a consumer embedding asguard
+  into its own migration system runs the exact DDL instead of a forked copy.
+- **Provisioning never aborts boot.** The DDL is idempotent and runs at construction; a
+  database that is down, mid-migration, or missing pgvector still yields the bundle,
+  `provision()` reports `{ ok: true } | { ok: false, error }` (never throws), and the stores
+  surface the real `AsguardPgError` per operation. Failure lines are silent unless a
+  `logger` is passed; `MISSING_CREDENTIALS` (no connection string) stays the one boot throw.
+  Pool ownership is one rule: a factory-built pool ends on `close()`, an injected pool is
+  never configured and never ended.
+- **Telemetry you can switch off.** `telemetry: false` withholds the verdicts ledger
+  entirely — no table, no index, and a quiet no-op sink rather than a thrower — but boot
+  still logs one line (when a `logger` is passed) that calibration data will not accumulate.
+  The ledger has no content column, so verdicts are analyzable without storing message text.
+  Retention is consumer-scheduled (`runRetention`, default 30 days, strictly `<`), carried by
+  the bundle and exposed standalone.
+- **Guards where correctness needs them, none where it would hurt.** The anchor path rejects
+  non-768-dim and non-unit vectors before any SQL (`DIMENSION_MISMATCH` / `NON_UNIT_VECTOR`,
+  and `anchorFilter` narrows loads by model/corpus version); the sink's embedding is ungated —
+  the `vector(768)` column is the dim check, non-normalized vectors store as-is, and
+  telemetry never blocks a verdict.
+- **The store contract suite** — `defineStoreContract` / `defineAnchorFilterContract`, the
+  port-behavior cases every storage arm must pass: dedupe-by-id upserts, synthesized ids and
+  their collision, modality filtering, mode fallback, block-window expiry, sink resolution.
+  The memory arm runs it green with no database; the pg arms register the same cases. Green
+  here is what makes a store drop-in interchangeable — and how a redis package would prove
+  itself.
+- **CI runs the pg suites for real.** Both workflows start a `pgvector/pgvector:pg16` service
+  container for the main suites and a plain `postgres:17` for the missing-extension
+  provisioning case (`ASGUARD_PG_NOEXT_URL`), so no pg case — including the extension-absent
+  one — is skipped in CI. Locally the suites skip loudly, printing the docker one-liner.
 
 ### Added — `@triptip-org/asguard-bench`
 

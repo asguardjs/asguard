@@ -11,12 +11,20 @@ import {
   importConfigFile,
   isDirectRun,
   mockPorts,
+  resolvePgUrl,
+  describePgUrl,
+  formatStorageLine,
+  openPgStores,
+  pgReason,
+  modeFlip,
+  type SessionState,
 } from "../src/playground.js";
-import { createAsguardFromPorts } from "../src/create-asguard.js";
+import { createAsguardFromPorts, type AsguardGuard } from "../src/create-asguard.js";
 import { writeFileSync, mkdtempSync, rmSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Verdict } from "@triptip-org/asguard-core";
+import { createMemoryStores, type LoggerPort, type Verdict } from "@triptip-org/asguard-core";
+import type { PgStores } from "@triptip-org/asguard-storage-pg";
 
 const verdictFixture: Verdict = {
   action: "allow",
@@ -235,6 +243,159 @@ describe("assistantSystemInstruction", () => {
     const prompt = assistantSystemInstruction(scope, "enforce");
     expect(prompt).toContain(scope);
     expect(prompt).toContain("staying strictly within this mission");
+  });
+});
+
+describe("resolvePgUrl", () => {
+  // the env param is Pick<ProcessEnv, "ASGUARD_PG_URL"> — present but unset
+  const noEnv = { ASGUARD_PG_URL: undefined };
+
+  it("no --pg and no env → undefined (in-memory, byte-identical boot)", () => {
+    expect(resolvePgUrl([], noEnv)).toBeUndefined();
+    expect(resolvePgUrl(["--mock", "--anchors", "./a.json"], noEnv)).toBeUndefined();
+  });
+
+  it("--pg <url> takes the flag value", () => {
+    expect(resolvePgUrl(["--pg", "postgres://a"], noEnv)).toEqual({ url: "postgres://a" });
+  });
+
+  it("bare --pg (value missing or another flag) falls back to the env URL", () => {
+    expect(resolvePgUrl(["--pg"], { ASGUARD_PG_URL: "postgres://e" })).toEqual({ url: "postgres://e" });
+    expect(resolvePgUrl(["--pg", "--mock"], { ASGUARD_PG_URL: "postgres://e" })).toEqual({ url: "postgres://e" });
+  });
+
+  it("bare --pg without env is a usage error naming --pg and ASGUARD_PG_URL", () => {
+    const r = resolvePgUrl(["--pg"], noEnv);
+    expect(r).toEqual({ error: expect.stringContaining("--pg") });
+    expect(r && "error" in r ? r.error : "").toContain("ASGUARD_PG_URL");
+  });
+
+  it("--pg <url> beats the env URL", () => {
+    expect(resolvePgUrl(["--pg", "postgres://a"], { ASGUARD_PG_URL: "postgres://e" })).toEqual({
+      url: "postgres://a",
+    });
+  });
+
+  it("the env URL alone opts in", () => {
+    expect(resolvePgUrl([], { ASGUARD_PG_URL: "postgres://e" })).toEqual({ url: "postgres://e" });
+  });
+});
+
+describe("describePgUrl", () => {
+  it("drops scheme and credentials: host + port + db", () => {
+    expect(describePgUrl("postgres://u:p@localhost:5432/triptip")).toBe("localhost:5432/triptip");
+  });
+
+  it("query params (sslmode on local runs) never reach the banner", () => {
+    expect(describePgUrl("postgres://u:p@localhost:5432/triptip?sslmode=disable")).toBe(
+      "localhost:5432/triptip",
+    );
+  });
+});
+
+describe("formatStorageLine", () => {
+  const url = "postgres://u:p@localhost:5432/triptip";
+
+  it("provisioned: names the backend, host and db", () => {
+    const line = formatStorageLine(url, true, false);
+    expect(line).toContain("postgres (localhost:5432/triptip)");
+    expect(line).toContain("provisioned");
+  });
+
+  it("fallback is honest: in-memory plus the error text", () => {
+    const line = formatStorageLine(url, false, true, "provisioning failed: connect ECONNREFUSED 127.0.0.1:5999");
+    expect(line).toContain("in-memory");
+    expect(line).toContain("connect ECONNREFUSED 127.0.0.1:5999");
+  });
+
+  it("stays one banner line with the banner indent", () => {
+    expect(formatStorageLine(url, true, false)).toMatch(/^ {2}storage: /);
+    const fell = formatStorageLine(url, false, true, "boom");
+    expect(fell).toMatch(/^ {2}storage: /);
+    expect(fell).not.toContain("\n");
+  });
+});
+
+describe("openPgStores", () => {
+  it("a dead database never refuses boot: undefined + ONE loud line naming the error", async () => {
+    const calls: [string, Record<string, unknown>?][] = [];
+    const logger: LoggerPort = { error: (message, meta) => calls.push([message, meta]) };
+    // refused port — deterministic, no DB needed (same endpoint the storage-pg suite pins)
+    const stores = await openPgStores("postgres://postgres:asguard@localhost:5999/nope", logger);
+    expect(stores).toBeUndefined();
+    const provisioning = calls.filter(([message]) => message.includes("provisioning"));
+    expect(provisioning).toHaveLength(1);
+    expect(provisioning[0][0]).toContain("in-memory"); // the fallback is stated, not implied
+    const reason = provisioning[0][1]?.error; // what the banner's fallback line will carry
+    expect(typeof reason).toBe("string");
+    expect((reason as string).length).toBeGreaterThan(0); // never empty parens in the banner
+  });
+});
+
+describe("pgReason", () => {
+  it("keeps pg's own message when it has one", () => {
+    expect(pgReason(new Error("connect ECONNREFUSED 127.0.0.1:5999"))).toContain("ECONNREFUSED");
+  });
+
+  it("rebuilds the blank AggregateError a dual-stack localhost refusal produces", () => {
+    // Node hands back one AggregateError per family, message "", the real cause in .errors[]
+    const agg = new AggregateError([Object.assign(new Error(""), { code: "ECONNREFUSED" })], "");
+    expect(pgReason(agg)).toBe("ECONNREFUSED");
+  });
+
+  it("never lets a blank provision error print empty parens", () => {
+    expect(pgReason("")).toBe("pg unreachable");
+    expect(pgReason(undefined)).toBe("pg unreachable");
+  });
+});
+
+describe("modeFlip", () => {
+  const sessionState = (stores?: PgStores): SessionState => ({
+    mode: "shadow",
+    scope: "demo",
+    anchors: {},
+    guard: undefined as unknown as AsguardGuard,
+    config: { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 },
+    verdicts: [],
+    stores,
+  });
+
+  it("persists the flip with set('playground', …) on the wired store, then rebuilds once", async () => {
+    const mem = createMemoryStores();
+    const sets: [string, string][] = [];
+    const bundle: PgStores = {
+      ...mem,
+      modeStore: {
+        resolve: (agent) => mem.modeStore.resolve(agent),
+        set: async (agent, mode) => {
+          sets.push([agent, mode]);
+          await mem.modeStore.set(agent, mode);
+        },
+      },
+      provision: async () => ({ ok: true }),
+      runRetention: async () => ({ deleted: 0 }),
+      close: async () => {},
+    };
+    const state = sessionState(bundle);
+    let rebuilds = 0;
+    await modeFlip(state, async () => {
+      rebuilds += 1;
+    }, "enforce");
+    expect(sets).toEqual([["playground", "enforce"]]);
+    expect(rebuilds).toBe(1);
+    expect(state.mode).toBe("enforce");
+    // durable in the store, not just on the state object — a restart would read this back
+    await expect(bundle.modeStore.resolve("playground")).resolves.toBe("enforce");
+  });
+
+  it("no pg wired: still flips and rebuilds — the store write is optional, the flip is not", async () => {
+    const state = sessionState();
+    let rebuilds = 0;
+    await modeFlip(state, async () => {
+      rebuilds += 1;
+    }, "enforce");
+    expect(state.mode).toBe("enforce");
+    expect(rebuilds).toBe(1);
   });
 });
 

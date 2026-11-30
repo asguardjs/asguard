@@ -1,0 +1,32 @@
+{
+  "name": "@triptip-org/asguard-storage-pg",
+  "version": "0.1.0",
+  "description": "Postgres/pgvector storage plugin for asguard — maps node-postgres onto asguard-core's storage ports",
+  "license": "MIT",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "publishConfig": {
+    "registry": "https://npm.pkg.github.com"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit"
+  },
+  "dependencies": {
+    "@triptip-org/asguard-core": "*",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "@types/pg": "^8",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

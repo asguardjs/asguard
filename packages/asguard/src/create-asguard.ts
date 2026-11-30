@@ -1,16 +1,15 @@
 import type {
-  AnchorRow,
-  AnchorStore,
   DecisionPort,
-  DriftStore,
   EmbeddingPort,
   LoggerPort,
   ModeStore,
+  StoresBundle,
   TopicGuardConfig,
   Verdict,
   VerdictSink,
 } from "@triptip-org/asguard-core";
 import {
+  createMemoryStores,
   createTopicGuard,
   DEFAULT_CONFIG,
   DecisionsLeg,
@@ -41,6 +40,12 @@ export interface AsguardOptions {
   judgeBands?: { allow?: number; block?: number };
   /** Logger for verdicts and fail-open notices. Defaults to console. */
   logger?: LoggerPort;
+  /**
+   * Storage to plug in, one field at a time — `anchorStore`, `modeStore`, `driftStore`,
+   * `verdictSink` (e.g. `createPgStores()` from @triptip-org/asguard-storage-pg). Unset
+   * fields keep core's in-memory reference stores: right for a shadow-mode start.
+   */
+  stores?: Partial<StoresBundle>;
   /** Provider call budgets in ms — defaults from core DEFAULT_CONFIG (300 embed / 1500 judge). */
   timeouts?: { embedMs?: number; decisionsMs?: number };
   /** Print the effective configuration at arm time via the logger. Default true. */
@@ -63,27 +68,13 @@ export interface AsguardGuard {
 export interface AsguardWiring {
   guard: AsguardGuard;
   config: TopicGuardConfig;
+  /** Live in-memory modes unless you injected your own: `set` flips a single agent at runtime. */
   modeStore: ModeStore;
+  /** Log wrapper around the wired verdict sink — every verdict is logged AND sunk. */
   sink: VerdictSink;
   /** Embeds the configured anchors once. createAsguard awaits this for you. */
   seed(): Promise<void>;
   errors: string[];
-}
-
-/** In-memory stores: right for shadow-mode start; swap via core ports later. */
-function memoryDriftStore(): DriftStore {
-  const streaks = new Map<string, number>();
-  const blocks = new Map<string, Date>();
-  return {
-    isBlocked: async (k) => (blocks.get(k)?.getTime() ?? 0) > Date.now(),
-    getStreak: async (k) => streaks.get(k) ?? 0,
-    setStreak: async (k, s) => {
-      streaks.set(k, s);
-    },
-    block: async (k, until) => {
-      blocks.set(k, until);
-    },
-  };
 }
 
 /**
@@ -96,6 +87,8 @@ export function createAsguardFromPorts(deps: {
   logger: LoggerPort;
   opts: AsguardOptions;
   mode: "shadow" | "enforce";
+  /** Per-field storage override — unset fields fall back to core's reference stores. */
+  stores?: Partial<StoresBundle>;
 }): AsguardWiring {
   const { embedding, decisions, logger, opts, mode } = deps;
   const errors: string[] = [];
@@ -156,41 +149,33 @@ export function createAsguardFromPorts(deps: {
   if (opts.judgeBands?.allow !== undefined) config.llmAllow = opts.judgeBands.allow;
   if (opts.judgeBands?.block !== undefined) config.llmBlock = opts.judgeBands.block;
 
-  const rows: AnchorRow[] = [];
-  const anchorStore: AnchorStore = {
-    load: async (modality) => rows.filter((r) => r.modality === modality),
-    upsert: async (row) => {
-      rows.push(row as AnchorRow);
-      return row as AnchorRow;
-    },
-    remove: async () => {},
+  // storage plugs in exactly like an LLM-vendor adapter does: whatever you pass wins its
+  // field, and the rest is core's in-memory reference (the mode store seeded with the
+  // creation mode, so `set` stays live for a runtime per-agent flip).
+  const bundle: StoresBundle = {
+    ...createMemoryStores({ defaultMode: mode }),
+    ...deps.stores,
   };
 
-  const modeStore: ModeStore = {
-    resolve: async () => mode,
-    set: async () => {
-      // the simple surface fixes the mode at creation; use core's ports
-      // directly when you need a runtime flip
-    },
-  };
-
+  // the log line is decoration on whatever sink is wired — both channels see every verdict.
   const sink: VerdictSink = {
     write: async (verdict) => {
       logger.error(
         `verdict ${verdict.agent} ${verdict.action} leg=${verdict.leg} flagged=${String(verdict.flagged)}`,
       );
+      await bundle.verdictSink.write(verdict);
     },
   };
 
-  const drift = new DriftTracker({ store: memoryDriftStore(), config });
+  const drift = new DriftTracker({ store: bundle.driftStore, config });
   const guard = createTopicGuard({
     legs: [
-      new EmbedTextLeg({ embedding, anchors: anchorStore, config, logger, familyOf }),
+      new EmbedTextLeg({ embedding, anchors: bundle.anchorStore, config, logger, familyOf }),
       new DecisionsLeg({ decisions, config, logger }),
     ],
     drift,
     sink,
-    modes: modeStore,
+    modes: bundle.modeStore,
     config,
     logger,
   });
@@ -208,7 +193,7 @@ export function createAsguardFromPorts(deps: {
           embedded.push({ utterance, ...(await embedding.embed(utterance, { modality: "text" })) });
         }
         for (const { utterance, vector, modelVersion } of embedded) {
-          await anchorStore.upsert({
+          await bundle.anchorStore.upsert({
             id: `${cluster}:${utterance}`,
             cluster,
             utterance,
@@ -244,7 +229,7 @@ export function createAsguardFromPorts(deps: {
     },
   };
 
-  return { guard: asguardGuard, config, modeStore, sink, seed, errors };
+  return { guard: asguardGuard, config, modeStore: bundle.modeStore, sink, seed, errors };
 }
 
 /**
@@ -258,6 +243,7 @@ export async function createAsguard(opts: AsguardOptions): Promise<AsguardGuard>
     logger: opts.logger ?? console,
     opts,
     mode: opts.mode ?? "shadow",
+    stores: opts.stores,
   });
   await wiring.seed();
   return wiring.guard;

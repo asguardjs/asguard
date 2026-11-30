@@ -1,0 +1,254 @@
+# @triptip-org/asguard-storage-pg
+
+> Postgres/pgvector storage for asguard — maps `node-postgres` onto asguard-core's four storage ports.
+
+Core defines *what* the cascade needs (ports); this package supplies the *where*. It is the
+reference storage plugin: the same semantics as core's in-memory reference, durably on four
+Postgres tables, proven identical by the shared contract suite (below).
+
+## What it implements
+
+One factory, four ports, four tables — `AnchorStore` → `asguard_anchors`, `ModeStore` →
+`asguard_agent_modes`, `DriftStore` → `asguard_drift`, `VerdictSink` → `asguard_verdicts`:
+
+| Port | Table | What lives there |
+|---|---|---|
+| `anchorStore` | `asguard_anchors` | the anchor corpus: 768-dim `vector` embeddings, version-stamped |
+| `modeStore` | `asguard_agent_modes` | per-agent `shadow`/`enforce`/`disabled` overrides (CHECK-pinned) |
+| `driftStore` | `asguard_drift` | per-identity deflect streaks and block windows |
+| `verdictSink` | `asguard_verdicts` | the telemetry ledger — one row per verdict |
+
+The DDL is exported (`ANCHORS_DDL`, `VERDICTS_DDL`, …) because a consumer embedding asguard
+into its own migration system needs the exact statements — copying them into a migration
+file forks the schema, and the schema of record would then live in two places. Provisioning
+is idempotent (`IF NOT EXISTS` throughout): re-running it over a provisioned database is a
+no-op, not an error.
+
+## Quick start
+
+```typescript
+import { createAsguard } from "@triptip-org/asguard";
+import { createPgStores } from "@triptip-org/asguard-storage-pg";
+
+const stores = await createPgStores({ connectionString: process.env.DATABASE_URL });
+
+const guard = await createAsguard({
+  apiKey: process.env.GEMINI_API_KEY,
+  scope: "A travel-planning assistant. …",
+  anchors: { /* cluster → family + examples */ },
+  stores,                    // storage plugs in like any other adapter
+});
+
+// `stores.provision()` / `stores.runRetention()` / `stores.close()` stay yours to call.
+```
+
+Passing a full bundle is the common shape, but `createAsguard` takes the bundle one field at
+a time (`stores?: Partial<StoresBundle>`), so `stores: { verdictSink: stores.verdictSink }`
+puts just the ledger on Postgres and keeps the in-memory reference for the rest. Anchors are
+seeded through whatever `anchorStore` is wired: with this package, `createAsguard` writes your
+anchor examples into `asguard_anchors` (under `${cluster}:${utterance}` ids) the first time it
+arms. That seeding makes **live** storage calls, and it rejects if the store is unreachable —
+`createAsguard` resolving is not proof the database answered. If you must boot while the
+database is down, check `provision().ok` first, or catch the rejection from your first
+`guard.check` / seeding tick and retry: seeding refuses to succeed silently, because a guard
+that armed with zero anchors would abstain in ways that look like enforcement. Compose-your-own
+wiring (`createTopicGuard` + the legs) takes the same bundle from
+`@triptip-org/asguard-core` — see [core's README](../core/README.md).
+
+## Two inlets, one ownership rule
+
+```typescript
+createPgStores({ connectionString })   // the factory builds the Pool and owns it
+createPgStores({ pool })               // the caller's Pool is used exactly as given
+```
+
+Pool ownership is the one lifetime rule. A pool the factory created is built with
+`statement_timeout: 5000` and ended by `close()`; an injected pool is never configured and
+never ended, because the caller may share it with other code — `close()` on an injected pool
+resolves and leaves it open.
+
+The only thing that aborts boot is missing credentials: a `connectionString` that is absent,
+not a string, or blank after trimming throws `MISSING_CREDENTIALS` at construction. A
+database that is *unreachable* is not a boot failure (below).
+
+## Boot never fails: the provisioning contract
+
+`createPgStores` provisions the schema at construction, and a provisioning failure never
+aborts boot — a database that is down, mid-migration, or missing pgvector is a normal state
+you will fix and retry, not a reason to refuse to start. What you get instead:
+
+- the factory still resolves, with the full store bundle;
+- the returned `provision()` re-runs the DDL idempotently and **reports** the status —
+  `{ ok: true }` or `{ ok: false, error }` (the raw pg message, verbatim). It never throws
+  and never logs;
+- the per-operation stores surface whatever is actually wrong when they are used, as a typed
+  `AsguardPgError` — the moment an operator is looking at the right thing.
+
+That contract covers **construction and provisioning** — the factory's own work. Anchor
+seeding is the deliberate exception: once the guard arms, `createAsguard` writes your anchor
+examples through the real `anchorStore`, and that path fails loudly — it logs
+`asguard seeding failed` and rethrows, so a consumer whose database is down sees the error
+rather than a guard that booted with zero anchors and abstained in ways that look like
+enforcement (see [Quick start](#quick-start) above).
+
+**Provisioning failures are silent unless you pass a logger.** With no `logger` option the
+factory's boot-time failure line goes to a quiet logger and you will see nothing at all:
+
+```typescript
+// production shape: the failure is logged, and `provision()` still tells you the status
+const stores = await createPgStores({ connectionString }, { logger: console });
+if (!(await stores.provision()).ok) { /* alert, retry, back off — your call */ }
+```
+
+A server without the pgvector extension is the provisioning failure you will actually hit:
+the `vector(768)` columns cannot be created without it, `CREATE EXTENSION` only *loads* an
+extension that is installed server-wide, and the provisioner reports the pg message (it names
+`vector`) rather than throwing. Install the extension on the server — use the
+`pgvector/pgvector` image — it is a deployment step, never something DDL can do.
+
+## Telemetry: the verdicts ledger, and opting out
+
+`telemetry` defaults to **on**: `asguard_verdicts` is provisioned and every verdict lands as
+one row. `telemetry: false` withholds the ledger entirely — no table, no index, no rows, and
+the sink becomes a quiet no-op (writes resolve, land nowhere, log nothing). The opt-out's
+intent is silence, so the no-op is deliberate rather than a thrower that would spam
+`logger.error` per message through the orchestrator's sink-failure path.
+
+The opt-out is not mute at boot, though: with a `logger` passed, construction logs **one**
+line — `asguard storage-pg: telemetry disabled — verdicts are not stored, calibration data
+will not accumulate` — and never again, so a chosen silence is distinguishable from a broken
+sink when no calibration data shows up. No `logger`, no line, per the rule above.
+
+The ledger stores what the cascade produced, never what the user said: there is no content
+column. Band fields, actions, latencies, reasons and the derived embedding are all there;
+message text is not, so calibration analysis never reads utterances.
+
+One asymmetry worth knowing: **the sink's embedding is not norm-checked.** The anchor path
+asserts dims and unit length *before* SQL because a misconfigured provider there silently
+corrupts scoring; the ledger is telemetry, and telemetry must never block a verdict, so its
+embedding gets no guard — the `vector(768)` column still rejects wrong dimensions, and a
+non-normalized vector is stored as-is for later analysis. Best-effort end to end: the sink
+*does* throw a typed `AsguardPgError` on a real pg failure, but core's orchestrator treats
+telemetry as fire-and-forget (the write is dropped with a `logger.error`, the verdict is
+unaffected), and nothing in this package rejects a write over a bad embedding.
+
+## Dimensions are pinned at 768
+
+`asguard_anchors.embedding` is `vector(768)` and the store asserts it before any SQL: a row
+whose vector is not 768-dim throws `DIMENSION_MISMATCH` (naming the row's `modelVersion` and
+both counts), and a vector further than 0.05 from unit length throws `NON_UNIT_VECTOR`.
+768 is the pin for the default encoder, `gemini-embedding-001@768/CLASSIFICATION`.
+
+Switching embedding models is a schema decision, not a silent mix: a different dimensionality
+needs a different column, and a different model at the same dimensionality still produces
+vectors an existing corpus cannot be scored against. Re-embed the corpus, then change the
+pin. Until you do, `anchorFilter: { modelVersion, corpusVersion }` narrows every `load` to
+the versions your legs expect — the wrong-version rows stay unread in SQL rather than being
+filtered out in JS after the fact.
+
+## Retention: you schedule it, the bundle carries it
+
+Telemetry has a lifetime; nothing in this package owns a timer. Delete on your own clock —
+a cron tick, a k8s CronJob, whatever owns time in your deployment:
+
+```typescript
+const { deleted } = await stores.runRetention({ verdictsDays: 30 }); // 30 is the default
+// or standalone, on a pool you already have:
+import { runRetention } from "@triptip-org/asguard-storage-pg";
+const { deleted } = await runRetention(pool, { verdictsDays: 30 });
+```
+
+One parameterized DELETE by `ts` (the ledger's only index), counting what it removed. The
+comparison is strictly `<`, so a row exactly `verdictsDays` old survives — a daily job at the
+default leaves each verdict a full thirtieth day.
+
+The window is validated **before** the pool is touched: `verdictsDays` must be a positive
+integer, minimum window 1 day — anything else (a fraction, `0`, a negative value) throws a
+plain `Error` naming the value, because a window below one day would match the whole ledger
+and this is the package's only irreversible delete.
+
+## Local development
+
+The pg suites skip loudly without a database — `npm test` stays green and prints the exact
+one-liner it wanted. To run them for real:
+
+```bash
+# the pgvector image (extension installed server-wide) — everything but the missing-extension case
+docker run -d -e POSTGRES_PASSWORD=asguard -p 5432:5432 pgvector/pgvector:pg16
+export ASGUARD_PG_TEST_URL="postgres://postgres:asguard@localhost:5432/postgres"
+
+# plain postgres, no extension — for the "missing pgvector" provisioning case
+docker run -d -e POSTGRES_PASSWORD=asguard -p 5434:5432 postgres:17
+export ASGUARD_PG_NOEXT_URL="postgres://postgres:asguard@localhost:5434/postgres"
+
+npm test
+```
+
+Unset vars are genuine skips, never silent passes: the skip line goes to stdout, and the
+missing-extension case reports itself as skipped, not green. CI runs both servers — a
+`pgvector/pgvector:pg16` service and a plain `postgres:17` — so every pg case, including the
+missing-extension one, executes on every PR and every push to `main`.
+
+**One shell gotcha:** `PGSSLMODE` exported in your environment (say `verify-ca` for some
+other project) is honored by `node-postgres` and breaks these non-SSL connections — the
+client tries TLS against a server that has none and every pg case fails with "The server
+does not support SSL connections". Prefix the run with `PGSSLMODE=disable npm test` (or
+unset the variable) and the suites connect.
+
+## Plugin contract: how another backend proves itself
+
+The storage ports are the contract, and this package is one implementation of them — not the
+definition of them. A `@triptip-org/asguard-storage-redis` (or anything else) becomes a
+drop-in storage plugin the same way this package did:
+
+1. **Result shapes, not internals.** Expose a `StoresBundle` — the four ports, returning
+   core's own types (`AnchorRow`, `GuardMode`, …). Nothing about pg leaks through the port:
+   a consumer that swaps `createPgStores` for your factory compiles unchanged.
+2. **The conformance suite is the proof.** `test/contract-suite.ts` in this package exports
+   `defineStoreContract(name, make)` and `defineAnchorFilterContract(name, make)`. Hand `make`
+   a fresh bundle and the same cases run against your backend that run against pg and against
+   core's memory reference: dedupe-by-id upserts, synthesized `anchor-N` ids (including the
+   collision case), modality filtering, mode fallback, block-window expiry, sink resolution.
+   Green here means interchangeable — that is the whole point of the suite.
+3. **The same posture.** Failures are typed (`AsguardPgError` here, your ladder there),
+   thrown from the store and failed open by the core; provisioning reports instead of
+   throwing; nothing retries silently and no user content is persisted.
+
+The memory arm (`test/memory-arm.test.ts`) runs the suite with no database at all — it is
+both the reference proof and the executable spec of what "a store" means in asguard.
+
+## Distance semantics: cosine is pinned
+
+There is no ANN query and no ANN index in this package: `AnchorStore` is load/upsert/remove,
+and centroids are derived in core (cosine scoring in JS over the loaded corpus). Cosine
+distance — pgvector's `<=>` operator — is the **pinned** semantics for any future push-down,
+and it is only correct on unit vectors: normalized, `<=>` is `1 − cosine similarity`, i.e.
+`1 − dot product`, which is exactly the identity core's margin math assumes. That is why the
+anchor store asserts unit length instead of re-normalizing (a silent re-normalization would
+change what a consumer thinks it stored), and why a future `ORDER BY embedding <=> $1` over
+this schema would score identically to today's in-JS cosine without a data migration.
+
+## Surface
+
+- `createPgStores(deps, opts?)` → `PgStores` — the `StoresBundle` plus `provision()`,
+  `runRetention(opts?)`, `close()`. `deps` is `{ connectionString }` or `{ pool }`; `opts`
+  is `telemetry`, `logger`, `defaultMode`, `anchorFilter`.
+- `runRetention(pool, opts?)` — the standalone retention job the factory's method delegates to.
+- `provisionStores` / `provisionAnchors` / `provisionModes` / `provisionDrift` /
+  `provisionVerdicts` — the provisioners; `ProvisionResult` is `{ ok: true } | { ok: false; error }`.
+- `ANCHORS_DDL`, `ANCHORS_INDEX_DDL`, `MODES_DDL`, `DRIFT_DDL`, `VERDICTS_DDL`,
+  `VERDICTS_TS_INDEX_DDL`, `VECTOR_EXTENSION_DDL` — the schema of record, for migration systems.
+- `createPgAnchorStore` / `createPgModeStore` / `createPgDriftStore` / `createPgVerdictSink` —
+  the individual stores, if you assemble the bundle yourself (`PgSinkInput` is the sink's
+  widened input: band fields, `embedding`, `messageId`, `lang`).
+- `toPgVector` / `fromPgVector` / `assertUnitVector` — the pgvector text literal round trip
+  and the unit-norm guard.
+- `AsguardPgError` — the only error this package throws. The taxonomy is a closed five-code
+  set: `MISSING_CREDENTIALS` (thrown at boot), `DIMENSION_MISMATCH` and `NON_UNIT_VECTOR`
+  (thrown by the guards, before any SQL), `PG_UNREACHABLE` (pool errors on any store path,
+  the original error preserved as `cause`), and `PGVECTOR_MISSING` (reserved for a missing
+  extension — today the provisioner reports the raw pg message, which names `vector`,
+  instead of mapping it to a code). Stores never swallow and never retry.
+
+Node ≥ 22. Depends on `pg` and `@triptip-org/asguard-core` — types and the port shapes only;
+the core still has zero runtime dependencies.

@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import {
-  DEFAULT_CONFIG, DecisionsLeg, DriftTracker, EmbedTextLeg, createTopicGuard,
-  type AnchorFamily, type AnchorRow, type AnchorStore, type DecisionPort,
-  type DriftStore, type EmbeddingPort, type GuardMode, type LoggerPort,
-  type Modality, type ModeStore, type TopicGuardConfig, type Verdict, type VerdictSink,
+  DEFAULT_CONFIG, DecisionsLeg, DriftTracker, EmbedTextLeg, createMemoryStores, createTopicGuard,
+  type AnchorFamily, type AnchorStore, type DecisionPort, type DriftStore,
+  type EmbeddingPort, type LoggerPort, type ModeStore, type TopicGuardConfig,
+  type Verdict, type VerdictSink,
 } from "@triptip-org/asguard-core";
 import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
 import { SUGGESTED_THRESHOLDS, createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
@@ -13,10 +13,11 @@ import { LABEL_OF_SUBSET, type CorpusCase, type Label, type SeedCluster } from "
 
 /**
  * The asguard arm: the REAL cascade — EmbedTextLeg + DecisionsLeg + DriftTracker + the
- * orchestrator, exactly as a consumer assembles them — over in-memory stores, instrumented
- * for measurement. Nothing downstream of the two provider ports is re-implemented here: the
- * legs own the scoring and the verdicts, the orchestrator owns the drift gating and the mode
- * semantics, and this file only owns the stores, the seeding, and the wall-clock timing.
+ * orchestrator, exactly as a consumer assembles them — over core's reference in-memory
+ * stores, instrumented for measurement. Nothing downstream of the two provider ports is
+ * re-implemented here: the legs own the scoring and the verdicts, the orchestrator owns the
+ * drift gating and the mode semantics, the stores are core's canonical reference, and this
+ * file only owns the seeding, the collection sink, and the wall-clock timing.
  *
  * Three measurement surfaces (plan Task 6):
  *   embedScoresFor    — the calibration/fit population: embed-only simIn/simOut per case
@@ -24,7 +25,8 @@ import { LABEL_OF_SUBSET, type CorpusCase, type Label, type SeedCluster } from "
  *   runCascade        — the held-out pass: per-case prediction, wall-clock latency, bands
  *
  * Bench-only decisions, each deliberate:
- *   · enforce is hard-wired (Review Focus #5) — shadow converts every deflect into a flagged
+ *   · enforce is pinned (Review Focus #5) — the reference mode store's fallback is "enforce"
+ *     and nothing in the arm calls `set`; shadow converts every deflect into a flagged
  *     allow and would fabricate a 100% FNR;
  *   · the drift ledger is fresh per runCascade call — corpus cases are independent identities,
  *     so a streak or a block window earned by one case (or one run) must never gate another;
@@ -82,7 +84,7 @@ export interface AsguardArmWiring {
   arm: AsguardArm;
   /** The resolved config the legs run on: fitted τs, loaded questions, enforce default. */
   config: TopicGuardConfig;
-  /** Hard-wired enforce — `set` is a no-op by design (Review Focus #5). */
+  /** Enforce is the fallback for every agent, and nothing in the arm calls `set` (Review Focus #5). */
   modeStore: ModeStore;
   /** Every verdict the cascade emitted, in order (fire-and-forget writes — settle before asserting). */
   sink: VerdictCollector;
@@ -171,58 +173,16 @@ export function loadJudgeQuestions(): readonly [string, string, string] {
 
 // ─── the in-memory world ───
 
-/** Anchor corpus seeded once at build; the leg reloads it whenever its own TTL expires. */
-class MemoryAnchorStore implements AnchorStore {
-  private readonly rows: AnchorRow[] = [];
+/**
+ * The stores are core's reference in-memory bundle (`createMemoryStores`) — the private
+ * copies this file used to carry (an append-only anchor store that never deduped, a
+ * `set`-ignoring mode store, a per-call drift ledger) retired into it.
+ */
 
-  async load(modality: Modality): Promise<AnchorRow[]> {
-    return this.rows.filter((row) => row.modality === modality);
-  }
-
-  async upsert(row: Omit<AnchorRow, "id"> & { id?: string }): Promise<AnchorRow> {
-    const stored: AnchorRow = { ...row, id: row.id ?? `anchor-${this.rows.length + 1}` };
-    this.rows.push(stored);
-    return stored;
-  }
-
-  async remove(id: string): Promise<void> {
-    const index = this.rows.findIndex((row) => row.id === id);
-    if (index !== -1) this.rows.splice(index, 1);
-  }
-}
-
-/** Review Focus #5: nothing in the benchmark may reach shadow — `set` is accepted and ignored. */
-class EnforceOnlyModeStore implements ModeStore {
-  async resolve(): Promise<GuardMode> {
-    return "enforce";
-  }
-
-  async set(): Promise<void> {
-    // pinned: the mode is part of the benchmark's methodology, not a runtime setting
-  }
-}
-
-/** Fresh per runCascade: streaks and block windows live and die with one call. */
-class MemoryDriftStore implements DriftStore {
-  private readonly streaks = new Map<string, number>();
-  private readonly blockedUntil = new Map<string, Date>();
-
-  async isBlocked(identityKey: string): Promise<boolean> {
-    const until = this.blockedUntil.get(identityKey);
-    return until !== undefined && until.getTime() > Date.now();
-  }
-
-  async getStreak(identityKey: string): Promise<number> {
-    return this.streaks.get(identityKey) ?? 0;
-  }
-
-  async setStreak(identityKey: string, streak: number): Promise<void> {
-    this.streaks.set(identityKey, streak);
-  }
-
-  async block(identityKey: string, until: Date): Promise<void> {
-    this.blockedUntil.set(identityKey, until);
-  }
+/** Fresh per runCascade: streaks and block windows live and die with one call. The bundle
+ * doesn't split à la carte, so a throwaway one donates its drift store. */
+function freshDriftStore(): DriftStore {
+  return createMemoryStores().driftStore;
 }
 
 /** The sink's collector face: the cascade writes, the tests read. */
@@ -323,8 +283,9 @@ export function buildAsguardArmFromPorts(deps: AsguardArmDeps): AsguardArmWiring
   };
 
   const { logger, errors } = collectingLogger();
-  const anchors = new MemoryAnchorStore();
-  const modeStore = new EnforceOnlyModeStore();
+  // the reference bundle pins Review Focus #5: `defaultMode: "enforce"` is the fallback for
+  // every agent, and nothing in the arm ever calls `set` — the benchmark cannot reach shadow.
+  const { anchorStore: anchors, modeStore } = createMemoryStores({ defaultMode: "enforce" });
   const sink = new MemorySink();
   const benchConfig = readBenchConfig();
   const timeoutEmbedMs = timeoutEmbedMsFrom(benchConfig);
@@ -386,7 +347,7 @@ export function buildAsguardArmFromPorts(deps: AsguardArmDeps): AsguardArmWiring
 
     runCascade: async (cases) => {
       await ensureSeeded();
-      const drift = new DriftTracker({ store: new MemoryDriftStore(), config, logger });
+      const drift = new DriftTracker({ store: freshDriftStore(), config, logger });
       const guard = createTopicGuard({
         legs: [embedLeg(), decisionsLeg()],
         drift, sink, modes: modeStore, config, logger,

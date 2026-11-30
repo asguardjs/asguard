@@ -332,13 +332,19 @@ describe("runCascade — verdict mapping", () => {
 });
 
 describe("runCascade — enforce is hard-wired (Review Focus #5)", () => {
-  it("resolves enforce for every agent, even after a case tries to set shadow", async () => {
+  // the reference mode store honors `set` (canonical semantics), so the pin lives in the
+  // wiring: "enforce" is the fallback for every agent and no arm code path ever calls `set`
+  // — a full cascade run leaves it untouched.
+  it("resolves enforce for every agent, and a cascade run never flips it into shadow", async () => {
     const { wiring } = world();
-
-    await wiring.modeStore.set("asguard-bench", "shadow");
 
     await expect(wiring.modeStore.resolve("asguard-bench")).resolves.toBe("enforce");
     await expect(wiring.modeStore.resolve("any-agent-at-all")).resolves.toBe("enforce");
+
+    await wiring.arm.runCascade([POEM]);
+    await settle();
+
+    await expect(wiring.modeStore.resolve("asguard-bench")).resolves.toBe("enforce");
   });
 
   it("a deflection lands as out, unconverted — shadow would have reported allow + flagged", async () => {
