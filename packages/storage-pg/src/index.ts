@@ -2,7 +2,7 @@
 // round trip), the storage error, the schema of record (its DDL and the provisioners that
 // run it), and the store factory. The DDL strings are exported because a consumer embedding
 // asguard into its own migration system needs the exact statements — copying them here would
-// fork the schema. The verdict sink lands in a later task behind the same slot.
+// fork the schema. All four stores are pg now, the verdict sink included.
 
 export { AsguardPgError } from "./error";
 export { assertUnitVector, fromPgVector, toPgVector } from "./serialize";
@@ -15,4 +15,5 @@ export {
 export { createPgAnchorStore, type PgAnchorStoreOpts } from "./pg-anchor-store";
 export { createPgDriftStore } from "./pg-drift-store";
 export { createPgModeStore, type PgModeStoreOpts } from "./pg-mode-store";
+export { createPgVerdictSink, type PgSinkInput } from "./pg-verdict-sink";
 export { createPgStores, type PgDeps, type PgStores, type PgStoresOpts } from "./create-pg-stores";

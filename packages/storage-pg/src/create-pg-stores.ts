@@ -1,11 +1,12 @@
 import { Pool } from "pg";
-import {
-  createMemoryStores, type AnchorFilter, type GuardMode, type LoggerPort, type StoresBundle,
+import type {
+  AnchorFilter, GuardMode, LoggerPort, StoresBundle, VerdictSink,
 } from "@triptip-org/asguard-core";
 import { AsguardPgError } from "./error";
 import { createPgAnchorStore } from "./pg-anchor-store";
 import { createPgDriftStore } from "./pg-drift-store";
 import { createPgModeStore } from "./pg-mode-store";
+import { createPgVerdictSink } from "./pg-verdict-sink";
 import { provisionStores, type ProvisionResult } from "./schema";
 
 /**
@@ -48,6 +49,14 @@ export interface PgStores extends StoresBundle {
 /** When no logger arrives, provisioning failures stay silent — the boot contract holds. */
 const QUIET_LOGGER: LoggerPort = { error: () => {} };
 
+/**
+ * The sink telemetry:false ships: writes resolve and land nowhere, logging nothing per write.
+ * It is quiet by design rather than by accident — the ledger it would feed is exactly what
+ * `telemetry: false` withholds, so a write must not fail and must not complain about a table
+ * that was deliberately never created.
+ */
+const QUIET_SINK: VerdictSink = { write: async () => {} };
+
 const PROVISION_FAILED =
   "asguard storage-pg: provisioning failed — stores will throw per operation";
 
@@ -73,17 +82,15 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
 
   const telemetry = opts.telemetry !== false;
 
-  // The verdict sink is the last interim memory reference (Task 8). Shipping it keeps the
-  // bundle complete (and the factory honest about it) from Task 4 onward, so wiring code
-  // that consumes a PgStores compiles unchanged; anchors are real pg as of Task 7, modes
-  // and drift as of Task 6.
-  const interim: StoresBundle = createMemoryStores();
-
+  // Fully pg: every store in the bundle is a real pg store, and nothing here falls back to a
+  // memory reference. `telemetry: false` is the one exception, and it withholds the sink
+  // rather than substituting another writer — the ledger is not provisioned, so its sink is
+  // the quiet no-op (writes resolve, land nowhere, log nothing).
   const stores: PgStores = {
-    ...interim,
     anchorStore: createPgAnchorStore(pool, { anchorFilter: opts.anchorFilter }),
     modeStore: createPgModeStore(pool, { defaultMode: opts.defaultMode }),
     driftStore: createPgDriftStore(pool),
+    verdictSink: telemetry ? createPgVerdictSink(pool) : QUIET_SINK,
     provision: () => provisionStores(pool, { telemetry }),
     runRetention: async () => ({ deleted: 0 }),
     close: async () => {
