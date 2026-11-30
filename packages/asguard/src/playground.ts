@@ -141,6 +141,50 @@ export function assistantSystemInstruction(
   );
 }
 
+/**
+ * Where the playground's state lives: `--pg <url>` opts in, `ASGUARD_PG_URL`
+ * does the same by itself, and the flag beats the env when both are set.
+ * `undefined` means "no pg requested" — in-memory, boot identical to today.
+ * `--pg` with no usable value (nothing after it, or another flag) falls back to
+ * the env; with neither source it's a usage error, never a silent memory run.
+ */
+export function resolvePgUrl(
+  argv: string[],
+  env: Pick<NodeJS.ProcessEnv, "ASGUARD_PG_URL">,
+): { url: string } | { error: string } | undefined {
+  const envUrl = env.ASGUARD_PG_URL;
+  const flagIdx = argv.indexOf("--pg");
+  if (flagIdx < 0) return envUrl ? { url: envUrl } : undefined;
+  const value = argv[flagIdx + 1];
+  if (value !== undefined && !value.startsWith("--")) return { url: value };
+  if (envUrl) return { url: envUrl };
+  return {
+    error: "--pg needs a connection string: pass --pg postgres://… or set ASGUARD_PG_URL",
+  };
+}
+
+/** Banner-safe pg descriptor: scheme and credentials stay out, query too. */
+export function describePgUrl(url: string): string {
+  const parsed = new URL(url);
+  const db = parsed.pathname.replace(/^\//, "");
+  return db ? `${parsed.host}/${db}` : parsed.host;
+}
+
+/** The banner's `storage:` line — honest about the in-memory fallback. */
+export function formatStorageLine(
+  url: string,
+  provisioned: boolean,
+  fellBack: boolean,
+  error?: string,
+): string {
+  if (provisioned && !fellBack) {
+    // a fallback is authoritative — pg did not come up, so never claim provisioned
+    return `  storage: postgres (${describePgUrl(url)}) — provisioned`;
+  }
+  const why = fellBack && error ? ` (${error})` : "";
+  return `  storage: in-memory${why}`;
+}
+
 /** Drift semantics replayed over a session: allow resets, 3 redirects block. */
 export function driftProjection(
   actions: ("allow" | "redirect" | "block")[],

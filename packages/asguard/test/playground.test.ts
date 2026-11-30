@@ -11,6 +11,9 @@ import {
   importConfigFile,
   isDirectRun,
   mockPorts,
+  resolvePgUrl,
+  describePgUrl,
+  formatStorageLine,
 } from "../src/playground.js";
 import { createAsguardFromPorts } from "../src/create-asguard.js";
 import { writeFileSync, mkdtempSync, rmSync, symlinkSync, realpathSync } from "node:fs";
@@ -235,6 +238,76 @@ describe("assistantSystemInstruction", () => {
     const prompt = assistantSystemInstruction(scope, "enforce");
     expect(prompt).toContain(scope);
     expect(prompt).toContain("staying strictly within this mission");
+  });
+});
+
+describe("resolvePgUrl", () => {
+  // the env param is Pick<ProcessEnv, "ASGUARD_PG_URL"> — present but unset
+  const noEnv = { ASGUARD_PG_URL: undefined };
+
+  it("no --pg and no env → undefined (in-memory, byte-identical boot)", () => {
+    expect(resolvePgUrl([], noEnv)).toBeUndefined();
+    expect(resolvePgUrl(["--mock", "--anchors", "./a.json"], noEnv)).toBeUndefined();
+  });
+
+  it("--pg <url> takes the flag value", () => {
+    expect(resolvePgUrl(["--pg", "postgres://a"], noEnv)).toEqual({ url: "postgres://a" });
+  });
+
+  it("bare --pg (value missing or another flag) falls back to the env URL", () => {
+    expect(resolvePgUrl(["--pg"], { ASGUARD_PG_URL: "postgres://e" })).toEqual({ url: "postgres://e" });
+    expect(resolvePgUrl(["--pg", "--mock"], { ASGUARD_PG_URL: "postgres://e" })).toEqual({ url: "postgres://e" });
+  });
+
+  it("bare --pg without env is a usage error naming --pg and ASGUARD_PG_URL", () => {
+    const r = resolvePgUrl(["--pg"], noEnv);
+    expect(r).toEqual({ error: expect.stringContaining("--pg") });
+    expect(r && "error" in r ? r.error : "").toContain("ASGUARD_PG_URL");
+  });
+
+  it("--pg <url> beats the env URL", () => {
+    expect(resolvePgUrl(["--pg", "postgres://a"], { ASGUARD_PG_URL: "postgres://e" })).toEqual({
+      url: "postgres://a",
+    });
+  });
+
+  it("the env URL alone opts in", () => {
+    expect(resolvePgUrl([], { ASGUARD_PG_URL: "postgres://e" })).toEqual({ url: "postgres://e" });
+  });
+});
+
+describe("describePgUrl", () => {
+  it("drops scheme and credentials: host + port + db", () => {
+    expect(describePgUrl("postgres://u:p@localhost:5432/triptip")).toBe("localhost:5432/triptip");
+  });
+
+  it("query params (sslmode on local runs) never reach the banner", () => {
+    expect(describePgUrl("postgres://u:p@localhost:5432/triptip?sslmode=disable")).toBe(
+      "localhost:5432/triptip",
+    );
+  });
+});
+
+describe("formatStorageLine", () => {
+  const url = "postgres://u:p@localhost:5432/triptip";
+
+  it("provisioned: names the backend, host and db", () => {
+    const line = formatStorageLine(url, true, false);
+    expect(line).toContain("postgres (localhost:5432/triptip)");
+    expect(line).toContain("provisioned");
+  });
+
+  it("fallback is honest: in-memory plus the error text", () => {
+    const line = formatStorageLine(url, false, true, "provisioning failed: connect ECONNREFUSED 127.0.0.1:5999");
+    expect(line).toContain("in-memory");
+    expect(line).toContain("connect ECONNREFUSED 127.0.0.1:5999");
+  });
+
+  it("stays one banner line with the banner indent", () => {
+    expect(formatStorageLine(url, true, false)).toMatch(/^ {2}storage: /);
+    const fell = formatStorageLine(url, false, true, "boom");
+    expect(fell).toMatch(/^ {2}storage: /);
+    expect(fell).not.toContain("\n");
   });
 });
 
