@@ -78,6 +78,75 @@ describe("createMemoryStores", () => {
     });
   });
 
+  describe("anchorStore.removeByPack", () => {
+    it("removes ALL of a pack's rows by default, across versions", async () => {
+      const { anchorStore } = createMemoryStores();
+      await anchorStore.upsert({ ...row(), id: "travel:trip_planning:paris", packId: "travel", packVersion: "0.3.0" });
+      await anchorStore.upsert({ ...row(), id: "travel:trip_planning:rome", packId: "travel", packVersion: "0.4.0" });
+      await anchorStore.upsert({ ...row(), id: "generic:greetings:hello", packId: "generic", packVersion: "1.0.0" });
+      await anchorStore.upsert({ ...row(), id: "in-scope:travel:my trips" });
+
+      await anchorStore.removeByPack("travel");
+
+      const rows = await anchorStore.load("text");
+      expect(rows.map((r) => r.id).sort()).toEqual(["generic:greetings:hello", "in-scope:travel:my trips"]);
+    });
+
+    it("keepVersion spares only that version — other versions and version-less pack rows go", async () => {
+      const { anchorStore } = createMemoryStores();
+      await anchorStore.upsert({ ...row(), id: "travel:kept", packId: "travel", packVersion: "0.3.0" });
+      await anchorStore.upsert({ ...row(), id: "travel:stale", packId: "travel", packVersion: "0.2.0" });
+      await anchorStore.upsert({ ...row(), id: "travel:unversioned", packId: "travel" });
+      await anchorStore.upsert({ ...row(), id: "in-scope:travel:my trips" });
+
+      await anchorStore.removeByPack("travel", { keepVersion: "0.3.0" });
+
+      const rows = await anchorStore.load("text");
+      expect(rows.map((r) => r.id).sort()).toEqual(["in-scope:travel:my trips", "travel:kept"]);
+    });
+
+    it("a row without provenance survives removeByPack — the consumer-local guarantee", async () => {
+      const { anchorStore } = createMemoryStores();
+      await anchorStore.upsert({ ...row(), id: "in-scope:travel:my trips" });
+
+      await anchorStore.removeByPack("anything");
+
+      const rows = await anchorStore.load("text");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].id).toBe("in-scope:travel:my trips");
+    });
+
+    it("removeByPack on a pack that never landed resolves without touching anything", async () => {
+      const { anchorStore } = createMemoryStores();
+      await anchorStore.upsert({ ...row(), id: "in-scope:travel:my trips" });
+      await expect(anchorStore.removeByPack("absent")).resolves.toBeUndefined();
+      expect(await anchorStore.load("text")).toHaveLength(1);
+    });
+  });
+
+  describe("anchorStore pack provenance", () => {
+    it("provenance fields round-trip through upsert and load", async () => {
+      const { anchorStore } = createMemoryStores();
+      const stored = await anchorStore.upsert({
+        ...row(), id: "travel:trip_planning:paris", packId: "travel", packVersion: "0.3.0",
+      });
+      expect(stored.packId).toBe("travel");
+      expect(stored.packVersion).toBe("0.3.0");
+
+      const rows = await anchorStore.load("text");
+      expect(rows).toHaveLength(1);
+      expect(rows[0].packId).toBe("travel");
+      expect(rows[0].packVersion).toBe("0.3.0");
+    });
+
+    it("an upsert without provenance stays provenance-free", async () => {
+      const { anchorStore } = createMemoryStores();
+      const stored = await anchorStore.upsert({ ...row(), id: "in-scope:travel:my trips" });
+      expect("packId" in stored).toBe(false);
+      expect("packVersion" in stored).toBe(false);
+    });
+  });
+
   describe("modeStore", () => {
     it("mode resolve falls back to defaultMode", async () => {
       expect(await createMemoryStores().modeStore.resolve("unknown_agent")).toBe("shadow");
