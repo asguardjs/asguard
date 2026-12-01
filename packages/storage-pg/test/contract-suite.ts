@@ -160,6 +160,92 @@ export function defineStoreContract(name: string, make: () => Promise<StoresBund
         await stores.anchorStore.remove(id);
         expect(await rowsById(stores, id)).toHaveLength(0);
       });
+
+      it("removeByPack removes all rows of that pack and nothing else", async () => {
+        const pack = "contract:packs:sweep";
+        const otherPack = "contract:packs:sweep-other";
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/sweep-v1", {
+            id: "contract:anchors:sweep-v1", packId: pack, packVersion: "v1",
+          }),
+        );
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/sweep-v2", {
+            id: "contract:anchors:sweep-v2", packId: pack, packVersion: "v2",
+          }),
+        );
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/sweep-other", { id: "contract:anchors:sweep-other", packId: otherPack }),
+        );
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/sweep-local", { id: "contract:anchors:sweep-local" }),
+        );
+        await stores.anchorStore.removeByPack(pack);
+        // every row of the swept pack is gone — both versions of it
+        expect(await rowsById(stores, "contract:anchors:sweep-v1")).toHaveLength(0);
+        expect(await rowsById(stores, "contract:anchors:sweep-v2")).toHaveLength(0);
+        // nothing else moved: another pack's row and a local row both survive
+        expect(await rowsById(stores, "contract:anchors:sweep-other")).toHaveLength(1);
+        expect(await rowsById(stores, "contract:anchors:sweep-local")).toHaveLength(1);
+      });
+
+      it("keepVersion spares only the current version", async () => {
+        const pack = "contract:packs:reseed";
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/reseed-cur", {
+            id: "contract:anchors:reseed-cur", packId: pack, packVersion: "v2",
+          }),
+        );
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/reseed-old", {
+            id: "contract:anchors:reseed-old", packId: pack, packVersion: "v1",
+          }),
+        );
+        // the pack's version-less rows are NOT spared: a versioned re-seed stays idempotent
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/reseed-nv", { id: "contract:anchors:reseed-nv", packId: pack }),
+        );
+        await stores.anchorStore.removeByPack(pack, { keepVersion: "v2" });
+        expect(await rowsById(stores, "contract:anchors:reseed-cur")).toHaveLength(1);
+        expect(await rowsById(stores, "contract:anchors:reseed-old")).toHaveLength(0);
+        expect(await rowsById(stores, "contract:anchors:reseed-nv")).toHaveLength(0);
+      });
+
+      it("a local row (no provenance) survives removeByPack", async () => {
+        const localId = "contract:anchors:local-survivor";
+        await stores.anchorStore.upsert(anchorRow("contract/anchors/local-survivor", { id: localId }));
+        // the sweep must actually run over its own pack here — otherwise the survival below
+        // would pass vacuously against a no-op implementation
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/local-target", {
+            id: "contract:anchors:local-target", packId: "contract:packs:local-sweep",
+          }),
+        );
+        await stores.anchorStore.removeByPack("contract:packs:local-sweep");
+        expect(await rowsById(stores, "contract:anchors:local-target")).toHaveLength(0);
+        expect(await rowsById(stores, localId)).toHaveLength(1);
+      });
+
+      it("a local upsert over a pack id clears the provenance — last write wins", async () => {
+        const id = "contract:anchors:overwrite";
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/overwrite", {
+            id, packId: "contract:packs:overwrite", packVersion: "v1",
+          }),
+        );
+        expect((await rowsById(stores, id))[0]?.packId).toBe("contract:packs:overwrite");
+        await stores.anchorStore.upsert(
+          anchorRow("contract/anchors/overwrite", { id, utterance: "rewritten locally" }),
+        );
+        // the local rewrite carries no provenance, so the row drops out of the pack's reach
+        const rows = await rowsById(stores, id);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.packId).toBeUndefined();
+        expect(rows[0]?.packVersion).toBeUndefined();
+        // and the sweep can no longer reach the row its provenance used to name
+        await stores.anchorStore.removeByPack("contract:packs:overwrite");
+        expect(await rowsById(stores, id)).toHaveLength(1);
+      });
     });
 
     describe("anchorStore synthesized-id collision (a store nobody has minted ids on)", () => {
