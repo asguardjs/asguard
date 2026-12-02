@@ -40,7 +40,7 @@ function minimalVerdict(overrides: Partial<PgSinkInput> = {}): PgSinkInput {
 
 /** Age one row into the past — the only mutation a retention case needs beyond writing. */
 function ageRow(pool: Pool, agent: string, days: number): Promise<unknown> {
-  return pool.query("UPDATE asguard_verdicts SET ts = now() - make_interval(days => $1) WHERE agent = $2", [
+  return pool.query("UPDATE \"asguard\".asguard_verdicts SET ts = now() - make_interval(days => $1) WHERE agent = $2", [
     days,
     agent,
   ]);
@@ -49,7 +49,7 @@ function ageRow(pool: Pool, agent: string, days: number): Promise<unknown> {
 /** The agents still in the ledger, sorted — the survivors' complete story, no more. */
 async function survivingAgents(pool: Pool): Promise<string[]> {
   const result = await pool.query<{ agent: string }>(
-    "SELECT agent FROM asguard_verdicts ORDER BY agent",
+    "SELECT agent FROM \"asguard\".asguard_verdicts ORDER BY agent",
   );
   return result.rows.map((row) => row.agent);
 }
@@ -68,7 +68,7 @@ describePg("pg retention", () => {
   });
 
   beforeEach(async () => {
-    await pool.query("TRUNCATE asguard_verdicts");
+    await pool.query("TRUNCATE \"asguard\".asguard_verdicts");
   });
 
   it("an explicit 30-day window deletes the 31- and 45-day rows — the fresh row survives", async () => {

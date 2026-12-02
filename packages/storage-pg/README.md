@@ -8,15 +8,16 @@ Postgres tables, proven identical by the shared contract suite (below).
 
 ## What it implements
 
-One factory, four ports, four tables — `AnchorStore` → `asguard_anchors`, `ModeStore` →
-`asguard_agent_modes`, `DriftStore` → `asguard_drift`, `VerdictSink` → `asguard_verdicts`:
+One factory, four ports, four tables — under the `asguard` schema (see [Schema](#schema)):
+`AnchorStore` → `asguard_anchors`, `ModeStore` → `asguard_agent_modes`, `DriftStore` →
+`asguard_drift`, `VerdictSink` → `asguard_verdicts`:
 
 | Port | Table | What lives there |
 |---|---|---|
-| `anchorStore` | `asguard_anchors` | the anchor corpus: 768-dim `vector` embeddings, version-stamped |
-| `modeStore` | `asguard_agent_modes` | per-agent `shadow`/`enforce`/`disabled` overrides (CHECK-pinned) |
-| `driftStore` | `asguard_drift` | per-identity deflect streaks and block windows |
-| `verdictSink` | `asguard_verdicts` | the telemetry ledger — one row per verdict |
+| `anchorStore` | `"asguard".asguard_anchors` | the anchor corpus: 768-dim `vector` embeddings, version-stamped |
+| `modeStore` | `"asguard".asguard_agent_modes` | per-agent `shadow`/`enforce`/`disabled` overrides (CHECK-pinned) |
+| `driftStore` | `"asguard".asguard_drift` | per-identity deflect streaks and block windows |
+| `verdictSink` | `"asguard".asguard_verdicts` | the telemetry ledger — one row per verdict |
 
 The DDL is exported (`ANCHORS_DDL`, `VERDICTS_DDL`, …) because a consumer embedding asguard
 into its own migration system needs the exact statements — copying them into a migration
@@ -24,7 +25,91 @@ file forks the schema, and the schema of record would then live in two places. P
 is idempotent (`IF NOT EXISTS` throughout): re-running it over a provisioned database is a
 no-op, not an error.
 
+## Configuration
+
+One call configures everything — `createPgStores(deps, opts?)` → `PgStores`.
+
+**`deps` — where the connection comes from (pick one shape):**
+
+| Shape | What you get |
+|---|---|
+| `{ connectionString }` | The factory builds the `Pool` and owns it: built with `statement_timeout: 5000`, ended by `close()`. A string that is absent, not a string, or blank after trimming throws `MISSING_CREDENTIALS` at construction — the one boot throw. |
+| `{ pool }` | Your `Pool`, used exactly as given: never configured, never ended — `close()` resolves and leaves it open, because you may share it with other code. |
+
+**`opts` — every field optional:**
+
+| Option | Default | Effect |
+|---|---|---|
+| `schema` | `"asguard"` | The schema the four tables live under — see [Schema](#schema). Must match `/^[A-Za-z_][A-Za-z0-9_]*$/` (it is interpolated into statement text); anything else throws a plain `Error` at construction, before any connection is opened. |
+| `telemetry` | `true` | The verdicts ledger. `false` withholds it entirely — no `asguard_verdicts` table, no index, and the sink becomes a quiet no-op (writes resolve, land nowhere, log nothing). The opt-out is still visible: one boot line says calibration data will not accumulate. |
+| `logger` | quiet | Receives the boot-time provisioning failure (and the telemetry opt-out line). Absent → a quiet logger swallows them silently — **pass `console` in production**. |
+| `defaultMode` | `"shadow"` | Mode fallback for agents with no stored override — core's ship-state. |
+| `anchorFilter` | — | `{ modelVersion?, corpusVersion? }` — narrows every anchor `load` to the versions your legs expect; wrong-version rows stay unread in SQL. |
+
+**The returned `PgStores`** — the four port stores of [What it
+implements](#what-it-implements), plus:
+
+| Member | What it does |
+|---|---|
+| `info` | `{ kind: "pg", host, port, database, schema }` — where the data lives, derived at construction. No user, no password — absent by shape, not redacted, so it is safe to print, log or serialize. |
+| `provision()` | Re-runs the DDL idempotently and **reports**: `{ ok: true }` or `{ ok: false, error }`. Never throws, never logs. Provisioning already ran at construction, so this is the check-and-retry handle. |
+| `runRetention({ verdictsDays = 30 })` | Deletes verdicts older than the window, returns `{ deleted }`. You schedule it; the bundle carries it. `verdictsDays` must be a positive integer (≥ 1) — anything else throws before any pool access. |
+| `close()` | Ends the pool — but only a pool the factory created; an injected pool stays open. |
+
+A configured example — custom schema, telemetry off, failures visible:
+
+```typescript
+// DATABASE_URL=postgres://user:pass@db.internal/mydb
+const stores = await createPgStores(
+  { connectionString: process.env.DATABASE_URL },
+  { schema: "myapp_asguard", telemetry: false, logger: console },
+);
+
+// where the tables land:
+//   "myapp_asguard".asguard_anchors      ("myapp_asguard".asguard_agent_modes,
+//    "myapp_asguard".asguard_drift       — no asguard_verdicts: telemetry is off)
+console.log(stores.info);
+// { kind: 'pg', host: 'db.internal', port: 5432, database: 'mydb', schema: 'myapp_asguard' }
+// (port 5432 is pg's default — the URL omitted one)
+```
+
+## Schema
+
+The four tables live under a **dedicated schema — `"asguard"` by default — and never in
+`public`**. Provisioning starts with `CREATE SCHEMA IF NOT EXISTS "asguard"` and every
+statement this package runs (the DDL, all four stores' SQL, retention's DELETE) is
+schema-qualified, so asguard's tables coexist with your own under one schema and nothing in
+`public` is ever touched. Name your own with the `schema` option:
+
+```typescript
+const stores = await createPgStores({ connectionString }, { schema: "myapp_asguard" });
+```
+
+The name must be a plain identifier (`/^[A-Za-z_][A-Za-z0-9_]*$/`, because it is interpolated
+into statement text — identifiers cannot be query parameters). Anything else throws a plain
+`Error` at construction, before any connection is opened: it is a configuration error, not a
+transport failure, and it is never a new `AsguardPgError` code. A consumer with a custom
+schema builds its migration statements from the same functions the constants come from
+(`anchorsDdl("myapp_asguard")`, `verdictsDdl(…)`, …) — `ANCHORS_DDL` and friends are those
+statements for the default schema.
+
 ## Quick start
+
+**The one-liner** — installed this package, `createAsguard` accepts the connection
+config itself: it builds, provisions and wires the bundle, and keeps the handle
+(`stores.info`, `provision()`, …) available on the wiring:
+
+```typescript
+const guard = await createAsguard({
+  apiKey: process.env.GEMINI_API_KEY,
+  scope: "A travel-planning assistant. …",
+  anchors: { /* cluster → family + examples */ },
+  pg: { connectionString: process.env.DATABASE_URL },   // or { pool: yourPool }
+});
+```
+
+**The two-call shape** — when you want the bundle's handle up front (consumer-
+scheduled retention, custom schema, telemetry off):
 
 ```typescript
 import { createAsguard } from "@triptip-org/asguard";
@@ -42,6 +127,10 @@ const guard = await createAsguard({
 // `stores.provision()` / `stores.runRetention()` / `stores.close()` stay yours to call.
 ```
 
+Every option, the pool-ownership rule and the full `PgStores` surface:
+[Configuration](#configuration). Telemetry has a deeper write-up under
+[its own heading](#telemetry-the-verdicts-ledger-and-opting-out).
+
 Passing a full bundle is the common shape, but `createAsguard` takes the bundle one field at
 a time (`stores?: Partial<StoresBundle>`), so `stores: { verdictSink: stores.verdictSink }`
 puts just the ledger on Postgres and keeps the in-memory reference for the rest. Anchors are
@@ -54,22 +143,6 @@ database is down, check `provision().ok` first, or catch the rejection from your
 that armed with zero anchors would abstain in ways that look like enforcement. Compose-your-own
 wiring (`createTopicGuard` + the legs) takes the same bundle from
 `@triptip-org/asguard-core` — see [core's README](../core/README.md).
-
-## Two inlets, one ownership rule
-
-```typescript
-createPgStores({ connectionString })   // the factory builds the Pool and owns it
-createPgStores({ pool })               // the caller's Pool is used exactly as given
-```
-
-Pool ownership is the one lifetime rule. A pool the factory created is built with
-`statement_timeout: 5000` and ended by `close()`; an injected pool is never configured and
-never ended, because the caller may share it with other code — `close()` on an injected pool
-resolves and leaves it open.
-
-The only thing that aborts boot is missing credentials: a `connectionString` that is absent,
-not a string, or blank after trimming throws `MISSING_CREDENTIALS` at construction. A
-database that is *unreachable* is not a boot failure (below).
 
 ## Boot never fails: the provisioning contract
 
@@ -230,14 +303,25 @@ this schema would score identically to today's in-JS cosine without a data migra
 
 ## Surface
 
-- `createPgStores(deps, opts?)` → `PgStores` — the `StoresBundle` plus `provision()`,
+- `createPgStores(deps, opts?)` → `PgStores` — the `StoresBundle` plus `info`, `provision()`,
   `runRetention(opts?)`, `close()`. `deps` is `{ connectionString }` or `{ pool }`; `opts`
-  is `telemetry`, `logger`, `defaultMode`, `anchorFilter`.
-- `runRetention(pool, opts?)` — the standalone retention job the factory's method delegates to.
+  is `schema`, `telemetry`, `logger`, `defaultMode`, `anchorFilter`.
+- `info: PgStorageInfo` — where the data lives, as data: `{ kind: "pg", host, port, database,
+  schema }`, derived at construction from the connection string (port defaults to 5432 when
+  the URL omits one, query strings like `?sslmode=disable` land in no field) and the resolved
+  schema; with an injected pool, the pool's own config is described instead. There is no user
+  and no password field — not redacted, absent — so the object is safe to print, log or
+  serialize (`JSON.stringify(info)` is pinned by a test), which is what makes the
+  `@triptip-org/asguard` config art able to render it.
+- `runRetention(pool, opts?)` — the standalone retention job the factory's method delegates
+  to; `opts` is `verdictsDays` and `schema`.
 - `provisionStores` / `provisionAnchors` / `provisionModes` / `provisionDrift` /
   `provisionVerdicts` — the provisioners; `ProvisionResult` is `{ ok: true } | { ok: false; error }`.
 - `ANCHORS_DDL`, `ANCHORS_INDEX_DDL`, `MODES_DDL`, `DRIFT_DDL`, `VERDICTS_DDL`,
-  `VERDICTS_TS_INDEX_DDL`, `VECTOR_EXTENSION_DDL` — the schema of record, for migration systems.
+  `VERDICTS_TS_INDEX_DDL`, `VECTOR_EXTENSION_DDL` — the schema of record for the default
+  `"asguard"` schema, for migration systems. `anchorsDdl` / `anchorsIndexDdl` / `modesDdl` /
+  `driftDdl` / `verdictsDdl` / `verdictsTsIndexDdl` / `createSchemaDdl` build the same
+  statements for a custom schema; `DEFAULT_PG_SCHEMA` is that default.
 - `createPgAnchorStore` / `createPgModeStore` / `createPgDriftStore` / `createPgVerdictSink` —
   the individual stores, if you assemble the bundle yourself (`PgSinkInput` is the sink's
   widened input: band fields, `embedding`, `messageId`, `lang`).

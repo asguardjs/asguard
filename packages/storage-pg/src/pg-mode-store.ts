@@ -1,17 +1,23 @@
 import type { Pool } from "pg";
 import type { GuardMode, ModeStore } from "@triptip-org/asguard-core";
 import { AsguardPgError } from "./error";
+import { assertSchemaName, DEFAULT_PG_SCHEMA } from "./schema";
 
 /**
- * The per-agent mode overrides, on `asguard_agent_modes`. Unknown agents resolve to the
- * configured `defaultMode` (core's frozen "shadow" ship-state when none is given) — the
- * fallback lives in the read path, never in a row, so a default is a decision the operator
- * can change without touching the table.
+ * The per-agent mode overrides, on `asguard_agent_modes` under the configured schema.
+ * Unknown agents resolve to the configured `defaultMode` (core's frozen "shadow" ship-state
+ * when none is given) — the fallback lives in the read path, never in a row, so a default
+ * is a decision the operator can change without touching the table.
  */
 
-const RESOLVE_SQL = "SELECT mode FROM asguard_agent_modes WHERE agent = $1";
+/** `"schema".asguard_agent_modes` — every statement below is qualified by the store's schema. */
+const TABLE = (schema: string): string => `"${schema}".asguard_agent_modes`;
 
-const SET_SQL = `INSERT INTO asguard_agent_modes (agent, mode, updated_at)
+const resolveSql = (schema: string): string =>
+  `SELECT mode FROM ${TABLE(schema)} WHERE agent = $1`;
+
+const setSql = (schema: string): string =>
+  `INSERT INTO ${TABLE(schema)} (agent, mode, updated_at)
 VALUES ($1,$2,now())
 ON CONFLICT (agent) DO UPDATE SET mode = $2, updated_at = now()`;
 
@@ -34,6 +40,8 @@ function wrapPgError(err: unknown): AsguardPgError {
 /** Options for the pg mode store. Absent `defaultMode` → core's "shadow" ship-state. */
 export interface PgModeStoreOpts {
   defaultMode?: GuardMode;
+  /** The schema `asguard_agent_modes` lives under. Absent → the default `"asguard"`. */
+  schema?: string;
 }
 
 /**
@@ -41,6 +49,10 @@ export interface PgModeStoreOpts {
  * test harness run the DDL), async to use. Parameterized queries only, every statement.
  */
 export function createPgModeStore(pool: Pool, opts: PgModeStoreOpts = {}): ModeStore {
+  const schema = opts.schema ?? DEFAULT_PG_SCHEMA;
+  assertSchemaName(schema);
+  const RESOLVE_SQL = resolveSql(schema);
+  const SET_SQL = setSql(schema);
   return {
     async resolve(agent: string): Promise<GuardMode> {
       try {

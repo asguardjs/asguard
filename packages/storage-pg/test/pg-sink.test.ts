@@ -61,7 +61,7 @@ const DDL_COLUMNS = [
 /** The single row the case just wrote, by its agent key — the ledger's only read path here. */
 async function rowByAgent(pool: Pool, agent: string): Promise<Record<string, unknown> | undefined> {
   const result = await pool.query<Record<string, unknown>>(
-    "SELECT * FROM asguard_verdicts WHERE agent = $1",
+    "SELECT * FROM \"asguard\".asguard_verdicts WHERE agent = $1",
     [agent],
   );
   return result.rows[0];
@@ -91,7 +91,7 @@ describePg("pg verdict sink", () => {
   // into is all the isolation a sink needs, and a TRUNCATE is harmless to a case that does
   // not read the table back.
   beforeEach(async () => {
-    await pool.query("TRUNCATE asguard_verdicts");
+    await pool.query("TRUNCATE \"asguard\".asguard_verdicts");
   });
 
   /**
@@ -101,7 +101,7 @@ describePg("pg verdict sink", () => {
    */
   const make = async (): Promise<StoresBundle> => {
     await pool.query(
-      "TRUNCATE asguard_anchors, asguard_agent_modes, asguard_drift, asguard_verdicts",
+      "TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift, \"asguard\".asguard_verdicts",
     );
     return {
       anchorStore: createPgAnchorStore(pool),
@@ -137,7 +137,7 @@ describePg("pg verdict sink", () => {
     expect(row?.lang).toBeNull();
 
     const count = await pool.query<{ n: number }>(
-      "SELECT count(*)::int AS n FROM asguard_verdicts",
+      "SELECT count(*)::int AS n FROM \"asguard\".asguard_verdicts",
     );
     expect(count.rows[0]?.n).toBe(1); // one verdict, one row — never an append-per-field
   });
@@ -200,7 +200,7 @@ describePg("pg verdict sink", () => {
     // `embedding::text` is the pgvector literal the column hands back — brackets, commas, no
     // spaces — and it parses into the vector the case sent in.
     const literal = await pool.query<{ embedding: string }>(
-      "SELECT embedding::text AS embedding FROM asguard_verdicts WHERE agent = $1",
+      "SELECT embedding::text AS embedding FROM \"asguard\".asguard_verdicts WHERE agent = $1",
       ["pg-sink/embedded"],
     );
     const text = literal.rows[0]?.embedding ?? "";
@@ -213,8 +213,11 @@ describePg("pg verdict sink", () => {
   });
 
   it("the ledger carries no raw-text column — the column list is exactly the frozen DDL's", async () => {
+    // Schema-scoped: the ledger is read out of the `asguard` schema, not out of whatever
+    // else in this database happens to share the table's name.
     const result = await pool.query<{ column_name: string }>(
-      "SELECT column_name FROM information_schema.columns WHERE table_name = 'asguard_verdicts'",
+      "SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2",
+      ["asguard", "asguard_verdicts"],
     );
     const columns = result.rows.map((row) => row.column_name).sort();
 
@@ -252,11 +255,11 @@ describePg("pg verdict sink", () => {
       // this shared database, already provisioned by another suite and therefore empty.
       // Either way the write landed nowhere.
       const reg = await pool.query<{ reg: string | null }>(
-        "SELECT to_regclass('asguard_verdicts') AS reg",
+        "SELECT to_regclass('asguard.asguard_verdicts') AS reg",
       );
       if (reg.rows[0]?.reg !== null) {
         const count = await pool.query<{ n: number }>(
-          "SELECT count(*)::int AS n FROM asguard_verdicts",
+          "SELECT count(*)::int AS n FROM \"asguard\".asguard_verdicts",
         );
         expect(count.rows[0]?.n).toBe(0);
       }

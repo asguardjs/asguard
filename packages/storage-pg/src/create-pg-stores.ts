@@ -1,4 +1,4 @@
-import { Pool } from "pg";
+import { Pool, type PoolConfig } from "pg";
 import type {
   AnchorFilter, GuardMode, LoggerPort, StoresBundle, VerdictSink,
 } from "@triptip-org/asguard-core";
@@ -8,7 +8,9 @@ import { createPgDriftStore } from "./pg-drift-store";
 import { createPgModeStore } from "./pg-mode-store";
 import { createPgVerdictSink } from "./pg-verdict-sink";
 import { runRetention } from "./retention";
-import { provisionStores, type ProvisionResult } from "./schema";
+import {
+  assertSchemaName, DEFAULT_PG_SCHEMA, provisionStores, type ProvisionResult,
+} from "./schema";
 
 /**
  * The factory every asguard deployment calls to put its storage on Postgres. It owns the
@@ -26,6 +28,15 @@ export type PgDeps = { connectionString: string } | { pool: Pool };
 
 export interface PgStoresOpts {
   /**
+   * The Postgres schema asguard's four tables live under — `"asguard"` unless named. They
+   * never touch `public`, so they coexist with the consumer's own tables under one schema,
+   * and the schema must be a plain identifier (`/^[A-Za-z_][A-Za-z0-9_]*$/`, because it is
+   * interpolated into statement text): anything else throws a plain `Error` at construction,
+   * before any connection is opened — a caller-config error, not a transport failure, and
+   * never a new `AsguardPgError` code.
+   */
+  schema?: string;
+  /**
    * Absent or true → the verdicts ledger is provisioned; `false` withholds it entirely (no
    * table, no index, a quiet no-op sink) and emits one boot line — via `logger` — saying
    * calibration data will not accumulate.
@@ -39,13 +50,40 @@ export interface PgStoresOpts {
   anchorFilter?: AnchorFilter;
 }
 
+/**
+ * Where the data lives, as data — the factory's own answer to "which database am I writing
+ * to?", derived at construction from the connection string (or the injected pool's config)
+ * and the resolved schema. It is what the config art's `storage` row renders.
+ *
+ * Credentials are absent BY SHAPE: there is no user, no password, and no place a URL could
+ * hide in — the same discipline as the playground's `describePgUrl`, which is what makes the
+ * field safe to print, log, or serialize. `JSON.stringify(info)` is the proof, and it is
+ * pinned by a test rather than asserted here.
+ */
+export interface PgStorageInfo {
+  /** Constant `"pg"` — the label the config art renders the row with. */
+  kind: "pg";
+  /** Hostname from the connection string (`localhost` when the pool was configured without one). */
+  host: string;
+  /** Port from the connection string — pg's own default, 5432, when the URL omits one. */
+  port: number;
+  /** Database name (the URL path minus its leading slash); query strings never reach it. */
+  database: string;
+  /** The schema the bundle was constructed with — `"asguard"` unless named. */
+  schema: string;
+}
+
 export interface PgStores extends StoresBundle {
+  /** Where the data lives — host, port, database, schema. No credentials, by shape. */
+  readonly info: PgStorageInfo;
   /** Re-runs the DDL idempotently; reports the status, never throws, never logs. */
   provision(): Promise<ProvisionResult>;
   /**
    * Deletes verdicts older than the window (default 30 days) and reports the count. Delegates
    * to the standalone `runRetention` — the consumer schedules the call; the bundle just
-   * carries it so the pool the factory owns is the pool the job runs on.
+   * carries it so the pool the factory owns is the pool the job runs on, and the schema the
+   * factory provisioned is the schema the job deletes from (the standalone function takes a
+   * `schema` option; a bundle does not — the ledger lives where `schema` put it).
    */
   runRetention(opts?: { verdictsDays?: number }): Promise<{ deleted: number }>;
   /** Ends the pool ONLY if the factory created it; an injected pool stays open. */
@@ -72,7 +110,55 @@ const TELEMETRY_DISABLED =
 
 const OWNED_POOL_OPTIONS = { statement_timeout: 5000 } as const;
 
+/** pg's own connection defaults — the URL's job when it omits a field. */
+const PG_DEFAULT_HOST = "localhost";
+const PG_DEFAULT_PORT = 5432;
+
+/**
+ * `PgStorageInfo` from the pool's config. The connection string is the primary source: a URL
+ * gives host, port (5432 when the URL omits one) and database (the path minus its slash), and
+ * a query string like `?sslmode=disable` is transport business that lands in no field. A
+ * string that is not a URL at all does NOT throw — pg tolerates it at construction and fails
+ * per operation, and boot must not start failing on configuration any more than it does on a
+ * down database — so the derivation falls back to the config's own fields and pg's defaults
+ * (the database defaults to the user name, exactly as a libpq client resolves it). Either
+ * way the shape stays five fields: no credential ever has anywhere to go.
+ */
+function pgStorageInfo(
+  cfg: Pick<PoolConfig, "connectionString" | "host" | "port" | "database" | "user">,
+  schema: string,
+): PgStorageInfo {
+  if (cfg.connectionString) {
+    try {
+      const parsed = new URL(cfg.connectionString);
+      return {
+        kind: "pg",
+        host: parsed.hostname,
+        port: parsed.port ? Number(parsed.port) : PG_DEFAULT_PORT,
+        database: parsed.pathname.replace(/^\//, ""),
+        schema,
+      };
+    } catch {
+      // not a URL — the fields below are the honest residue; nothing throws at boot
+    }
+  }
+  return {
+    kind: "pg",
+    host: cfg.host ?? PG_DEFAULT_HOST,
+    port: cfg.port ?? PG_DEFAULT_PORT,
+    database: cfg.database ?? cfg.user ?? "",
+    schema,
+  };
+}
+
 export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Promise<PgStores> {
+  // The schema guard is the FIRST thing construction does — before the pool exists, before
+  // any credential is read, before a line is logged — because the schema name rides inside
+  // every statement this bundle will ever run, and a name that is not a plain identifier is
+  // a configuration error the caller should hear about in their own process.
+  const schema = opts.schema ?? DEFAULT_PG_SCHEMA;
+  assertSchemaName(schema);
+
   const ownsPool = !("pool" in deps);
   // Only the connectionString-only shape can be missing credentials — a pool key is a
   // credential in itself, blank or not. Absent, a non-string, or blank after trimming all
@@ -97,12 +183,18 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
   // rather than substituting another writer — the ledger is not provisioned, so its sink is
   // the quiet no-op (writes resolve, land nowhere, log nothing).
   const stores: PgStores = {
-    anchorStore: createPgAnchorStore(pool, { anchorFilter: opts.anchorFilter }),
-    modeStore: createPgModeStore(pool, { defaultMode: opts.defaultMode }),
-    driftStore: createPgDriftStore(pool),
-    verdictSink: telemetry ? createPgVerdictSink(pool) : QUIET_SINK,
-    provision: () => provisionStores(pool, { telemetry }),
-    runRetention: (retentionOpts) => runRetention(pool, retentionOpts),
+    // an owned pool is described by the connection string it was built from; an injected one
+    // by its own config (`pool.options`), because that is the connection it will actually open
+    info: pgStorageInfo(
+      ownsPool ? { connectionString: given } : pool.options,
+      schema,
+    ),
+    anchorStore: createPgAnchorStore(pool, { anchorFilter: opts.anchorFilter, schema }),
+    modeStore: createPgModeStore(pool, { defaultMode: opts.defaultMode, schema }),
+    driftStore: createPgDriftStore(pool, { schema }),
+    verdictSink: telemetry ? createPgVerdictSink(pool, { schema }) : QUIET_SINK,
+    provision: () => provisionStores(pool, { telemetry, schema }),
+    runRetention: (retentionOpts) => runRetention(pool, { ...retentionOpts, schema }),
     close: async () => {
       if (ownsPool) await pool.end();
     },
@@ -123,7 +215,7 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
   // result; the try/catch is the belt for anything else the boot path could raise.
   let booted: ProvisionResult;
   try {
-    booted = await provisionStores(pool, { telemetry });
+    booted = await provisionStores(pool, { telemetry, schema });
   } catch (err) {
     booted = { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

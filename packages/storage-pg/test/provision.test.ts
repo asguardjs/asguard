@@ -15,7 +15,7 @@
 //   docker run -d -e POSTGRES_PASSWORD=asguard -p 5434:5432 postgres:17
 import { expect, it } from "vitest";
 import { Pool } from "pg";
-import { describePg, PG_URL, pgPool } from "./pg-harness";
+import { describePg, withDb, withFreshDb } from "./pg-harness";
 import {
   provisionAnchors,
   provisionDrift,
@@ -35,43 +35,10 @@ if (NOEXT_URL === undefined) {
   );
 }
 
-/** The connection string re-pointed at `dbName`, preserving any query string. */
-function withDb(url: string, dbName: string): string {
-  const parsed = new URL(url);
-  parsed.pathname = `/${dbName}`;
-  return parsed.toString();
-}
-
-/**
- * Run `fn` against a brand-new database on the same server as the shared pool. CREATE
- * DATABASE cannot run inside a transaction, so the shared pool's bare `query` is the right
- * tool; `WITH (FORCE)` drops through any lingering backend on the teardown path.
- */
-async function withFreshDb(
-  dbName: string,
-  fn: (pool: Pool) => Promise<void>,
-): Promise<void> {
-  await pgPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-  await pgPool.query(`CREATE DATABASE ${dbName}`);
-  const pool = new Pool({ connectionString: withDb(PG_URL as string, dbName), statement_timeout: 5000 });
-  // The FORCE drop in the finally below terminates this pool's backends server-side
-  // (FATAL 57P01 ProcessInterrupts), and pg's end-handshake can still be in flight when
-  // it lands — pool.end() does not guarantee the socket is down. That termination noise
-  // is expected teardown, not a test failure: swallow it so it can never surface as an
-  // unhandled rejection (CI-flake class: one Node version wins the race, another loses).
-  pool.on("error", () => {});
-  try {
-    await fn(pool);
-  } finally {
-    await pool.end();
-    await pgPool.query(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`).catch(() => {});
-  }
-}
-
 /** The verdicts regclass in `pool`'s database, or null when the telemetry DDL never ran. */
 async function verdictsTable(pool: Pool): Promise<string | null> {
   const res = await pool.query<{ reg: string | null }>(
-    "SELECT to_regclass('asguard_verdicts') AS reg",
+    "SELECT to_regclass('asguard.asguard_verdicts') AS reg",
   );
   return res.rows[0].reg;
 }
@@ -83,10 +50,10 @@ describePg("provisioning", () => {
       expect(first).toEqual({ ok: true });
       const second = await provisionStores(pool, { telemetry: true });
       expect(second).toEqual({ ok: true });
-      await expect(pool.query("SELECT 1 FROM asguard_anchors")).resolves.toBeDefined();
-      await expect(pool.query("SELECT 1 FROM asguard_agent_modes")).resolves.toBeDefined();
-      await expect(pool.query("SELECT 1 FROM asguard_drift")).resolves.toBeDefined();
-      await expect(pool.query("SELECT 1 FROM asguard_verdicts")).resolves.toBeDefined();
+      await expect(pool.query('SELECT 1 FROM "asguard".asguard_anchors')).resolves.toBeDefined();
+      await expect(pool.query('SELECT 1 FROM "asguard".asguard_agent_modes')).resolves.toBeDefined();
+      await expect(pool.query('SELECT 1 FROM "asguard".asguard_drift')).resolves.toBeDefined();
+      await expect(pool.query('SELECT 1 FROM "asguard".asguard_verdicts')).resolves.toBeDefined();
     });
   });
 
@@ -98,7 +65,7 @@ describePg("provisioning", () => {
 
       const on = await provisionStores(pool, { telemetry: true });
       expect(on).toEqual({ ok: true });
-      expect(await verdictsTable(pool)).toBe("asguard_verdicts");
+      expect(await verdictsTable(pool)).toBe("asguard.asguard_verdicts");
     });
   });
 

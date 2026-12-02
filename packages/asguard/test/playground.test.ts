@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   resolveAssistantBehavior,
   assistantSystemInstruction,
@@ -17,6 +17,7 @@ import {
   openPgStores,
   pgReason,
   modeFlip,
+  buildWiring,
   type SessionState,
 } from "../src/playground.js";
 import { createAsguardFromPorts, type AsguardGuard } from "../src/create-asguard.js";
@@ -349,33 +350,45 @@ describe("pgReason", () => {
   });
 });
 
-describe("modeFlip", () => {
-  const sessionState = (stores?: PgStores): SessionState => ({
-    mode: "shadow",
-    scope: "demo",
-    anchors: {},
-    guard: undefined as unknown as AsguardGuard,
-    config: { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 },
-    verdicts: [],
-    stores,
-  });
+/** Session state with no guard — every lifecycle test here rebuilds around it. */
+const sessionState = (stores?: PgStores): SessionState => ({
+  mode: "shadow",
+  scope: "demo",
+  anchors: {},
+  guard: undefined as unknown as AsguardGuard,
+  config: { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 },
+  verdicts: [],
+  stores,
+});
 
-  it("persists the flip with set('playground', …) on the wired store, then rebuilds once", async () => {
-    const mem = createMemoryStores();
-    const sets: [string, string][] = [];
-    const bundle: PgStores = {
-      ...mem,
-      modeStore: {
-        resolve: (agent) => mem.modeStore.resolve(agent),
-        set: async (agent, mode) => {
-          sets.push([agent, mode]);
-          await mem.modeStore.set(agent, mode);
-        },
+/**
+ * A pg bundle over memory stores, describing the database it stands in for — the shape the
+ * playground actually holds (`state.stores`), `info` included. `sets` collects the mode
+ * store writes so a test can see them without a database.
+ */
+const PG_INFO = { kind: "pg" as const, host: "pg.internal", port: 5433, database: "triptip", schema: "myapp_asguard" };
+const pgBundle = (sets: [string, string][] = []): PgStores => {
+  const mem = createMemoryStores();
+  return {
+    ...mem,
+    modeStore: {
+      resolve: (agent) => mem.modeStore.resolve(agent),
+      set: async (agent, mode) => {
+        sets.push([agent, mode]);
+        await mem.modeStore.set(agent, mode);
       },
-      provision: async () => ({ ok: true }),
-      runRetention: async () => ({ deleted: 0 }),
-      close: async () => {},
-    };
+    },
+    info: PG_INFO,
+    provision: async () => ({ ok: true }),
+    runRetention: async () => ({ deleted: 0 }),
+    close: async () => {},
+  };
+};
+
+describe("modeFlip", () => {
+  it("persists the flip with set('playground', …) on the wired store, then rebuilds once", async () => {
+    const sets: [string, string][] = [];
+    const bundle = pgBundle(sets);
     const state = sessionState(bundle);
     let rebuilds = 0;
     await modeFlip(state, async () => {
@@ -396,6 +409,42 @@ describe("modeFlip", () => {
     }, "enforce");
     expect(state.mode).toBe("enforce");
     expect(rebuilds).toBe(1);
+  });
+});
+
+describe("buildWiring — the art's storage row rides the wired bundle", () => {
+  // buildWiring logs through `console` (the playground's own logger), so the arm-time art is
+  // captured by spying on console.error — the same channel the real boot writes to.
+  const armArt = async (stores?: PgStores): Promise<string> => {
+    const lines: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((m: unknown) => void lines.push(String(m)));
+    try {
+      const state: SessionState = {
+        mode: "shadow",
+        scope: "A demo mission.",
+        anchors: { "demo:in": { family: "in", examples: ["hi"] }, "demo:out": { family: "out", examples: ["poem"] } },
+        guard: undefined as unknown as AsguardGuard,
+        config: { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 },
+        verdicts: [],
+        stores,
+      };
+      await buildWiring(true, undefined, state); // mock ports: no key, no network
+    } finally {
+      spy.mockRestore();
+    }
+    return lines.join("\n");
+  };
+
+  it("a wired bundle describes its database in the arm-time art", async () => {
+    const printed = await armArt(pgBundle());
+    expect(printed).toContain("asguard effective configuration");
+    expect(printed).toContain("pg  pg.internal:5433/triptip · schema myapp_asguard");
+  });
+
+  it("in-memory: the art has no storage row — the memory boot is untouched", async () => {
+    const printed = await armArt();
+    expect(printed).toContain("asguard effective configuration");
+    expect(printed.split("\n").some((l) => l.startsWith("│ storage"))).toBe(false);
   });
 });
 

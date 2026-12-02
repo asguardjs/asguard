@@ -156,12 +156,12 @@ describePg("createPgStores", () => {
     // to hold: TRUNCATE first, so the factory's DELETE can only ever touch rows written here.
     // The Task 4 stub pin this replaces asserted { deleted: 0 } on an uncontrolled table —
     // vacuous against the stub, and a destructive no-op lottery once the real job landed.
-    await pgPool.query("TRUNCATE asguard_verdicts");
+    await pgPool.query("TRUNCATE \"asguard\".asguard_verdicts");
     const sink = createPgVerdictSink(pgPool);
     await sink.write(minimalVerdict({ agent: "factory-retention/fresh" }));
     await sink.write(minimalVerdict({ agent: "factory-retention/backdated" }));
     await pgPool.query(
-      "UPDATE asguard_verdicts SET ts = now() - interval '31 days' WHERE agent = $1",
+      "UPDATE \"asguard\".asguard_verdicts SET ts = now() - interval '31 days' WHERE agent = $1",
       ["factory-retention/backdated"],
     );
 
@@ -175,7 +175,7 @@ describePg("createPgStores", () => {
     }
 
     const survivors = await pgPool.query<{ agent: string }>(
-      "SELECT agent FROM asguard_verdicts ORDER BY agent",
+      "SELECT agent FROM \"asguard\".asguard_verdicts ORDER BY agent",
     );
     expect(survivors.rows.map((row) => row.agent)).toEqual(["factory-retention/fresh"]);
   });

@@ -38,6 +38,22 @@ version together (Monorepo-wide versions, semver).
   the storage plugin; the banner names the backend, `--mock` wins, and a
   database that is down falls back to in-memory with the banner saying so —
   the REPL never refuses to boot over storage.
+- **`createAsguard({ pg })`** — the plug-n-play one-liner: pass `{ connectionString }`
+  (or an injected `{ pool }`) and the umbrella builds, provisions and wires the
+  storage bundle itself, with the arm-time configuration box naming the database
+  (`pg` is mutually exclusive with `stores`, which still takes a ready bundle —
+  or a `Partial<StoresBundle>` for field-by-field wiring).
+- **Rendered configuration at arm time** — the effective-configuration printout
+  (`createAsguard`, and the playground on every `/mode` `/scope` `/anchors`
+  re-arm) is a bordered, color-coded box instead of a raw JSON dump: mode,
+  scope, anchors with example counts, thresholds (τ pass/block, margin, judge
+  bands), timeouts and the three judge questions, word-wrapped inside the
+  frame — plus a `storage` row when pg is wired (`createAsguard({ storage })`,
+  the playground's `--pg` pass it `info`: host, port, database, schema, and no
+  credential by shape); absent, the memory rendering is unchanged. Colors
+  appear only when stderr is a TTY and `NO_COLOR` is unset; the
+  machine-readable config stays on `wiring.config` and the playground's
+  `/export`.
 
 ### Added — `@triptip-org/asguard-core`
 
@@ -49,11 +65,21 @@ version together (Monorepo-wide versions, semver).
 
 ### Added — `@triptip-org/asguard-storage-pg`
 
+- **Schema-qualified storage**: the four tables live under a dedicated schema — `"asguard"`
+  by default, configurable with `createPgStores(deps, { schema })` — and never in `public`,
+  so they coexist with a consumer's own tables under one schema. Provisioning creates the
+  schema first (`CREATE SCHEMA IF NOT EXISTS`) and every statement (DDL, stores, retention)
+  is schema-qualified; the name must be a plain identifier and anything else throws a plain
+  `Error` at construction, before any connection is opened. The `*_DDL` constants are the
+  default schema's statements; the new `*Ddl(schema)` builders emit them for a custom one.
 - **The first storage plugin**: Postgres/pgvector implementations of all four ports on four
   tables (`asguard_anchors`, `asguard_agent_modes`, `asguard_drift`, `asguard_verdicts`),
-  behind one `createPgStores({ connectionString | pool })` factory — plus the exported schema
-  of record (the `*_DDL` statements and their provisioners) so a consumer embedding asguard
-  into its own migration system runs the exact DDL instead of a forked copy.
+  behind one `createPgStores({ connectionString | pool })` factory — plus `info`, the bundle's
+  `PgStorageInfo` (`kind`, `host`, `port`, `database`, `schema` — derived from the connection
+  string, no user or password field to leak) so a deployment can say where its data lives —
+  and the exported schema of record (the `*_DDL` statements and their provisioners) so a
+  consumer embedding asguard into its own migration system runs the exact DDL instead of a
+  forked copy.
 - **Provisioning never aborts boot.** The DDL is idempotent and runs at construction; a
   database that is down, mid-migration, or missing pgvector still yields the bundle,
   `provision()` reports `{ ok: true } | { ok: false, error }` (never throws), and the stores
