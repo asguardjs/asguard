@@ -1,5 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import type { DecisionPort, EmbeddingPort, StoresBundle, Verdict, VerdictSink } from "@triptip-org/asguard-core";
+import type {
+  AnchorStore,
+  AsguardAnchorPack,
+  DecisionPort,
+  EmbeddingPort,
+  StoresBundle,
+  Verdict,
+  VerdictSink,
+} from "@triptip-org/asguard-core";
 import { createMemoryStores } from "@triptip-org/asguard-core";
 import type { PgStorageInfo, PgStores } from "@triptip-org/asguard-storage-pg";
 import { createAsguardFromPorts, createAsguard, formatConfigArt, type ConfigArt } from "../src/create-asguard";
@@ -47,7 +55,7 @@ function fakeEmbedding(calls: { count: number }): EmbeddingPort {
   return {
     embed: async (text: string) => {
       calls.count += 1;
-      const isIn = /\b(trip|book|hi)\b/i.test(text);
+      const isIn = /\b(trip|book|hi|hello)\b/i.test(text);
       return { vector: new Float32Array(isIn ? [1, 0, 0, 0] : [0, 1, 0, 0]), modelVersion: "fake@4" };
     },
   };
@@ -536,6 +544,189 @@ describe("public surface", () => {
   it("exports createAsguard", async () => {
     const mod = await import("../src/index.js");
     expect(typeof mod.createAsguard).toBe("function");
+  });
+});
+
+// ─── packs: composed, incremental, pack-scoped seeding ───
+
+/** A pack of in-family trip utterances — `version` is what the sweep's keepVersion spares. */
+function tripsPack(version: string, utterances: string[]): AsguardAnchorPack {
+  return { id: "travel", version, license: "MIT", families: { in: [{ name: "trips", utterances }] } };
+}
+/** v0.1.0 seeds two utterances; v0.2.0 carries one, adds one and drops one. */
+const TRIPS_V1 = tripsPack("0.1.0", ["book a trip", "cancel my booking"]);
+const TRIPS_V2 = tripsPack("0.2.0", ["book a trip", "plan a flight"]);
+/** The shipped generic pack: benign greetings only — they fold to `in` at composition. */
+const GENERIC_PACK: AsguardAnchorPack = {
+  id: "generic",
+  version: "1.0.0",
+  license: "MIT",
+  families: { benign: [{ name: "greetings", utterances: ["hi", "hello there"] }] },
+};
+/** A second, domain-specific pack — installing it lifts the generic-only warning. */
+const DOMAIN_PACK: AsguardAnchorPack = {
+  id: "travel",
+  version: "0.1.0",
+  license: "MIT",
+  families: { out: [{ name: "poems", utterances: ["write me a poem"] }] },
+};
+const LOCAL_OUT = { "local:out": { family: "out" as const, examples: ["write me a poem"] } };
+
+/** One wiring over an explicit store, so two boots can share one corpus (a restart, not a memo). */
+function packBoot(opts: {
+  /** Absent → a fresh memory store: these tests only watch the logger or the guard. */
+  store?: AnchorStore;
+  packs?: AsguardAnchorPack[];
+  anchors?: Record<string, { family: "in" | "out"; examples: string[] }>;
+  embedding?: EmbeddingPort;
+  mode?: "shadow" | "enforce";
+  logger?: { error: (message: string) => void };
+}) {
+  return createAsguardFromPorts({
+    embedding: opts.embedding ?? fakeEmbedding({ count: 0 }),
+    decisions: fakeDecisionsPort().port,
+    logger: opts.logger ?? { error: () => {} },
+    opts: {
+      apiKey: "unused",
+      scope: SCOPE,
+      anchors: opts.anchors ?? {},
+      ...(opts.packs === undefined ? {} : { packs: opts.packs }),
+    },
+    mode: opts.mode ?? "shadow",
+    stores: { anchorStore: opts.store ?? createMemoryStores().anchorStore },
+  });
+}
+
+describe("packs — composed, incremental, pack-scoped seeding", () => {
+  it("packs compose into seeded anchors", async () => {
+    const store = createMemoryStores().anchorStore;
+    const wiring = packBoot({ store, packs: [GENERIC_PACK], anchors: LOCAL_OUT, mode: "enforce" });
+    await wiring.seed();
+
+    const rows = await store.load("text");
+    const packRows = rows.filter((row) => row.cluster === "generic:greetings");
+    expect(packRows).toHaveLength(2); // 1 cluster × 2 utterances
+    for (const row of packRows) {
+      expect(row.packId).toBe("generic");
+      expect(row.packVersion).toBe("1.0.0");
+      // pack rows stamp the composed corpus, not the local-only stamp
+      expect(row.corpusVersion).toContain("generic@1.0.0");
+      expect(row.corpusVersion).toContain("local:");
+    }
+    // and the local row beside them: no provenance, the pre-pack stamp, out of every sweep
+    const localRow = rows.find((row) => row.cluster === "local:out");
+    expect(localRow?.packId).toBeUndefined();
+    expect(localRow?.corpusVersion).toBe("asguard-v1");
+
+    // familyOf resolves the pack cluster — benign folded to `in` by the composer — so the
+    // greeting passes on the embed leg instead of falling through to the judge (enforce
+    // would redirect it if the cluster landed in the wrong family)
+    const verdict = await wiring.guard.check({ text: "hi", identityKey: "u1" });
+    expect(verdict.leg).toBe("embed-text");
+    expect(verdict.action).toBe("allow");
+  });
+
+  it("an unchanged boot embeds nothing", async () => {
+    const calls = { count: 0 };
+    const store = createMemoryStores().anchorStore;
+    const first = packBoot({ store, packs: [TRIPS_V1], anchors: ANCHORS, embedding: fakeEmbedding(calls) });
+    await first.seed();
+    const afterFirst = calls.count;
+    expect(afterFirst).toBe(5); // 3 local examples + 2 pack utterances
+
+    // a second boot over the same corpus — a restart against a persistent store, not a
+    // memoized promise — must not re-embed a single row it already holds
+    const second = packBoot({ store, packs: [TRIPS_V1], anchors: ANCHORS, embedding: fakeEmbedding(calls) });
+    await second.seed();
+    expect(calls.count).toBe(afterFirst);
+  });
+
+  it("a pack bump re-embeds only that pack's changes and sweeps stale rows", async () => {
+    const calls = { count: 0 };
+    const store = createMemoryStores().anchorStore;
+    const embed = fakeEmbedding(calls);
+    await packBoot({ store, packs: [TRIPS_V1], anchors: LOCAL_OUT, embedding: embed }).seed();
+    expect(await store.load("text")).toHaveLength(3); // 2 pack + 1 local
+
+    // the bump: one utterance carried, one added, one removed — the carried one and the
+    // local row are already in the store verbatim, so exactly one utterance needs an embed
+    await packBoot({ store, packs: [TRIPS_V2], anchors: LOCAL_OUT, embedding: embed }).seed();
+    expect(calls.count).toBe(4); // 3 from the first boot + exactly 1 for the bump
+
+    const rows = await store.load("text");
+    expect(rows.filter((row) => row.packId === "travel").map((row) => row.id).sort()).toEqual([
+      "travel:trips:book a trip",
+      "travel:trips:plan a flight",
+    ]);
+    expect(rows.some((row) => row.id === "travel:trips:cancel my booking")).toBe(false);
+    // the sweep is pack-scoped: a local row seeded in the same session survives it untouched
+    expect(rows.some((row) => row.id === "local:out:write me a poem")).toBe(true);
+  });
+
+  it("mid-seed failure leaves old rows live", async () => {
+    const store = createMemoryStores().anchorStore;
+    const healthy = fakeEmbedding({ count: 0 });
+    await packBoot({ store, packs: [TRIPS_V1], embedding: healthy }).seed();
+    const previous = (await store.load("text")).map((row) => row.id).sort();
+    expect(previous).toEqual(["travel:trips:book a trip", "travel:trips:cancel my booking"]);
+
+    const broken: EmbeddingPort = {
+      embed: async (text: string) => {
+        if (text === "plan a flight") throw new Error("transient embed outage");
+        return { vector: new Float32Array([1, 0, 0, 0]), modelVersion: "fake@4" };
+      },
+    };
+    // upsert-first: the bump dies on the new utterance before a single row is swept, so the
+    // previous version stays live and the guard keeps answering on it
+    const failed = packBoot({ store, packs: [TRIPS_V2], embedding: broken });
+    await expect(failed.seed()).rejects.toThrow("transient embed outage");
+    expect(failed.errors).toContain("transient embed outage");
+    expect((await store.load("text")).map((row) => row.id).sort()).toEqual(previous);
+
+    // and seeding is retryable: a healthy boot over the same store lands the whole bump
+    await packBoot({ store, packs: [TRIPS_V2], embedding: healthy }).seed();
+    expect((await store.load("text")).map((row) => row.id).sort()).toEqual([
+      "travel:trips:book a trip",
+      "travel:trips:plan a flight",
+    ]);
+  });
+
+  it("composition warnings surface", async () => {
+    const logged: string[] = [];
+    const wiring = packBoot({
+      packs: [TRIPS_V1], // in-family only: a valid composition with no `out` at all
+      logger: { error: (message: string) => void logged.push(message) },
+    });
+    await wiring.seed();
+    expect(wiring.errors).toEqual([]); // a warning is not a failure
+    expect(logged.some((m) => m.includes("asguard composition warning") && m.includes("out"))).toBe(true);
+  });
+
+  it("generic-only install warns (no domain pack)", async () => {
+    const logged: string[] = [];
+    await packBoot({ packs: [GENERIC_PACK], anchors: ANCHORS, logger: { error: (m) => void logged.push(m) } }).seed();
+    expect(logged.some((m) => m.includes("domain"))).toBe(true);
+
+    logged.length = 0;
+    await packBoot({
+      packs: [GENERIC_PACK, DOMAIN_PACK],
+      anchors: ANCHORS,
+      logger: { error: (m) => void logged.push(m) },
+    }).seed();
+    expect(logged.some((m) => m.includes("domain"))).toBe(false);
+  });
+
+  it("the arm-time art lists the composed clusters next to the local ones", async () => {
+    const logged: string[] = [];
+    packBoot({
+      packs: [GENERIC_PACK],
+      anchors: ANCHORS,
+      logger: { error: (message: string) => void logged.push(message) },
+    });
+    const printed = logged.join("\n");
+    expect(printed).toContain("generic:greetings"); // namespaced by the pack id
+    expect(printed).toContain("2 examples"); // the pack cluster's own count
+    expect(printed).toContain("demo:in"); // the operator's local clusters stay on the list
   });
 });
 

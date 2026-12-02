@@ -54,6 +54,12 @@ version together (Monorepo-wide versions, semver).
   appear only when stderr is a TTY and `NO_COLOR` is unset; the
   machine-readable config stays on `wiring.config` and the playground's
   `/export`.
+- **`packs`** — starter anchor packs on `createAsguard`
+  (`AsguardAnchorPack[]`, composed with your `anchors` into one corpus): rows
+  namespaced `pack:cluster` and stamped with the composed corpus version, a
+  pack bump re-embedding only its diff, retired pack rows swept by version and
+  your own anchors never touched — so an unchanged boot embeds nothing, and a
+  composition warning (or a generic-only install) is logged, never swallowed.
 
 ### Added — `@triptip-org/asguard-core`
 
