@@ -54,6 +54,11 @@ Every cluster carries **at least 8 utterances**, declared on the pack as
 below the bar is a loud construction error, never a silent half-compose. Every cluster here
 holds at least 12 — 121 utterances across 10 clusters.
 
+**Changing the content? Bump both versions.** The composed `corpus_version` is derived from
+the pack's `version` field (`src/index.ts`), so a content change without a matching bump of
+that field **and** this package's `version` in `package.json` moves nothing and re-seeds
+nothing.
+
 ## Recommended scope text
 
 Documentation only — the judge's questions stay consumer code. Paste what fits, then edit:

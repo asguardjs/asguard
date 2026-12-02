@@ -50,6 +50,42 @@ via `stores:` with a ready bundle. Full storage configuration — schema, teleme
 opt-out, pool ownership, retention:
 [packages/storage-pg/README.md](../storage-pg/README.md#configuration).
 
+## Anchor packs
+
+Starter corpora ship as npm **data packages** — labeled utterances in
+`family → cluster → utterances` shape, text-only and encoder-neutral (your
+encoder derives the vectors at seed). Pass them to `createAsguard` and they
+compose with your own `anchors` into one corpus:
+
+```typescript
+import { anchorPack } from "@triptip-org/asguard-anchors-generic";
+import { anchorPack as travelPack } from "@triptip-org/asguard-anchors-travel";
+
+const guard = await createAsguard({
+  apiKey: process.env.GEMINI_API_KEY,
+  scope: "…",
+  packs: [anchorPack, travelPack],   // packs compose first; your anchors merge last
+  anchors: { /* your own clusters */ },
+});
+```
+
+Pack rows are namespaced (`travel:flight_search`) and stamped with the pack's
+provenance, so seeding is incremental and pack-scoped: a pack version bump
+re-embeds only its diff and sweeps its own retired rows, your own `anchors` —
+which carry no provenance — are never touched, and an unchanged boot embeds
+nothing. Seeding is upsert-first, so a mid-seed failure leaves the previous
+rows live until a retry succeeds. Installing the generic pack alone still arms
+a working degenerate guard, with a logged warning that nothing of your domain
+is in scope yet.
+
+Four packs ship today: the standalone-usable
+[anchors-generic](../anchors-generic/README.md) (universal-in social +
+universal-out perimeter), the deep
+[anchors-travel](../anchors-travel/README.md) draft, and two small
+format-proving packs, [anchors-hr](../anchors-hr/README.md) and
+[anchors-account-management](../anchors-account-management/README.md). Each
+README states its cluster map, quality bar and recommended scope text.
+
 ## Playground
 
 Experiment without writing code — an interactive REPL that arms the cascade:

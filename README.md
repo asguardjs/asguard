@@ -15,11 +15,11 @@ request is within your agent's product mission — travel planner, insurance
 bot, HR assistant — and deflects everything else with a deterministic reply,
 before the request ever reaches your LLM.
 
-**Status: core, provider adapters, and the pgvector storage plugin implemented** —
-core and the adapters shipped in v0.1.0; storage-pg is on open PR #3, see
-[CHANGELOG.md](CHANGELOG.md) for exactly what ships and what doesn't yet.
-Anchor packs and the NestJS module are on the roadmap (below). The
-repo is **private** until first public release; design docs are internal.
+**Status: core, provider adapters, storage, and the anchor packs implemented** —
+core and the adapters shipped in v0.1.0, storage-pg in PRs #3–#4; the starter
+anchor packs are on open PR #5, see [CHANGELOG.md](CHANGELOG.md) for exactly
+what ships and what doesn't yet. The NestJS module is on the roadmap (below).
+The repo is **private** until first public release; design docs are internal.
 
 ## How it works
 
@@ -52,13 +52,16 @@ message ─▶ embedding fast path (~10–30ms)
 | `@triptip-org/asguard-embeddings-openai` | `text-embedding-3` encoder adapter | ✅ shipped |
 | `@triptip-org/asguard-decisions-google` | `gemini-decision-1` judge adapter | ✅ shipped |
 | `@triptip-org/asguard-decisions-openai` | structured-output judge adapter | ✅ shipped |
-| `@triptip-org/asguard-storage-pg` | `createPgStores()` — Postgres/pgvector implementation of the four store ports | 🔨 PR #3 |
+| `@triptip-org/asguard-storage-pg` | `createPgStores()` — Postgres/pgvector implementation of the four store ports | ✅ shipped |
+| `@triptip-org/asguard-anchors-generic` | starter pack — universal-in social + universal-out perimeter; usable alone | 🔨 PR #5 |
+| `@triptip-org/asguard-anchors-travel` | starter pack — travel domain: flights, hotels, day planning, billing | 🔨 PR #5 |
+| `@triptip-org/asguard-anchors-hr` | starter pack — HR domain (small, format-proving) | 🔨 PR #5 |
+| `@triptip-org/asguard-anchors-account-management` | starter pack — account management (small, format-proving) | 🔨 PR #5 |
 | `@triptip-org/asguard-bench` | the "Beats Good Enough" benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus | ✅ shipped (operator-run) |
 | `@triptip-org/asguard-nestjs` | NestJS module + DI wiring | roadmap |
-| anchor packs (`@asguard/anchors-*`) | ready-made starter anchor corpora | roadmap |
 
-Status key: **✅ shipped** = merged to `main` (PRs #1 and #2); **🔨 PR #3** =
-landed on the open storage-pg branch, not merged yet.
+Status key: **✅ shipped** = merged to `main` (PRs #1–#4); **🔨 PR #5** =
+landed on the open anchor-packs branch, not merged yet.
 
 Public release renames the scope to `@asguard/*` on npmjs.com; package
 identity and registry scope are deliberately decoupled.
@@ -147,7 +150,8 @@ yourself and call `createTopicGuard` (see
 including every verdict field and the drift/mode semantics). Durable storage is
 one import away — `createPgStores()` from
 [packages/storage-pg/README.md](packages/storage-pg/README.md) replaces the
-in-memory defaults; anchor packs remain on the roadmap.
+in-memory defaults — and starter anchor corpora are one `packs:` array away
+(see [packages/asguard/README.md](packages/asguard/README.md#anchor-packs)).
 
 ### Modes
 
