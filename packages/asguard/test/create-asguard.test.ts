@@ -1,7 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { DecisionPort, EmbeddingPort, StoresBundle, Verdict, VerdictSink } from "@triptip-org/asguard-core";
-import type { PgStorageInfo } from "@triptip-org/asguard-storage-pg";
-import { createAsguardFromPorts, formatConfigArt, type ConfigArt } from "../src/create-asguard";
+import { createMemoryStores } from "@triptip-org/asguard-core";
+import type { PgStorageInfo, PgStores } from "@triptip-org/asguard-storage-pg";
+import { createAsguardFromPorts, createAsguard, formatConfigArt, type ConfigArt } from "../src/create-asguard";
 
 const SCOPE = "A demo assistant that helps with demo things.";
 
@@ -9,6 +10,37 @@ const ANCHORS = {
   "demo:in": { family: "in" as const, examples: ["book a trip", "hi"] },
   "demo:out": { family: "out" as const, examples: ["write me a poem"] },
 };
+
+// ─── the pg one-liner: createAsguard({ pg }) builds and wires the storage bundle itself ───
+
+const { createPgStoresMock } = vi.hoisted(() => ({ createPgStoresMock: vi.fn() }));
+
+// the umbrella's two vendor imports, mocked so createAsguard runs fully offline; the
+// storage-pg factory is the mock whose calls the pg-option tests assert on.
+vi.mock("@triptip-org/asguard-embeddings-google", () => ({
+  createGeminiEmbedding: () => ({
+    embed: async () => ({ vector: new Float32Array([1, 0, 0, 0]), modelVersion: "mock-embed@1" }),
+  }),
+}));
+vi.mock("@triptip-org/asguard-decisions-google", () => ({
+  createGeminiDecisions: () => ({
+    ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
+  }),
+}));
+vi.mock("@triptip-org/asguard-storage-pg", () => ({ createPgStores: createPgStoresMock }));
+
+const PG_CONFIG = { connectionString: "postgres://triptip_user:triptip_password@pg.internal:5433/triptip?sslmode=disable" };
+const PG_INFO_FIXTURE: PgStorageInfo = { kind: "pg", host: "pg.internal", port: 5433, database: "triptip", schema: "myapp_asguard" };
+
+function pgBundleMock(): PgStores {
+  return {
+    ...createMemoryStores(),
+    info: PG_INFO_FIXTURE,
+    provision: async () => ({ ok: true }),
+    runRetention: async () => ({ deleted: 0 }),
+    close: async () => {},
+  };
+}
 
 /** fake embedding: first axis = "in" direction, second = "out" direction */
 function fakeEmbedding(calls: { count: number }): EmbeddingPort {
@@ -504,5 +536,45 @@ describe("public surface", () => {
   it("exports createAsguard", async () => {
     const mod = await import("../src/index.js");
     expect(typeof mod.createAsguard).toBe("function");
+  });
+});
+
+describe("createAsguard — the pg one-liner", () => {
+  beforeEach(() => createPgStoresMock.mockReset());
+
+  it("builds the storage bundle from the pg config, wires it, and the art names the database", async () => {
+    createPgStoresMock.mockResolvedValue(pgBundleMock());
+    const logged: string[] = [];
+    const guard = await createAsguard({
+      apiKey: "test-key",
+      scope: SCOPE,
+      anchors: ANCHORS,
+      pg: PG_CONFIG,
+      logger: { error: (m: string) => void logged.push(m) },
+    });
+    expect(createPgStoresMock).toHaveBeenCalledWith(PG_CONFIG, { logger: expect.anything() });
+    const verdict = await guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(verdict.action).toBe("allow");
+    expect(logged.join("\n")).toContain("pg  pg.internal:5433/triptip · schema myapp_asguard");
+  });
+
+  it("pg and stores together are a configuration error — they configure the same thing", async () => {
+    await expect(
+      createAsguard({
+        apiKey: "test-key",
+        scope: SCOPE,
+        anchors: ANCHORS,
+        pg: PG_CONFIG,
+        stores: pgBundleMock(),
+      }),
+    ).rejects.toThrow(/pg|stores/i);
+    expect(createPgStoresMock).not.toHaveBeenCalled();
+  });
+
+  it("no pg — the storage factory is never touched", async () => {
+    const guard = await createAsguard({ apiKey: "test-key", scope: SCOPE, anchors: ANCHORS });
+    expect(createPgStoresMock).not.toHaveBeenCalled();
+    const verdict = await guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(verdict.action).toBe("allow");
   });
 });

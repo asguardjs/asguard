@@ -29,6 +29,27 @@ Everything remains swappable via core's ports (see
 [packages/core/README.md](../core/README.md)) — the stores, the thresholds,
 the mode.
 
+**Persistent storage, one option.** Installed `@triptip-org/asguard-storage-pg`?
+Pass your connection details and the umbrella builds, provisions and wires the
+bundle itself — anchors, verdicts, drift and mode flips land in your database
+(under the `asguard` schema), and the arm-time configuration box names it:
+
+```typescript
+const guard = await createAsguard({
+  apiKey: process.env.GEMINI_API_KEY,
+  scope: "…",
+  anchors: { /* … */ },
+  pg: { connectionString: process.env.DATABASE_URL },   // or { pool: yourPool }
+});
+// stores.provision() / stores.runRetention() / stores.close() need a handle? —
+// pass `stores: createPgStores(…)` instead of `pg:` to keep the bundle yourself.
+```
+
+Any other storage backend (today or tomorrow) wires the same vendor-neutral way,
+via `stores:` with a ready bundle. Full storage configuration — schema, telemetry
+opt-out, pool ownership, retention:
+[packages/storage-pg/README.md](../storage-pg/README.md#configuration).
+
 ## Playground
 
 Experiment without writing code — an interactive REPL that arms the cascade:

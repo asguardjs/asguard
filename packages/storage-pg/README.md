@@ -95,6 +95,22 @@ statements for the default schema.
 
 ## Quick start
 
+**The one-liner** — installed this package, `createAsguard` accepts the connection
+config itself: it builds, provisions and wires the bundle, and keeps the handle
+(`stores.info`, `provision()`, …) available on the wiring:
+
+```typescript
+const guard = await createAsguard({
+  apiKey: process.env.GEMINI_API_KEY,
+  scope: "A travel-planning assistant. …",
+  anchors: { /* cluster → family + examples */ },
+  pg: { connectionString: process.env.DATABASE_URL },   // or { pool: yourPool }
+});
+```
+
+**The two-call shape** — when you want the bundle's handle up front (consumer-
+scheduled retention, custom schema, telemetry off):
+
 ```typescript
 import { createAsguard } from "@triptip-org/asguard";
 import { createPgStores } from "@triptip-org/asguard-storage-pg";

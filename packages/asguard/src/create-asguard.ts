@@ -18,6 +18,9 @@ import {
 } from "@triptip-org/asguard-core";
 import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
 import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
+// type-only: the runtime load is a lazy `await import` inside createAsguard, so a deployment
+// that never passes `pg` never loads the pg stack at all.
+import type { PgDeps } from "@triptip-org/asguard-storage-pg";
 
 /** cluster → family + exemplar utterances. This is your scope, as data. */
 export interface AsguardAnchorGroup {
@@ -44,8 +47,17 @@ export interface AsguardOptions {
    * Storage to plug in, one field at a time — `anchorStore`, `modeStore`, `driftStore`,
    * `verdictSink` (e.g. `createPgStores()` from @triptip-org/asguard-storage-pg). Unset
    * fields keep core's in-memory reference stores: right for a shadow-mode start.
+   * Mutually exclusive with `pg` — passing both is a construction `Error`.
    */
   stores?: Partial<StoresBundle>;
+  /**
+   * The shipped pg plugin's connection details — pass `{ connectionString }` (or an injected
+   * `{ pool }`) and the umbrella builds, provisions and wires the bundle itself, fail-open
+   * per storage-pg's boot contract; the arm-time art gains the `storage` row from the
+   * bundle's `info`. Requires @triptip-org/asguard-storage-pg to be installed (it is loaded
+   * only when this option is set). Mutually exclusive with `stores`. Absent → in-memory.
+   */
+  pg?: PgDeps;
   /** Provider call budgets in ms — defaults from core DEFAULT_CONFIG (300 embed / 1500 judge). */
   timeouts?: { embedMs?: number; decisionsMs?: number };
   /**
@@ -427,13 +439,30 @@ export function createAsguardFromPorts(deps: {
  * fully armed (in shadow mode by default) when the promise resolves.
  */
 export async function createAsguard(opts: AsguardOptions): Promise<AsguardGuard> {
+  if (opts.pg && opts.stores) {
+    throw new Error(
+      "asguard: pass either pg or stores — both configure the same storage " +
+        "(pg builds the bundle from your connection details; stores takes a ready bundle)",
+    );
+  }
+  let stores = opts.stores;
+  let armOpts: AsguardOptions = opts;
+  if (opts.pg) {
+    // lazy: a deployment that never passes `pg` never loads the pg stack. The bundle's
+    // construction is fail-open (storage-pg's boot contract), and its `info` is what the
+    // arm-time art renders in the storage row.
+    const { createPgStores } = await import("@triptip-org/asguard-storage-pg");
+    const bundle = await createPgStores(opts.pg, { logger: opts.logger ?? console });
+    stores = bundle;
+    armOpts = { ...opts, storage: bundle.info };
+  }
   const wiring = createAsguardFromPorts({
     embedding: createGeminiEmbedding({ apiKey: opts.apiKey }),
     decisions: createGeminiDecisions({ apiKey: opts.apiKey }),
     logger: opts.logger ?? console,
-    opts,
+    opts: armOpts,
     mode: opts.mode ?? "shadow",
-    stores: opts.stores,
+    stores,
   });
   await wiring.seed();
   return wiring.guard;

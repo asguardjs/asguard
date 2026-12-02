@@ -38,6 +38,11 @@ version together (Monorepo-wide versions, semver).
   the storage plugin; the banner names the backend, `--mock` wins, and a
   database that is down falls back to in-memory with the banner saying so —
   the REPL never refuses to boot over storage.
+- **`createAsguard({ pg })`** — the plug-n-play one-liner: pass `{ connectionString }`
+  (or an injected `{ pool }`) and the umbrella builds, provisions and wires the
+  storage bundle itself, with the arm-time configuration box naming the database
+  (`pg` is mutually exclusive with `stores`, which still takes a ready bundle —
+  or a `Partial<StoresBundle>` for field-by-field wiring).
 - **Rendered configuration at arm time** — the effective-configuration printout
   (`createAsguard`, and the playground on every `/mode` `/scope` `/anchors`
   re-arm) is a bordered, color-coded box instead of a raw JSON dump: mode,
