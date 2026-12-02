@@ -99,7 +99,9 @@ drift toward redirect until the rows are swept.
 the utterance content plus the corpus and pack versions, never `modelVersion`,
 so swapping embedding encoders does **not** re-embed — the old vectors persist.
 Pre-pack boots re-embedded everything and so self-healed; plan 6's boot
-bookkeeping owns this too.
+bookkeeping owns this too. Anchors load unfiltered, so pinning `anchorFilter`
+to an older `corpusVersion` yourself yields those stale rows and an embed leg
+that abstains into judge-only — silently.
 
 ## Playground
 
