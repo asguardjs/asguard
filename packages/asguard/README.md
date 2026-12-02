@@ -86,6 +86,21 @@ format-proving packs, [anchors-hr](../anchors-hr/README.md) and
 [anchors-account-management](../anchors-account-management/README.md). Each
 README states its cluster map, quality bar and recommended scope text.
 
+Two composition rulings are deferred, with their edges stated here rather than
+left to be discovered. **Dropped packs:** removing a pack from `packs` does not
+sweep its rows — they stay in the store until manual cleanup or plan 6's boot
+bookkeeping, and those lingering clusters fall out of the composed corpus.
+Since `familyOf` defaults fail-closed to `out`, a cluster the corpus no longer
+knows turns its stale in-family rows into out-centroids, and in-domain messages
+drift toward redirect until the rows are swept.
+
+**Version pinning:** pinning `anchorFilter.corpusVersion` is deferred to plan
+6. Note the encoder-swap case while you are here: the incremental skip keys on
+the utterance content plus the corpus and pack versions, never `modelVersion`,
+so swapping embedding encoders does **not** re-embed — the old vectors persist.
+Pre-pack boots re-embedded everything and so self-healed; plan 6's boot
+bookkeeping owns this too.
+
 ## Playground
 
 Experiment without writing code — an interactive REPL that arms the cascade:

@@ -79,6 +79,31 @@ describe("composeAnchors", () => {
     });
   });
 
+  describe("id collisions", () => {
+    it("warns naming the id when a local cluster collides with a pack cluster, and the local row wins", () => {
+      // namespacing should make this impossible; the warning is the tripwire. A local cluster
+      // literally named `travel:hotels` mints the same id a travel `hotels` cluster does — local
+      // is emitted last, so the store's last-write-wins and the `stores` spread order make the
+      // LOCAL row the one that survives (family comes from local, provenance-free).
+      const colliding = composeAnchors(
+        [pack({ families: { in: [{ name: "hotels", utterances: ["book a hotel"] }] } })],
+        [local({ cluster: "travel:hotels", family: "out", utterances: ["book a hotel"] })],
+      );
+      expect(colliding.warnings).toHaveLength(1);
+      expect(colliding.warnings[0]).toMatch(/travel:hotels:book a hotel/);
+      const minted = colliding.anchors.filter((anchor) => anchor.id === "travel:hotels:book a hotel");
+      expect(minted).toHaveLength(2);                     // both rows are emitted…
+      const winner = minted[minted.length - 1];           // …but the local one is last
+      expect(winner).toMatchObject({ cluster: "travel:hotels", family: "out" });
+      expect("packId" in winner).toBe(false);             // the winner is the local row
+    });
+
+    it("stays quiet for the ordinary namespaced composition", () => {
+      const result = composeAnchors([pack()], [local()]);
+      expect(result.warnings).toHaveLength(0);
+    });
+  });
+
   describe("composition validation", () => {
     it("throws when the composition has no in clusters", () => {
       const outOnly = pack({
@@ -111,6 +136,13 @@ describe("composeAnchors", () => {
       const inOnly = pack({ families: { in: [{ name: "trip_planning", utterances: ["book a flight"] }] } });
       const result = composeAnchors([inOnly], [local({ family: "out", utterances: ["what is my api key"] })]);
       expect(result.warnings).toHaveLength(0);
+    });
+
+    it("throws naming both ids when the packs array repeats a pack id", () => {
+      // pack ids are the namespaces minted into every row id — a repeat would mint two packs of
+      // rows into the same id space, so a repeated id is a construction error, not a warning
+      expect(() => composeAnchors([pack(), pack({ version: "0.4.0" })])).toThrow(/travel/);
+      expect(() => composeAnchors([pack(), pack({ version: "0.4.0" })])).toThrow(/twice/);
     });
 
     it("throws naming the pack when the pack id is not a valid identifier", () => {

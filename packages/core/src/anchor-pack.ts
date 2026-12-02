@@ -13,8 +13,10 @@ import { hashContent } from "./cache";
  *     pack — and the cluster, for the bar) — a broken pack must never half-compose;
  *   · a composition with no `in` rows THROWS — the embed leg has nothing to pass;
  *   · a composition with no `out` rows WARNS through `ComposeResult.warnings` — a judge-only
- *     posture is deliberate and allowed, so it must not be a construction error. `warnings`
- *     carries nothing but composition-level warnings, never quality or id failures.
+ *     posture is deliberate and allowed, so it must not be a construction error; a local id that
+ *     collides with a pack id WARNS the same way — namespacing should make that impossible, so
+ *     the warning is the tripwire and the local row still wins. `warnings` carries nothing but
+ *     composition-level warnings and that collision tripwire — never quality or id failures.
  */
 
 /** One labeled bucket of starter utterances inside a pack family. */
@@ -59,8 +61,9 @@ const LOCAL_ONLY_CORPUS = "asguard-v1";
 
 /**
  * Composes packs + consumer-local anchors into one corpus. Packs come first, local anchors last
- * (local wins on an id collision — namespacing should make one impossible). Pure: the inputs are
- * read, never mutated, and the result is fresh.
+ * (local wins on an id collision — namespacing should make one impossible, and the warning in the
+ * result is the tripwire that it happened anyway). Pure: the inputs are read, never mutated, and
+ * the result is fresh.
  */
 export function composeAnchors(
   packs: AsguardAnchorPack[],
@@ -68,12 +71,20 @@ export function composeAnchors(
 ): ComposeResult {
   // Validation first, pack by pack: a bad id or a thin cluster is a construction error named
   // loudly enough to fix the data package, before a single row is minted.
+  const seenPackIds = new Set<string>();
   for (const pack of packs) {
     if (!PACK_ID.test(pack.id)) {
       throw new Error(
         `invalid anchor pack id "${pack.id}" — pack ids must match /^[a-z][a-z0-9_]*$/`,
       );
     }
+    if (seenPackIds.has(pack.id)) {
+      throw new Error(
+        `duplicate anchor pack id "${pack.id}" — "${pack.id}" appears twice in the packs array, `
+        + `and a repeat mints two packs of rows into one namespace`,
+      );
+    }
+    seenPackIds.add(pack.id);
     const bar = pack.quality?.minUtterancesPerCluster;
     if (bar === undefined) continue;           // no declared bar = no bar
     for (const family of FAMILIES) {
@@ -89,6 +100,8 @@ export function composeAnchors(
   }
 
   const anchors: ComposedAnchor[] = [];
+  const warnings: string[] = [];
+  const minted = new Set<string>();       // every row id so far — the collision tripwire
   for (const pack of packs) {
     for (const family of FAMILIES) {
       // benign folds into `in` HERE and only here — the cluster keeps its benign namespacing, so
@@ -97,8 +110,10 @@ export function composeAnchors(
       for (const cluster of pack.families[family] ?? []) {
         const namespaced = `${pack.id}:${cluster.name}`;
         for (const utterance of cluster.utterances) {
+          const id = `${namespaced}:${utterance}`;
+          minted.add(id);
           anchors.push({
-            id: `${namespaced}:${utterance}`,
+            id,
             cluster: namespaced,
             utterance,
             family: composed,
@@ -111,8 +126,21 @@ export function composeAnchors(
   }
   for (const group of local ?? []) {
     for (const utterance of group.utterances) {
+      const id = `${group.cluster}:${utterance}`;
+      if (minted.has(id)) {
+        // namespacing should make this impossible, so a hit is the spec's tripwire, not a
+        // handled case: the consumer must hear that two clusters walked onto one id. The later
+        // row still wins deterministically — the store is last-write-wins and the `stores`
+        // spread order follows the composer's order — and local rows compose last, so the
+        // usual hit (a local cluster reproducing a pack's namespace) is the local row that wins.
+        warnings.push(
+          `anchor id collision — "${id}" is minted more than once in this composition; the later `
+          + `row wins (local anchors compose last, so a local cluster colliding with a pack wins)`,
+        );
+      }
+      minted.add(id);
       anchors.push({
-        id: `${group.cluster}:${utterance}`,
+        id,
         cluster: group.cluster,
         utterance,
         family: group.family,
@@ -127,7 +155,6 @@ export function composeAnchors(
       + "add an `in` or `benign` cluster to a pack or a local anchor group",
     );
   }
-  const warnings: string[] = [];
   if (!anchors.some((anchor) => anchor.family === "out")) {
     warnings.push(
       "anchor composition has no out clusters — the embed leg can never redirect "
