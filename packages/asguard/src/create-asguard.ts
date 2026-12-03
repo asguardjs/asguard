@@ -609,12 +609,14 @@ export interface AsguardWiringResult {
   /** modeStore, config, seed, errors, sink. */
   wiring: AsguardWiring;
   /**
-   * Present ONLY when `pg` built the storage bundle: the factory's `PgStores`, whose
-   * `close()` ends the pool the factory owns — calling it is the caller's job. Absent on the
-   * in-memory path, and a consumer-passed `stores` partial is NOT re-exposed here (the
-   * caller already holds what they passed).
+   * The pg bundle, when `pg` built it — its `close()` is yours: the factory-owned pool ends
+   * only when the caller calls it, so a graceful shutdown reaches for this field. In-memory
+   * boots leave it absent, and a consumer-passed `stores` partial is NOT re-exposed here (the
+   * caller already holds what they passed). Typed as the bundle plus `close` — the one method
+   * the caller is on the hook for — rather than the bare bundle, so the type says there is
+   * something to close when there is.
    */
-  stores?: StoresBundle;
+  stores?: StoresBundle & { close(): Promise<void> };
 }
 
 /**
@@ -631,7 +633,7 @@ export async function createAsguardWiring(opts: AsguardOptions): Promise<Asguard
   }
   let stores = opts.stores;
   let armOpts: AsguardOptions = opts;
-  let built: StoresBundle | undefined;
+  let built: StoresBundle & { close(): Promise<void> } | undefined;
   if (opts.pg) {
     // lazy: a deployment that never passes `pg` never loads the pg stack. The bundle's
     // construction is fail-open (storage-pg's boot contract), and its `info` is what the

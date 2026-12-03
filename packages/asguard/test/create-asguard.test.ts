@@ -802,6 +802,9 @@ describe("createAsguardWiring", () => {
       schema: "myschema",
     });
     expect(result.stores).toBe(bundle); // the factory's bundle — close() is the caller's to call
+    // `close` is ON THE TYPE, not a cast away: the whole point of the field is the pool the
+    // factory owns, so a graceful shutdown must be able to reach for `result.stores.close()`.
+    await result.stores?.close();
     expect(result.guard).toBe(result.wiring.guard);
     await expect(result.wiring.modeStore.resolve("nobody")).resolves.toBe("shadow");
     const verdict = await result.guard.check({ text: "book a trip", identityKey: "u1" });
