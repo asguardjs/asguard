@@ -59,7 +59,8 @@ export class AsguardModule {
     return {
       module: AsguardModule,
       // No `controllers` key, ever — this module ships no endpoint. The operator surfaces are
-      // an opt-in controller the consumer registers behind THEIR auth.
+      // an opt-in controller the consumer registers behind THEIR auth: add `GuardAdminController`
+      // (exported from this package) to your own module's `controllers` array.
       providers: [
         { provide: ASGUARD_OPTIONS, useValue: options },
         wiringProvider(),
