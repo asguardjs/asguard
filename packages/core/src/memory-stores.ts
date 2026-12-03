@@ -21,6 +21,8 @@ import {
  *     comparison every existing wiring runs; the reference pins it rather than re-deriving it.
  *   · `mode.resolve` falls back to the configured default (the frozen "shadow" ship-state when
  *     none is given), never to anything per-agent.
+ *   · `mode.peek` is the raw read — the stored row or `undefined`, never the default fallback —
+ *     and carries no `updatedAt`: memory does not track write time.
  *   · `verdictSink.write` is a quiet no-op — consumers compose logging/collection on top of the
  *     port, so the reference carries none of it.
  *   · `removeByPack` sweeps only rows that carry the pack's provenance (`packId`, and with
@@ -97,6 +99,15 @@ class MemoryModeStore implements ModeStore {
 
   async set(agent: string, mode: GuardMode): Promise<void> {
     this.modes.set(agent, mode);
+  }
+
+  // The raw read: the stored row, or nothing. No defaultMode here — an operator surface asks
+  // "has this agent ever been pinned?" and the fallback is resolve's answer, not the row's.
+  // No updatedAt either: a Map of modes records no write time, so the field stays absent
+  // (key not present), which the port allows.
+  async peek(agent: string): Promise<{ mode: GuardMode } | undefined> {
+    const mode = this.modes.get(agent);
+    return mode === undefined ? undefined : { mode };
   }
 }
 

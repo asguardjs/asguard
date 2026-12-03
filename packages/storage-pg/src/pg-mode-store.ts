@@ -8,6 +8,8 @@ import { assertSchemaName, DEFAULT_PG_SCHEMA } from "./schema";
  * Unknown agents resolve to the configured `defaultMode` (core's frozen "shadow" ship-state
  * when none is given) — the fallback lives in the read path, never in a row, so a default
  * is a decision the operator can change without touching the table.
+ * `peek` is the raw read beside it: the stored row with its `updated_at`, or nothing —
+ * what an operator surface needs to show whether an agent was ever pinned, and when.
  */
 
 /** `"schema".asguard_agent_modes` — every statement below is qualified by the store's schema. */
@@ -15,6 +17,9 @@ const TABLE = (schema: string): string => `"${schema}".asguard_agent_modes`;
 
 const resolveSql = (schema: string): string =>
   `SELECT mode FROM ${TABLE(schema)} WHERE agent = $1`;
+
+const peekSql = (schema: string): string =>
+  `SELECT mode, updated_at FROM ${TABLE(schema)} WHERE agent = $1`;
 
 const setSql = (schema: string): string =>
   `INSERT INTO ${TABLE(schema)} (agent, mode, updated_at)
@@ -53,11 +58,22 @@ export function createPgModeStore(pool: Pool, opts: PgModeStoreOpts = {}): ModeS
   assertSchemaName(schema);
   const RESOLVE_SQL = resolveSql(schema);
   const SET_SQL = setSql(schema);
+  const PEEK_SQL = peekSql(schema);
   return {
     async resolve(agent: string): Promise<GuardMode> {
       try {
         const result = await pool.query(RESOLVE_SQL, [agent]);
         return result.rows[0]?.mode ?? opts.defaultMode ?? "shadow";
+      } catch (err) {
+        throw wrapPgError(err);
+      }
+    },
+
+    async peek(agent: string): Promise<{ mode: GuardMode; updatedAt?: Date } | undefined> {
+      try {
+        const result = await pool.query<{ mode: GuardMode; updated_at: Date }>(PEEK_SQL, [agent]);
+        const row = result.rows[0];
+        return row === undefined ? undefined : { mode: row.mode, updatedAt: row.updated_at };
       } catch (err) {
         throw wrapPgError(err);
       }

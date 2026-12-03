@@ -159,6 +159,26 @@ describe("createMemoryStores", () => {
       await modeStore.set("support_bot", "enforce");
       expect(await modeStore.resolve("support_bot")).toBe("enforce");
     });
+
+    it("mode peek returns the stored row after a set, with no updatedAt — memory does not track time", async () => {
+      const { modeStore } = createMemoryStores();
+      await modeStore.set("support_bot", "disabled");
+      const peeked = await modeStore.peek!("support_bot");
+      expect(peeked?.mode).toBe("disabled");
+      expect("updatedAt" in (peeked ?? {})).toBe(false);
+    });
+
+    it("mode peek is undefined for an agent with no stored row", async () => {
+      const { modeStore } = createMemoryStores();
+      expect(await modeStore.peek!("never_peeked")).toBeUndefined();
+    });
+
+    it("mode peek is undefined for a never-set agent even though resolve returns the default — the raw read", async () => {
+      const { modeStore } = createMemoryStores({ defaultMode: "enforce" });
+      // resolve applies the fallback; peek must not echo it
+      expect(await modeStore.resolve("raw_only")).toBe("enforce");
+      expect(await modeStore.peek!("raw_only")).toBeUndefined();
+    });
   });
 
   describe("driftStore", () => {

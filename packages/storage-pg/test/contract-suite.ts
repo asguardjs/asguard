@@ -291,6 +291,28 @@ export function defineStoreContract(name: string, make: () => Promise<StoresBund
         expect(await stores.modeStore.resolve("contract/agent/enforced")).toBe("enforce");
         expect(await stores.modeStore.resolve("contract/agent/untouched")).toBe("shadow");
       });
+
+      // `peek` is the RAW read — "does a row exist for this agent, and when was it last
+      // written" — which `resolve` cannot answer (it applies the defaultMode fallback and
+      // carries no timestamp). Optional on the port so older implementations still satisfy
+      // it, but an arm conforming to THIS suite must provide it: the non-null assertion is
+      // deliberate, so a missing method fails loudly instead of passing vacuously.
+      it("peek returns the stored row for a known agent", async () => {
+        await stores.modeStore.set("contract/agent/peeked", "disabled");
+        const peeked = await stores.modeStore.peek!("contract/agent/peeked");
+        expect(peeked?.mode).toBe("disabled");
+        // updatedAt is arm-dependent: implementations that track time carry it (pg), those
+        // that don't leave it absent (memory) — both conformant, but a present value must
+        // still be a Date, never a string.
+        if (peeked?.updatedAt !== undefined) expect(peeked.updatedAt).toBeInstanceOf(Date);
+      });
+
+      it("peek is undefined for an unknown agent — the raw read, not the defaultMode fallback", async () => {
+        const agent = "contract/agent/never-peeked";
+        // the fallback IS resolve's answer for this agent; peek must not echo it
+        expect(await stores.modeStore.resolve(agent)).toBe("shadow");
+        expect(await stores.modeStore.peek!(agent)).toBeUndefined();
+      });
     });
 
     describe("driftStore", () => {
