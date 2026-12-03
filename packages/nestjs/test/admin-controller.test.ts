@@ -1,5 +1,7 @@
 import "reflect-metadata";
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { RequestMethod } from "@nestjs/common";
+import { METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
 import { Test } from "@nestjs/testing";
 import { createMemoryStores } from "@triptip-org/asguard-core";
 import {
@@ -119,5 +121,36 @@ describe("GuardAdminController", () => {
     await expect(controller.setMode({ agent: "someone-else", mode: "enforce" })).rejects.toThrow(
       /abigail/,
     );
+  });
+
+  it("POST mode 'all' with an empty registry is rejected too", async () => {
+    const { controller } = await boot({ ...BASE, agents: [], mode: "shadow" });
+    await expect(controller.setMode({ agent: "all", mode: "enforce" })).rejects.toThrow(/registry/);
+  });
+});
+
+describe("GuardAdminController route metadata", () => {
+  /**
+   * The direct-instantiation style above can't see decorators, and a controller without route
+   * metadata registers as a silent no-route class — every endpoint 404s. So the decorator
+   * surface is pinned here, the way Nest itself discovers routes: PATH_METADATA / METHOD_METADATA
+   * on the class (the prefix) and on each prototype method (path + verb).
+   */
+  it("declares the routes a consumer's controllers array discovers", () => {
+    expect(Reflect.getMetadata(PATH_METADATA, GuardAdminController)).toBe("internal/guard");
+
+    // Nest stores route metadata on the handler function itself (`descriptor.value`), not on the
+    // `(target, key)` pair — the same lookup its own router does to discover routes.
+    const proto = GuardAdminController.prototype as unknown as Record<
+      string,
+      (...args: unknown[]) => unknown
+    >;
+    const route = (method: string) => ({
+      path: Reflect.getMetadata(PATH_METADATA, proto[method]),
+      verb: Reflect.getMetadata(METHOD_METADATA, proto[method]),
+    });
+    expect(route("status")).toEqual({ path: "status", verb: RequestMethod.GET });
+    expect(route("mode")).toEqual({ path: "mode/:agent", verb: RequestMethod.GET });
+    expect(route("setMode")).toEqual({ path: "mode", verb: RequestMethod.POST });
   });
 });

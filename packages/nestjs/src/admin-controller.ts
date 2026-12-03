@@ -22,6 +22,7 @@ export interface ModeFlipResponse {
 
 /** `POST mode`'s body — a concrete registry agent, or `"all"` for every configured one. */
 export interface SetModeBody {
+  /** `"all"` is reserved: an agent registered under that exact name is unreachable for flips. */
   agent: string | "all";
   mode: GuardMode;
 }
@@ -46,11 +47,13 @@ export class GuardAdminController {
   ) {}
 
   /** Every configured agent with its current mode — the status page's one read. */
+  @Get("status")
   status(): Promise<AgentStatus[]> {
     return this.guard.status();
   }
 
   /** One agent's current mode. */
+  @Get("mode/:agent")
   async mode(@Param("agent") agent: string): Promise<{ agent: string; mode: GuardMode }> {
     return { agent, mode: await this.guard.mode(agent) };
   }
@@ -60,6 +63,7 @@ export class GuardAdminController {
    * after, so the reply's `previous`/`current` are that store's real transitions, not a snapshot
    * taken before an unordered batch.
    */
+  @Post("mode")
   async setMode(@Body() body: SetModeBody): Promise<ModeFlipResponse> {
     const agents = body.agent === "all" ? this.registry() : [this.assertRegistered(body.agent)];
     const results: ModeFlip[] = [];
