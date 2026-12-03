@@ -10,7 +10,13 @@ import type {
 } from "@triptip-org/asguard-core";
 import { createMemoryStores } from "@triptip-org/asguard-core";
 import type { PgStorageInfo, PgStores } from "@triptip-org/asguard-storage-pg";
-import { createAsguardFromPorts, createAsguard, formatConfigArt, type ConfigArt } from "../src/create-asguard";
+import {
+  createAsguardFromPorts,
+  createAsguard,
+  createAsguardWiring,
+  formatConfigArt,
+  type ConfigArt,
+} from "../src/create-asguard";
 
 const SCOPE = "A demo assistant that helps with demo things.";
 
@@ -765,6 +771,85 @@ describe("createAsguard — the pg one-liner", () => {
   it("no pg — the storage factory is never touched", async () => {
     const guard = await createAsguard({ apiKey: "test-key", scope: SCOPE, anchors: ANCHORS });
     expect(createPgStoresMock).not.toHaveBeenCalled();
+    const verdict = await guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(verdict.action).toBe("allow");
+  });
+});
+
+// ─── createAsguardWiring: the wiring behind the front door — what a framework module holds ───
+
+describe("createAsguardWiring", () => {
+  beforeEach(() => createPgStoresMock.mockReset());
+
+  it("returns guard, wiring and the pg stores bundle", async () => {
+    const bundle = pgBundleMock();
+    createPgStoresMock.mockResolvedValue(bundle);
+    const logged: string[] = [];
+    const logger = { error: (m: string) => void logged.push(m) };
+    const result = await createAsguardWiring({
+      apiKey: "test-key",
+      scope: SCOPE,
+      anchors: ANCHORS,
+      pg: PG_CONFIG,
+      telemetry: false,
+      schema: "myschema",
+      logger,
+    });
+    // telemetry/schema are pg-path concerns: they ride the lazy factory call verbatim
+    expect(createPgStoresMock).toHaveBeenCalledWith(PG_CONFIG, {
+      logger,
+      telemetry: false,
+      schema: "myschema",
+    });
+    expect(result.stores).toBe(bundle); // the factory's bundle — close() is the caller's to call
+    expect(result.guard).toBe(result.wiring.guard);
+    await expect(result.wiring.modeStore.resolve("nobody")).resolves.toBe("shadow");
+    const verdict = await result.guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(verdict.action).toBe("allow");
+    expect(logged.join("\n")).toContain("pg  pg.internal:5433/triptip · schema myapp_asguard");
+  });
+
+  it("telemetry/schema absent → createPgStores receives undefined for both", async () => {
+    createPgStoresMock.mockResolvedValue(pgBundleMock());
+    const logger = { error: () => {} };
+    await createAsguardWiring({
+      apiKey: "test-key",
+      scope: SCOPE,
+      anchors: ANCHORS,
+      pg: PG_CONFIG,
+      logger,
+    });
+    const second = createPgStoresMock.mock.calls[0][1];
+    expect(second).toEqual({ logger, telemetry: undefined, schema: undefined });
+    // the keys are forwarded as-is (undefined included) so storage-pg's own defaults apply
+    expect(Object.keys(second).sort()).toEqual(["logger", "schema", "telemetry"]);
+  });
+
+  it("no pg — stores is absent, and a passed `stores` partial is not re-exposed", async () => {
+    const result = await createAsguardWiring({
+      apiKey: "test-key",
+      scope: SCOPE,
+      anchors: ANCHORS,
+      stores: { verdictSink: { write: async () => {} } },
+    });
+    expect(createPgStoresMock).not.toHaveBeenCalled();
+    expect("stores" in result).toBe(false);
+    await expect(result.wiring.modeStore.resolve("nobody")).resolves.toBe("shadow");
+    const verdict = await result.guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(verdict.action).toBe("allow");
+  });
+
+  it("the pg one-liner createAsguard still returns just the guard", async () => {
+    createPgStoresMock.mockResolvedValue(pgBundleMock());
+    const guard = await createAsguard({
+      apiKey: "test-key",
+      scope: SCOPE,
+      anchors: ANCHORS,
+      pg: PG_CONFIG,
+      printConfigOnArm: false,
+    });
+    expect(Object.keys(guard).sort()).toEqual(["check", "mode"]); // no wiring, no stores
+    expect(guard.mode).toBe("shadow");
     const verdict = await guard.check({ text: "book a trip", identityKey: "u1" });
     expect(verdict.action).toBe("allow");
   });
