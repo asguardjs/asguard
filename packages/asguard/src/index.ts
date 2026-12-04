@@ -14,4 +14,8 @@ export type { StoresBundle } from "@triptip-org/asguard-core";
 // and the composition returns a core `ComposeResult` — re-exported so a consumer can type a pack
 // of their own, or compose one standalone, without depending on core directly.
 export type { AsguardAnchorPack, ComposeResult } from "@triptip-org/asguard-core";
+// And the two verdict-side types the adapters' surfaces name (`GuardMode` on the NestJS admin
+// controller and service, `Verdict` on every `check`): same rationale — a consumer of an
+// adapter package types against these without depending on core directly.
+export type { GuardMode, Verdict } from "@triptip-org/asguard-core";
 export { composeAnchors } from "@triptip-org/asguard-core";

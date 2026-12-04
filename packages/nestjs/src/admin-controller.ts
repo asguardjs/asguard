@@ -1,7 +1,7 @@
 import { Body, Controller, Get, Inject, Param, Post } from "@nestjs/common";
-// Type-only: core arrives transitively through @triptip-org/asguard (this package's one
-// dependency), and the import is erased at emit — the runtime surface stays umbrella-only.
-import type { GuardMode } from "@triptip-org/asguard-core";
+// From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference only
+// this package's one declared dependency, so a non-hoisting install still resolves its types.
+import type { GuardMode } from "@triptip-org/asguard";
 import type { AsguardModuleOptions } from "./module";
 import { TopicGuardService, type AgentStatus } from "./service";
 import { ASGUARD_OPTIONS } from "./tokens";

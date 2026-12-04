@@ -49,6 +49,16 @@ function wiringProvider(): Provider {
 }
 
 /**
+ * Everything the consumer's own injector can reach: the service AND the two tokens. The
+ * tokens have to be exported because the opt-in `GuardAdminController` injects
+ * `ASGUARD_OPTIONS` and lives in the CONSUMER's module — Nest resolves a foreign module's
+ * controllers against its `exports` array only, so a token that stays private here is a boot
+ * crash ("Nest can't resolve dependencies of the GuardAdminController (…, ?)") for exactly
+ * the registration the README documents.
+ */
+const EXPORTS = [TopicGuardService, ASGUARD_OPTIONS, ASGUARD_WIRING];
+
+/**
  * The NestJS front door over the umbrella. `forRoot` passes a literal options object;
  * `forRootAsync` lets the consumer build it from injected providers (the ConfigService
  * discipline — never `process.env` inside a module). Both build the SAME provider chain:
@@ -66,7 +76,7 @@ export class AsguardModule {
         wiringProvider(),
         TopicGuardService,
       ],
-      exports: [TopicGuardService],
+      exports: EXPORTS,
     };
   }
 
@@ -90,7 +100,7 @@ export class AsguardModule {
         wiringProvider(),
         TopicGuardService,
       ],
-      exports: [TopicGuardService],
+      exports: EXPORTS,
     };
   }
 }

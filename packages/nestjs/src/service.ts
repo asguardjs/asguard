@@ -1,8 +1,8 @@
 import { Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
-import type { AsguardWiringResult } from "@triptip-org/asguard";
-// Type-only: core arrives transitively through @triptip-org/asguard (this package's one
-// dependency), and the import is erased at emit — the runtime surface stays umbrella-only.
-import type { GuardMode, Verdict } from "@triptip-org/asguard-core";
+// GuardMode/Verdict come from the umbrella, not core: the umbrella re-exports them, and this
+// package's one dependency is the umbrella — a type-only core import would leak into the
+// emitted .d.ts and break type resolution on a non-hoisting install of the published package.
+import type { AsguardWiringResult, GuardMode, Verdict } from "@triptip-org/asguard";
 import type { AsguardModuleOptions } from "./module";
 import { ASGUARD_OPTIONS, ASGUARD_WIRING } from "./tokens";
 
@@ -61,7 +61,11 @@ export class TopicGuardService implements OnModuleDestroy {
     return this.armed.guard.check(input);
   }
 
-  /** The agent's effective mode — the store's TTL-cached resolve, defaultMode included. */
+  /**
+   * The agent's effective mode — the wiring's RAW store read, not the guard's cached view:
+   * the flip's read-back here is fresh, while `check()`'s hot path reads modes through a TTL
+   * cache (core's `modeCacheTtlMs`, 15s), so a flip reaches verdicts within that window.
+   */
   async mode(agent: string): Promise<GuardMode> {
     return this.armed.wiring.modeStore.resolve(agent);
   }
@@ -73,9 +77,12 @@ export class TopicGuardService implements OnModuleDestroy {
 
   /**
    * The registry, as data — one row per configured agent. `peek` is the raw read (a stored row
-   * or nothing), so an absent row reports `config.defaultMode` HERE rather than through
-   * `resolve`, which would have applied the default silently: an operator surface wants the
-   * pinned-vs-defaulted distinction. No registry → an empty list; the service takes concrete
+   * or nothing), so a stored row reports its own mode and write time — the pinned-vs-defaulted
+   * distinction an operator surface wants. An ABSENT row falls through to the store's own
+   * `resolve`, not to `config.defaultMode`: a storage arm whose mode store was built without
+   * the creation mode (storage-pg's bundle — the umbrella never forwards it) falls back to
+   * "shadow", and that is the mode `check()` actually enforces, so the operator page has to
+   * say the same thing `mode()` says. No registry → an empty list; the service takes concrete
    * agents only, and any `'all'` fan-out is the controller's contract, never this method's.
    */
   async status(): Promise<AgentStatus[]> {
@@ -83,9 +90,12 @@ export class TopicGuardService implements OnModuleDestroy {
     return Promise.all(
       agents.map(async (agent): Promise<AgentStatus> => {
         const row = await this.armed.wiring.modeStore.peek?.(agent);
+        // no stored row → the same fallback the guard's check applies (never config.defaultMode
+        // on its own, which on the pg arm disagrees with the store)
+        const mode = row !== undefined ? row.mode : await this.armed.wiring.modeStore.resolve(agent);
         return {
           agent,
-          mode: row?.mode ?? this.armed.wiring.config.defaultMode,
+          mode,
           // absent, not null: the memory reference records no write time at all
           ...(row?.updatedAt === undefined ? {} : { updatedAt: row.updatedAt }),
         };

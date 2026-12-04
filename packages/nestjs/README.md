@@ -146,6 +146,10 @@ rejected loudly when no registry is configured (an empty `{results: []}` would r
 success while flipping nothing). And flips are **sequential on purpose** — each one reads
 before and after, so the reply's `previous`/`current` are that store's real transitions.
 
+One propagation window to know about: a flip is visible to `mode()` and `status()` on the
+next read, but the guard's hot path resolves modes through a TTL cache, so a flip reaches
+`check()` verdicts within `modeCacheTtlMs` — core's default is 15 seconds.
+
 ## Lifecycle and ownership
 
 `TopicGuardService implements OnModuleDestroy`. One teardown rule, and it is about
@@ -169,15 +173,17 @@ a real, catchable boot error. Consumers who must boot while the database is down
 | Member | Meaning |
 | --- | --- |
 | `check({ text, identityKey, agent?, sessionId? })` | One turn through the cascade → `Verdict`. Registry-validated when `agents` is configured. |
-| `mode(agent)` | The agent's effective mode (store's TTL-cached resolve, `defaultMode` included). |
+| `mode(agent)` | The agent's effective mode — the wiring's **raw** store read (`defaultMode` included). The flip's read-back here is fresh; the TTL cache is `check()`'s hot path, not this. |
 | `setMode(agent, mode)` | Runtime per-agent flip — `"shadow"`, `"enforce"` or `"disabled"`. |
-| `status()` | One row per configured agent: `{ agent, mode, updatedAt? }`. Absent rows report `defaultMode` (not the store's silent fallback), and `updatedAt` is present only where the store records write time (pg), absent where it doesn't (memory). |
+| `status()` | One row per configured agent: `{ agent, mode, updatedAt? }`. Absent rows report the store's own fallback — the mode `check()` enforces — and `updatedAt` is present only where the store records write time (pg), absent where it doesn't (memory). |
 | `copy` | The resolved `{ redirect, block }` refusal copy. |
 
-`status()` reads the mode store through its raw `peek` — a stored row or nothing — rather
-than through `resolve`, which would have applied `defaultMode` silently. That is what lets
-an operator surface tell "this agent's mode is pinned" from "this agent has never been
-flipped".
+`status()` reads a stored row through the store's raw `peek` — its mode and its write time —
+and falls through to the store's own `resolve` only when no row exists. A stored row is the
+pinned value; an absent row reports exactly what `mode()` (and therefore `check()`) enforce,
+which on the `pg:` path differs from `config.defaultMode` whenever the mode store was built
+without the creation mode. That is what lets an operator surface tell "this agent's mode is
+pinned" from "this agent has never been flipped".
 
 ## Refusal copy
 
