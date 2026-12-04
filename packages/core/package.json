@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard-core",
-  "version": "0.1.25",
+  "version": "0.1.26",
   "description": "Purpose-scoping guardrails for LLM agents — the tiered cascade core (zero dependencies)",
   "license": "MIT",
   "main": "dist/index.js",

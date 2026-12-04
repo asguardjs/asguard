@@ -24,6 +24,18 @@ version together (Monorepo-wide versions, semver).
   JSON in `createAsguard()` shape, ready to port into your service. Auto-falls
   back to mock mode when no key is present.
 
+- **`/ledger` + `/verdicts [n]`** — the persistent calibration view in the
+  playground: the ledger's buckets (total / allowed / deflected, with
+  `ambiguous` as a band measure that overlaps them) plus the per-leg split,
+  then the `n` newest rows newest-first (`ts · agent · action · leg · band ·
+  flagged`) — effective actions, no message text. The reads go through
+  storage-pg's new read surface over the wired store, fed by `pgDeps` — the
+  connection config the wiring result now hands back (`--pg` only; an
+  in-memory session prints that it keeps no ledger). A `--pg` session now also
+  stamps every ledger row with the message embedding — derived through the
+  same hoisted embedding port the fast path uses, so the ledger stays one
+  geometry — and a coarse `lang` tag (script-range bucket, `latn` default),
+  which is the input Arc B's mining loop consumes.
 - **The simple front door**: `createAsguard({ apiKey, scope, anchors, mode })` — one async
   call arms the full cascade with Gemini providers, in-memory stores, console
   telemetry and shadow-mode defaults. Compose-your-own remains available via
@@ -131,6 +143,21 @@ version together (Monorepo-wide versions, semver).
   The ledger has no content column, so verdicts are analyzable without storing message text.
   Retention is consumer-scheduled (`runRetention`, default 30 days, strictly `<`), carried by
   the bundle and exposed standalone.
+- **The ledger's read surface** — `ledgerStats(deps, { schema? })` (total,
+  allowed, deflected, `ambiguous`, per-leg split) and `recentVerdicts(deps,
+  { schema?, limit? })` (the newest-first feed), schema-qualified and
+  parameterized like the write path, reading the same frozen DDL — no new
+  column, no migration. The buckets read the **effective** action
+  (`COALESCE(original_action, action)`): in shadow — the posture dogfooding
+  runs in — a would-have-deflect is stored as `allow` with the intent in
+  `original_action`, so bucketing the literal column would read a shadow
+  ledger as 100% allowed and leave `deflected` empty; `ambiguous` counts the
+  embedding band and overlaps the other two rather than partitioning them.
+  `recentVerdicts` reports the effective action with the raw
+  `original_action` beside it. No raw text on the way out either — neither
+  statement selects `reason` or synthesizes a content column — and the guards
+  run before the pool is touched (schema, limit), pool errors surfacing as
+  `PG_UNREACHABLE`.
 - **Guards where correctness needs them, none where it would hurt.** The anchor path rejects
   non-768-dim and non-unit vectors before any SQL (`DIMENSION_MISMATCH` / `NON_UNIT_VECTOR`,
   and `anchorFilter` narrows loads by model/corpus version); the sink's embedding is ungated —
@@ -248,6 +275,17 @@ a working scope on day one.
 
 ### Fixed — `@triptip-org/asguard`
 
+- **Playground `--pg` verdicts landed nowhere.** The REPL's rebuild replaced
+  `wiring.sink.write` with a log-only function, cutting the delegation to the
+  pg verdict sink (the overwrite predated the log+delegate wrapper and was
+  never updated), so every `--pg` session left an empty ledger — anchors
+  persisted, verdicts did not. The replacement now chains: print the
+  `[TOPIC GUARD]` line exactly as before, then embed the message through the
+  session's embedding port and hand the extended row (embedding + `lang`) to
+  the wired pg sink — log → embed → pg write, no double log. The chain stays
+  inside the write the orchestrator calls fire-and-forget: a rejecting embed
+  or write is caught and logged, `check()` still resolves, the REPL continues
+  (pinned by tests from the playground side).
 - **Playground module no longer boots the CLI on import** — the entrypoint
   is guarded (`isDirectRun`, symlink-aware for `node_modules/.bin` bins),
   fixing the unhandled `process.exit(1)` that failed the monorepo

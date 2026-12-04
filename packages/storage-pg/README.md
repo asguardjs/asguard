@@ -194,7 +194,9 @@ sink when no calibration data shows up. No `logger`, no line, per the rule above
 
 The ledger stores what the cascade produced, never what the user said: there is no content
 column. Band fields, actions, latencies, reasons and the derived embedding are all there;
-message text is not, so calibration analysis never reads utterances.
+message text is not, so calibration analysis never reads utterances. And the ledger is
+readable, not just writable — [Reading the ledger](#reading-the-ledger-ledgerstats-and-recentverdicts)
+is the stats + recent-feed surface the calibration view is built on.
 
 One asymmetry worth knowing: **the sink's embedding is not norm-checked.** The anchor path
 asserts dims and unit length *before* SQL because a misconfigured provider there silently
@@ -204,6 +206,55 @@ non-normalized vector is stored as-is for later analysis. Best-effort end to end
 *does* throw a typed `AsguardPgError` on a real pg failure, but core's orchestrator treats
 telemetry as fire-and-forget (the write is dropped with a `logger.error`, the verdict is
 unaffected), and nothing in this package rejects a write over a bad embedding.
+
+## Reading the ledger: `ledgerStats` and `recentVerdicts`
+
+The ledger's read side lives here, next to its writer — the same schema knowledge (qualified
+names, the pinned column list), the same parameterized posture, and no raw SQL in the
+playground or any other consumer:
+
+```typescript
+import { ledgerStats, recentVerdicts } from "@triptip-org/asguard-storage-pg";
+
+const stats = await ledgerStats({ connectionString: process.env.DATABASE_URL });
+// { total, allowed, deflected, ambiguous, byLeg: { "embed-text": 12, … } }
+const rows = await recentVerdicts({ pool }, { schema: "myapp_asguard", limit: 20 });
+```
+
+`ledgerStats` is the calibration view, **bucketed on the effective action** —
+`COALESCE(original_action, action)`. In shadow (the ship state, and the posture dogfooding
+runs in) the orchestrator never writes a deflection: a would-have-redirect lands as
+`action = 'allow'` with the intent preserved in `original_action`, so bucketing the literal
+column would read a shadow ledger as 100% allowed and leave `deflected` empty — useless
+exactly where the calibration view matters most. `allowed` counts effective `'allow'`,
+`deflected` counts effective `'redirect'` or `'block'` (shadow rows included, by what they
+would have done), and `ambiguous` counts `embed_band = 'ambiguous'` — a band measure that
+**overlaps** the other two, never a third exclusive pile. `total` is `count(*)`, not a sum of
+the buckets; `byLeg` is one entry per leg that has written at least once.
+
+`recentVerdicts` is the feed: `limit` rows (default 10), newest first, each reporting the
+effective `action` with the raw `originalAction` beside it so a caller can tell a rewritten
+deflection from a literal one — `ts`, `agent`, `identityKey`, `action`, `originalAction`,
+`leg`, `flagged`, `embedBand`, `decisionsP`, `latencyMs`. Ten fields, none of them raw text:
+the read surface never selects `reason` either, because a scripted reason is still free text
+a calibration summary does not need.
+
+Both take the same `deps` shape as `createPgStores` (`{ connectionString }` or `{ pool }`) —
+a connection string means a short-lived pool built for the call and ended in `finally`, an
+injected pool is used as given and never ended — and both guard their arguments **before the
+pool is touched**: the schema through the same plain-identifier check, `limit` as a
+non-negative integer. A bad value throws a plain `Error` naming it rather than dying inside pg
+and arriving mislabeled as a transport failure; pool errors surface as `PG_UNREACHABLE` with
+the original error as `cause`. There is deliberately no `MISSING_CREDENTIALS` here — that code
+is a boot-time contract, and a one-shot read has no boot.
+
+Nothing here writes: the sink stays the ledger's only writer, and every column these
+statements name already exists in the frozen DDL — no migration, no new table. Two honest
+edges: `ledgerStats` runs its aggregates and its `GROUP BY leg` as two statements with no
+snapshot, so a retention delete landing between them can tear the view by a few rows (a
+telemetry summary tolerates that; taking a transaction would cost every caller one it does
+not need), and both statements scan the whole ledger — fine at dogfooding scale, something to
+index or snapshot past it.
 
 ## Dimensions are pinned at 768
 
@@ -218,6 +269,15 @@ vectors an existing corpus cannot be scored against. Re-embed the corpus, then c
 pin. Until you do, `anchorFilter: { modelVersion, corpusVersion }` narrows every `load` to
 the versions your legs expect — the wrong-version rows stay unread in SQL rather than being
 filtered out in JS after the fact.
+
+The ledger carries the same assumption with none of the guards: `asguard_verdicts.embedding`
+is `vector(768)` with **no `model_version` column beside it** (the DDL is frozen), so a stored
+verdict embedding cannot say which encoder wrote it — the ledger's single-encoder assumption
+is exactly the anchor pin, and it is on the operator to keep it. Swapping encoders therefore
+mixes geometries in the ledger: the new vectors sit beside the old ones with nothing in the
+schema to separate them, and any future similarity work over the column reads both at once.
+Clearing the ledger when you swap is the recovery today; giving verdict embeddings their own
+provenance is a schema migration this package deliberately does not have yet.
 
 ## Retention: you schedule it, the bundle carries it
 
@@ -322,6 +382,10 @@ this schema would score identically to today's in-JS cosine without a data migra
   `"asguard"` schema, for migration systems. `anchorsDdl` / `anchorsIndexDdl` / `modesDdl` /
   `driftDdl` / `verdictsDdl` / `verdictsTsIndexDdl` / `createSchemaDdl` build the same
   statements for a custom schema; `DEFAULT_PG_SCHEMA` is that default.
+- `ledgerStats(deps, opts?)` → `LedgerSummary` (`total`, `allowed`, `deflected`, `ambiguous`,
+  `byLeg`) and `recentVerdicts(deps, opts?)` → `LedgerRow[]` — the read surface
+  ([above](#reading-the-ledger-ledgerstats-and-recentverdicts)); `opts` is `schema` (plus
+  `limit` on the feed), `LedgerStatsOpts` / `RecentVerdictsOpts` are the option types.
 - `createPgAnchorStore` / `createPgModeStore` / `createPgDriftStore` / `createPgVerdictSink` —
   the individual stores, if you assemble the bundle yourself (`PgSinkInput` is the sink's
   widened input: band fields, `embedding`, `messageId`, `lang`).

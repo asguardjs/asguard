@@ -154,6 +154,18 @@ saying so; `--mock` still wins over `--pg` (the toy classifier keeps no state).
 How to configure the storage package itself:
 [packages/storage-pg/README.md](../storage-pg/README.md#configuration).
 
+**What a `--pg` session produces.** Every verdict lands in `asguard_verdicts`
+with the message's **embedding** — derived through the same embedding port the
+fast path uses, so identical text embeds identically and the ledger stays one
+geometry — and a coarse **`lang`** stamp (a script-range bucket: `latn`,
+`cyrl`, `han`, `arab`, …; never a language identifier). That is two embed calls
+per message under pg: the check embed scores the verdict, the ledger embed
+archives it — same text, same encoder, identical vectors. In-memory sessions
+pay exactly one embed; rows that die with the process don't earn quota. No
+message text is stored either way — the ledger is content-free. Those rows are
+what makes dogfooding accumulate: `/ledger` prints the calibration buckets and
+`/verdicts [n]` the newest rows, read back across sessions from Postgres.
+
 **The demo assistant.** It answers in-scope messages so you can assess replies,
 not just verdicts: scope-prompted under enforce (every message reaching it has
 already passed the guard), a bare helpful assistant under shadow — the verdict
