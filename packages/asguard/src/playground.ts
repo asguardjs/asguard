@@ -445,9 +445,12 @@ export interface SessionState {
  * embedded through that port and the extended row goes through the wired pg verdict sink.
  * In-memory there is no ledger, so the print is all that fires and the message pays exactly
  * one embed (the check's) — no quota is spent on ephemeral rows. An empty or unset slot is
- * still embedded (as `latn`): only a non-wired sink skips the ledger write. A failure in
- * that chain (an embed outage, a dead database) rejects the write, which core's
- * fire-and-forget telemetry contract turns into one loud log line — the turn is untouched.
+ * still embedded (as `latn`): only a non-wired sink skips the ledger write. The chain
+ * deliberately stays inside the write core calls fire-and-forget: the orchestrator catches
+ * both a rejecting write and a sync throw, so `check` always resolves and the REPL never
+ * dies on a write failure — one loud log line is all a pg hiccup costs. Keep it there;
+ * awaiting this write on the `handleLine` path would turn that hiccup into a crash (and the
+ * pinning test in `playground.test.ts` fails loudly first).
  */
 export function installSink(wiring: AsguardWiring, state: SessionState): void {
   wiring.sink.write = async (v) => {

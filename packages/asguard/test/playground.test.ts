@@ -700,6 +700,36 @@ describe("the sink chain — verdicts reach the ledger", () => {
     expect(writes[0].lang).toBe("latn");
     expect(texts).toContain("");
   });
+
+  /**
+   * The crash-safety contract, pinned from the playground side: the ledger write runs where
+   * core's fire-and-forget telemetry catches it, so a rejecting sink costs one log line —
+   * never the turn. If a refactor ever awaits this write on the handleLine path, this test
+   * fails loudly instead of a live dogfooding session crashing.
+   */
+  it("a rejecting ledger write never reaches the turn: check resolves, the failure is logged, the REPL goes on", async () => {
+    const texts: string[] = [];
+    const deadSink: VerdictSink = {
+      write: async () => {
+        throw new Error("pg write failed: connection reset");
+      },
+    };
+    const state = telemetryState(trackingEmbedding(texts), { ...pgBundle(), verdictSink: deadSink });
+    const wiring = await arm(state);
+    const logged: string[] = [];
+    const spy = vi.spyOn(console, "error").mockImplementation((m: unknown) => void logged.push(String(m)));
+    try {
+      const verdict = await check(wiring, "hi"); // resolves — never rejects
+      expect(["allow", "redirect", "block"]).toContain(verdict.action);
+      await vi.waitFor(() =>
+        expect(logged.some((l) => l.includes("verdict sink failed"))).toBe(true), // the drop is loud
+      );
+      const next = await check(wiring, "hello there"); // the loop continues after the failure
+      expect(["allow", "redirect", "block"]).toContain(next.action);
+    } finally {
+      spy.mockRestore();
+    }
+  });
 });
 
 describe("the umbrella's playground exports", () => {
