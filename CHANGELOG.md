@@ -65,6 +65,13 @@ version together (Monorepo-wide versions, semver).
   (`pack:cluster:utterance`) are stable. Composition warnings (a generic-only
   install, or a pack that composes to no `out` clusters) are logged, never
   swallowed.
+- **`createAsguardWiring(options)`** — the same arm as `createAsguard`, with the wiring
+  kept: it returns `{ guard, wiring, stores? }` instead of the guard alone (`stores` is
+  present only when `pg` built the bundle — its `close()` is the sanctioned pool teardown).
+  `createAsguard` now delegates to it and its public return is unchanged. The pg path also
+  gains two options on `AsguardOptions`: `telemetry: false` (withhold the verdicts ledger)
+  and `schema` (which schema the four tables live under), both forwarded verbatim to the
+  lazy `createPgStores` call — the one-liner can finally reach them.
 
 ### Added — `@triptip-org/asguard-core`
 
@@ -87,6 +94,12 @@ version together (Monorepo-wide versions, semver).
   synthesized `anchor-N` ids (counting only the mints), strictly-expiring block windows,
   default-mode fallback, and a quiet sink consumers compose on top of. `defaultMode` seeds
   the fallback; `anchorFilter` narrows every load by corpus/model version.
+- **`ModeStore.peek(agent)`** — the raw read beside `resolve`: `{ mode, updatedAt? }` for a
+  stored row, `undefined` when there is none — the distinction `resolve` folds away by
+  falling back to `defaultMode`. Optional on the port (a `{ resolve, set }` store still
+  satisfies it), implemented by the memory reference (no write time) and pg (which selects
+  `updated_at`), and pinned as a store-contract case on both arms. This is what an operator
+  surface needs to answer "is this agent's mode pinned, or just the default?"
 
 ### Added — `@triptip-org/asguard-storage-pg`
 
@@ -181,6 +194,50 @@ a working scope on day one.
   data and privacy (4 clusters, ≥ 5 utterances each). Pack id
   `account_management` — npm names allow the hyphen, the frozen cluster-id
   validator does not.
+
+### Added — `@triptip-org/asguard-nestjs`
+
+- **The cascade as a Nest dependency**: `AsguardModule.forRoot(options)` — the options are
+  the umbrella's `AsguardOptions` verbatim (`pg` one-liner, `stores` bundle, `packs`,
+  `telemetry`, `schema` all pass straight through) plus the module's own three (`agents`,
+  `copy`, `logger`), and the arming is an awaited async factory provider: Nest instantiates
+  the module only after `createAsguardWiring` resolves, so the cascade is armed — anchors
+  embedded, incremental seed done, storage connected — by the time `compile()`/`init()`
+  returns, and a seed rejection is a real boot error you can catch at startup, never a
+  fire-and-forget unhandled rejection. `forRootAsync({ imports, inject, useFactory })` is
+  the ConfigService discipline — the factory's `inject`s resolve first and its promise is
+  awaited, so the options are plain data by the time the wiring factory runs. Both build the
+  same provider chain (`ASGUARD_OPTIONS` → `ASGUARD_WIRING` → `TopicGuardService`) and both
+  register zero routes.
+- **`TopicGuardService`** — the injectable one-call-per-turn surface:
+  `check({ text, identityKey, agent?, sessionId? })` returns the umbrella's `Verdict`, and
+  the operator reads ride beside it — `mode(agent)`, `setMode(agent, mode)`, `status()` and
+  `copy`, the resolved refusal pair. Thin on purpose (the umbrella's guard does the work),
+  with two rules of its own: the registry check on `check`, and the pool teardown on
+  destroy — `OnModuleDestroy` ends the pool the wiring factory built via the `pg:` path,
+  while a `stores:` bundle you passed is never touched. `status()` reads the mode store's
+  raw `peek` rather than `resolve`, so an absent row reports `defaultMode` here instead of
+  through the silently-defaulting resolve, and `updatedAt` appears only where the store
+  records write time.
+- **`GuardAdminController` — opt-in, never auto-registered.** The DynamicModule carries no
+  `controllers` key, ever: the consumer imports the class into their own module's
+  `controllers` array, behind THEIR auth (asguard ships no auth — in triptip it is the same
+  `CloudRunAuthGuard` that fronts every other `/internal/*` route). Three routes under
+  `internal/guard` — `GET status`, `GET mode/:agent`, `POST mode` (flip →
+  `{ agent, previous, current, appliedAt }`) — and `POST mode` takes `"all"`, fanning out
+  over the configured registry, sequential on purpose so `previous`/`current` are each
+  store's real transitions.
+- **The registry validates, on both paths.** `agents: string[]` in the options: `check`'s
+  agent must be one of them when set (a rejection naming the configured agents — a missing
+  or unknown agent is a caller bug, loud), `status()` lists exactly them, and the
+  controller's flips enforce the same rule — a typo'd agent name is a loud rejection rather
+  than a silently-created mode row, and `"all"` with no registry is rejected rather than
+  reading as a successful flip of nothing.
+- **Refusal copy ships as constants, never executed** — `DEFAULT_REDIRECT_COPY` /
+  `DEFAULT_BLOCK_COPY`, domain-neutral because the words that turn a user away are the
+  consumer's voice; `copy: { redirect, block }` replaces either half. Synthesizing the
+  reply, streaming it, marking the conversation stay consumer-side, exactly like verdict
+  execution itself: the package ships words, not endpoints.
 
 ### Changed — `@triptip-org/asguard`
 

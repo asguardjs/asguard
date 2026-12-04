@@ -83,6 +83,20 @@ export interface AsguardOptions {
    * only when this option is set). Mutually exclusive with `stores`. Absent → in-memory.
    */
   pg?: PgDeps;
+  /**
+   * `pg` only — `false` withholds the verdicts ledger entirely: storage-pg provisions no
+   * table for it, ships a quiet no-op sink, and emits one boot line saying calibration data
+   * will not accumulate. Absent or `true` provisions the ledger. Forwarded verbatim to the
+   * lazy `createPgStores` call; without `pg` it means nothing (the in-memory sink is a quiet
+   * no-op already).
+   */
+  telemetry?: boolean;
+  /**
+   * `pg` only — the Postgres schema asguard's four tables live under (storage-pg's own
+   * default is `"asguard"`; it must be a plain identifier). Forwarded verbatim to the lazy
+   * `createPgStores` call; without `pg` it means nothing (in-memory has no schema).
+   */
+  schema?: string;
   /** Provider call budgets in ms — defaults from core DEFAULT_CONFIG (300 embed / 1500 judge). */
   timeouts?: { embedMs?: number; decisionsMs?: number };
   /**
@@ -583,10 +597,34 @@ export function createAsguardFromPorts(deps: {
 }
 
 /**
- * The front door. One async call: anchors are embedded once, the cascade is
- * fully armed (in shadow mode by default) when the promise resolves.
+ * What the front door builds and (until now) dropped: the guard AND the wiring behind it
+ * (the mode store a runtime per-agent flip needs, the effective config, the retryable
+ * `seed`, the loud-failure ledger, the decorated sink) and — when `pg` built the bundle —
+ * the bundle itself, whose `close()` ends the factory-owned pool. A framework module
+ * (a NestJS `onModuleDestroy`, a graceful-shutdown hook) needs exactly those handles.
  */
-export async function createAsguard(opts: AsguardOptions): Promise<AsguardGuard> {
+export interface AsguardWiringResult {
+  /** The armed cascade — the same object `createAsguard` returns. */
+  guard: AsguardGuard;
+  /** modeStore, config, seed, errors, sink. */
+  wiring: AsguardWiring;
+  /**
+   * The pg bundle, when `pg` built it — its `close()` is yours: the factory-owned pool ends
+   * only when the caller calls it, so a graceful shutdown reaches for this field. In-memory
+   * boots leave it absent, and a consumer-passed `stores` partial is NOT re-exposed here (the
+   * caller already holds what they passed). Typed as the bundle plus `close` — the one method
+   * the caller is on the hook for — rather than the bare bundle, so the type says there is
+   * something to close when there is.
+   */
+  stores?: StoresBundle & { close(): Promise<void> };
+}
+
+/**
+ * The front door's body, returning everything it builds. Same construction as ever — the
+ * `pg`+`stores` mutual-exclusion error, the lazy pg stack, the awaited seed — it just no
+ * longer throws the handles away.
+ */
+export async function createAsguardWiring(opts: AsguardOptions): Promise<AsguardWiringResult> {
   if (opts.pg && opts.stores) {
     throw new Error(
       "asguard: pass either pg or stores — both configure the same storage " +
@@ -595,13 +633,19 @@ export async function createAsguard(opts: AsguardOptions): Promise<AsguardGuard>
   }
   let stores = opts.stores;
   let armOpts: AsguardOptions = opts;
+  let built: StoresBundle & { close(): Promise<void> } | undefined;
   if (opts.pg) {
     // lazy: a deployment that never passes `pg` never loads the pg stack. The bundle's
     // construction is fail-open (storage-pg's boot contract), and its `info` is what the
     // arm-time art renders in the storage row.
     const { createPgStores } = await import("@triptip-org/asguard-storage-pg");
-    const bundle = await createPgStores(opts.pg, { logger: opts.logger ?? console });
+    const bundle = await createPgStores(opts.pg, {
+      logger: opts.logger ?? console,
+      telemetry: opts.telemetry,
+      schema: opts.schema,
+    });
     stores = bundle;
+    built = bundle;
     armOpts = { ...opts, storage: bundle.info };
   }
   const wiring = createAsguardFromPorts({
@@ -613,5 +657,16 @@ export async function createAsguard(opts: AsguardOptions): Promise<AsguardGuard>
     stores,
   });
   await wiring.seed();
-  return wiring.guard;
+  return built === undefined
+    ? { guard: wiring.guard, wiring }
+    : { guard: wiring.guard, wiring, stores: built };
+}
+
+/**
+ * The front door. One async call: anchors are embedded once, the cascade is
+ * fully armed (in shadow mode by default) when the promise resolves.
+ */
+export async function createAsguard(opts: AsguardOptions): Promise<AsguardGuard> {
+  const { guard } = await createAsguardWiring(opts);
+  return guard;
 }

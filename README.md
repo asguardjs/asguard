@@ -58,10 +58,11 @@ message ─▶ embedding fast path (~10–30ms)
 | `@triptip-org/asguard-anchors-hr` | starter pack — HR domain (small, format-proving) | 🔨 PR #5 |
 | `@triptip-org/asguard-anchors-account-management` | starter pack — account management (small, format-proving) | 🔨 PR #5 |
 | `@triptip-org/asguard-bench` | the "Beats Good Enough" benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus | ✅ shipped (operator-run) |
-| `@triptip-org/asguard-nestjs` | NestJS module + DI wiring | roadmap |
+| `@triptip-org/asguard-nestjs` | `AsguardModule.forRoot()` + `TopicGuardService` — the cascade as a NestJS dependency, operator routes as an opt-in controller | 🔨 PR #6 |
 
 Status key: **✅ shipped** = merged to `main` (PRs #1–#4); **🔨 PR #5** =
-landed on the open anchor-packs branch, not merged yet.
+landed on the open anchor-packs branch, not merged yet; **🔨 PR #6** = landed
+on the open nestjs branch, not merged yet.
 
 Public release renames the scope to `@asguard/*` on npmjs.com; package
 identity and registry scope are deliberately decoupled.

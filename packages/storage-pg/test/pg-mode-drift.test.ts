@@ -73,6 +73,17 @@ describePg("pg mode + drift stores", () => {
     await expect(modes.resolve("pg/agent/never-set")).resolves.toBe("enforce");
   });
 
+  it("peek hands back the stored row with its updated_at — what only the raw read can give", async () => {
+    const modes = createPgModeStore(pool, {});
+    await modes.set("pg/agent/peek", "disabled");
+    const peeked = await modes.peek!("pg/agent/peek");
+    expect(peeked?.mode).toBe("disabled");
+    // the column the port never exposed before: when this agent's mode was last written
+    expect(peeked?.updatedAt).toBeInstanceOf(Date);
+    // and an agent with no row peeks as undefined — the fallback is resolve's job, not peek's
+    expect(await modes.peek!("pg/agent/never-peeked")).toBeUndefined();
+  });
+
   it("a pool that cannot answer throws PG_UNREACHABLE with the original error as cause", async () => {
     // Nothing listens here, so the first query fails at connect time — the one path where a
     // store error is a transport failure rather than a data failure.

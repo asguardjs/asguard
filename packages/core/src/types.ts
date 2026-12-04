@@ -73,6 +73,15 @@ export interface AnchorStore {
 export interface ModeStore {
   resolve(agent: string): Promise<GuardMode>;
   set(agent: string, mode: GuardMode): Promise<void>;
+  /**
+   * The RAW read for operator surfaces: whether a stored row EXISTS for this agent, and when
+   * it was last written — neither of which `resolve` can say (it applies the `defaultMode`
+   * fallback and carries no timestamp). `undefined` = no stored row, so the caller falls back
+   * to `defaultMode` itself. Optional on the port so implementations written before it still
+   * satisfy `ModeStore`; `updatedAt` is absent in implementations that don't track write time
+   * (the memory reference), a Date where they do (pg).
+   */
+  peek?(agent: string): Promise<{ mode: GuardMode; updatedAt?: Date } | undefined>;
 }
 export interface DriftStore {
   isBlocked(identityKey: string): Promise<boolean>;
