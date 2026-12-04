@@ -172,6 +172,8 @@ enforce mode, a redirect or block verdict substitutes the scripted deflection).
 | `/why` | Explains the last verdict in plain words — which leg ruled and on which numbers. |
 | `/drift` | The projected drift state for this session: the consecutive-deflect streak out of 3, and whether this identity is blocked (24h window). |
 | `/stats` | Session tally: total messages, allow/redirect/block, flagged, verdicts per leg. |
+| `/ledger` | The persistent ledger's calibration buckets — total, allowed, deflected, ambiguous, and the per-leg split — read back from Postgres (`--pg` only; in-memory sessions print that they keep no ledger). Buckets read the **effective** action, so a shadow-rewritten deflection counts as deflected; `ambiguous` overlaps the other two (it is a band measure, not a third bucket). |
+| `/verdicts [n]` | The `n` newest ledger verdicts, newest first (default 10): `ts · agent · action · leg · band · flagged`, effective actions, no message text. `--pg` only. |
 | `/export [file]` | Writes the tuned config as JSON — `{ scope, mode, anchors }` (plus a `note` field) — the same shape `createAsguard()` takes, ready to port into your service. Default file: `asguard.config.json`. |
 | `/import <file.json>` | Loads an `/export`-shaped (or hand-tuned) config: scope, mode and anchors applied, then re-arms. |
 | `/help` | The command list. |

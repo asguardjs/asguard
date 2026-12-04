@@ -24,7 +24,16 @@ import {
   type LoggerPort,
   type Verdict,
 } from "@triptip-org/asguard-core";
-import { createPgStores, type PgSinkInput, type PgStores } from "@triptip-org/asguard-storage-pg";
+import {
+  createPgStores,
+  ledgerStats,
+  recentVerdicts,
+  type LedgerRow,
+  type LedgerSummary,
+  type PgDeps,
+  type PgSinkInput,
+  type PgStores,
+} from "@triptip-org/asguard-storage-pg";
 import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
 import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
 import { createAsguardFromPorts } from "./create-asguard.js";
@@ -352,6 +361,130 @@ export function explainVerdict(
   return "Verdict produced by the cascade (see the box for details).";
 }
 
+// ─── the persistent calibration view: /ledger + /verdicts ───
+
+/**
+ * What an in-memory session gets from both ledger commands, one line: the ledger is a `--pg`
+ * artifact — the write path is the wired verdict sink — so an in-memory session keeps
+ * neither rows nor a read surface, and `/stats` is the only view it has. The fix is named on
+ * the same line, never implied.
+ */
+const NO_PERSISTENT_LEDGER =
+  "  no persistent ledger — in-memory sessions don't write one; start with --pg <url> " +
+  "(or ASGUARD_PG_URL)";
+
+/**
+ * `/ledger`'s render — pure. The four buckets and the per-leg split as plain lines in the
+ * `/stats` house style. `ambiguous` overlaps allowed/deflected (it is a band measure, not a
+ * third bucket), which is exactly why the buckets share one line: the reader sees the
+ * overlap instead of three numbers that look exclusive. Legs are sorted by name so the line
+ * is stable regardless of the order the rows came back in.
+ */
+export function renderLedgerSummary(summary: LedgerSummary): string[] {
+  const legs = Object.keys(summary.byLeg).sort();
+  return [
+    `  ledger: ${summary.total} verdicts — allowed ${summary.allowed}, deflected ${summary.deflected}, ` +
+      `ambiguous ${summary.ambiguous}`,
+    `  by leg: ${legs.map((leg) => `${leg} ${summary.byLeg[leg]}`).join(", ") || "none"}`,
+  ];
+}
+
+/**
+ * The feed's ts as a bare UTC stamp — sortable, locale-independent, no millisecond noise. A
+ * ts that is not a real date renders `—` instead of throwing: a telemetry line never costs
+ * the REPL a crash.
+ */
+function formatLedgerTs(ts: Date): string {
+  const date = new Date(ts);
+  return Number.isNaN(date.getTime()) ? "—" : date.toISOString().slice(0, 19).replace("T", " ");
+}
+
+/**
+ * `/verdicts`' render — pure. One line per row, in the order given (storage returns them
+ * newest first; the render never re-sorts): `ts · agent · action · leg · band · flagged`,
+ * where `action` is already the EFFECTIVE one — a shadow-rewritten deflection reports the
+ * redirect it would have been. The band prefers the embedding leg's; the decisions leg
+ * stores a probability rather than a band, and re-deriving a band here would fork core's
+ * thresholds into a renderer, so its p stands in; a row with neither signal reads `—`.
+ * Everything printed is an identifier, an enum, a band or a number: `LedgerRow` carries no
+ * raw text and this render adds none.
+ */
+export function renderLedgerRows(rows: LedgerRow[]): string[] {
+  return rows.map((row) => {
+    const band = row.embedBand ?? (row.decisionsP !== null ? `p ${row.decisionsP.toFixed(2)}` : "—");
+    return (
+      `${formatLedgerTs(row.ts)} · ${row.agent} · ${row.action} · ${row.leg} · ${band} · ` +
+      `flagged=${String(row.flagged)}`
+    );
+  });
+}
+
+/**
+ * `/ledger`: the persistent ledger's buckets. The read rides the session's own pg config —
+ * `state.pgDeps`, hoisted where the pg open succeeded — against the schema the bundle
+ * provisioned (`state.stores.info.schema`), so the view is of exactly the ledger this
+ * session writes. The read function is a parameter (the `modeFlip` `rebuild` precedent) so
+ * tests inject a double; the REPL passes nothing and gets storage-pg's `ledgerStats`, whose
+ * `{ connectionString }` inlet opens its own short-lived pool per call — the bundle's pool
+ * stays the write path. `pgDeps` carries credentials: it feeds the read and nothing else,
+ * and nothing it holds reaches output (the banner describes the database through
+ * `state.stores.info`, which has no credentials by shape). A failed read is one error line —
+ * a calibration view must never take the REPL down.
+ */
+export async function ledgerCommand(
+  state: SessionState,
+  read: typeof ledgerStats = ledgerStats,
+): Promise<void> {
+  if (!state.pgDeps) {
+    console.log(NO_PERSISTENT_LEDGER);
+    return;
+  }
+  try {
+    const summary = await read(state.pgDeps, { schema: state.stores?.info.schema });
+    for (const line of renderLedgerSummary(summary)) console.log(line);
+  } catch (err) {
+    console.log(`  ledger read failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * `/verdicts [n]`: the newest n verdicts (default 10) from the persistent ledger, newest
+ * first. A non-numeric or negative argument is a usage line, not a read — the REPL can say
+ * what it wanted before touching the database (storage-pg guards its limit too; this is the
+ * friendlier of the two). Same inlet, same injectable read, same one-line failure contract
+ * as `/ledger`.
+ */
+export async function verdictsCommand(
+  state: SessionState,
+  arg: string,
+  read: typeof recentVerdicts = recentVerdicts,
+): Promise<void> {
+  if (!state.pgDeps) {
+    console.log(NO_PERSISTENT_LEDGER);
+    return;
+  }
+  const parsed = arg.trim();
+  let limit = 10;
+  if (parsed) {
+    if (!/^\d+$/.test(parsed)) {
+      console.log("  usage: /verdicts [n] — how many recent verdicts to show (default 10)");
+      return;
+    }
+    limit = Number.parseInt(parsed, 10);
+  }
+  try {
+    const rows = await read(state.pgDeps, { schema: state.stores?.info.schema, limit });
+    if (rows.length === 0) {
+      console.log("  the persistent ledger is empty — no verdicts written yet");
+      return;
+    }
+    console.log(`  ${rows.length} recent verdict${rows.length === 1 ? "" : "s"} — newest first:`);
+    for (const line of renderLedgerRows(rows)) console.log(line);
+  } catch (err) {
+    console.log(`  ledger read failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** Parse an exported/ported config file: { scope?, mode?, anchors } (lenient). */
 export function importConfigFile(path: string): {
   scope?: string;
@@ -423,6 +556,16 @@ export interface SessionState {
   verdicts: Verdict[];
   /** Opened once per process (`openPgStores`) — every rebuild reuses it, `/exit` closes it. */
   stores?: PgStores;
+  /**
+   * The pg config this session opened with (`{ connectionString }`) — the read surface's
+   * inlet. This branch's playground builds its bundle through `openPgStores` rather than
+   * `createAsguardWiring`, so the config the caller handed the factory is kept here instead
+   * of arriving on a wiring result. Present only when pg actually provisioned: the
+   * `/ledger` + `/verdicts` guards read it, an in-memory session leaves it absent.
+   * Credentials by shape — it feeds the ledger reads and is never printed (the banner
+   * describes the database through `stores.info`, which carries none).
+   */
+  pgDeps?: PgDeps;
   /**
    * The embedding port, created once in `main` and reused across rebuilds — the cascade's
    * fast path and the ledger's per-message embed share it, so every stored vector comes
@@ -592,6 +735,9 @@ async function main(): Promise<void> {
     const stores = await openPgStores(pg.url, pgLogger);
     if (stores) {
       state.stores = stores;
+      // the read surface's inlet — the config the open just proved works, kept for /ledger
+      // and /verdicts (absent here means an in-memory session, and the commands say so)
+      state.pgDeps = { connectionString: pg.url };
       storageLine = formatStorageLine(pg.url, true, false);
     } else {
       // never describe an unprovisioned URL — the fallback line carries the real error
@@ -680,6 +826,9 @@ async function main(): Promise<void> {
               "  /why                     explain the last verdict in plain words\n" +
               "  /drift                   projected drift state for this session\n" +
               "  /stats                   session tally (actions, legs, flagged)\n" +
+              "  /ledger                  persistent-ledger buckets (allowed / deflected /\n" +
+              "                           ambiguous, per leg) — needs --pg\n" +
+              "  /verdicts [n]            the n newest ledger verdicts, newest first (default 10)\n" +
               "  /export [file]           write the tuned config as JSON (port it anywhere)\n" +
               "  /import <file.json>      load an exported/hand-tuned config\n" +
               "  persist state: start with --pg <url> (or ASGUARD_PG_URL) — anchors, verdicts,\n" +
@@ -748,6 +897,12 @@ async function main(): Promise<void> {
           );
           return true;
         }
+        case "ledger":
+          await ledgerCommand(state);
+          return true;
+        case "verdicts":
+          await verdictsCommand(state, parsed.arg);
+          return true;
         case "import": {
           if (!parsed.arg) {
             console.log("  usage: /import <file.json> — an /export-shaped config");
