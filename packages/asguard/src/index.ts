@@ -24,5 +24,10 @@ export type { GuardMode, Verdict } from "@triptip-org/asguard-core";
 export { composeAnchors } from "@triptip-org/asguard-core";
 // The playground's pure helpers that outlive it: `scriptLang` is the ledger's coarse script
 // stamp (any consumer writing its own sink rows wants the same tag), and `envTimeouts` is
-// the budget parser behind the playground's ASGUARD_EMBED_MS / ASGUARD_DECISIONS_MS.
-export { scriptLang, envTimeouts } from "./playground";
+// the budget parser behind the playground's ASGUARD_EMBED_MS / ASGUARD_DECISIONS_MS. They
+// come from the `script-langs` leaf, NOT from `./playground` — playground imports
+// storage-pg (and through it `pg`, `readline`, `fs`) at import time, so a root re-export of
+// it would make every root import load the whole pg stack and break create-asguard's
+// documented "never passes `pg`, never loads the pg stack" laziness. The leaf imports
+// nothing: no edge here reaches playground.ts or storage-pg.
+export { scriptLang, envTimeouts } from "./script-langs";

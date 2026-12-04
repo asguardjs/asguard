@@ -622,7 +622,8 @@ export interface AsguardWiringResult {
    * playground's ledger commands, an operator controller) reaches the ledger through it
    * without the caller reconstructing credentials. Present only when `pg` built the bundle:
    * in-memory boots leave it absent, and a caller-passed `stores` bundle is not echoed here
-   * (the caller already holds the config they passed).
+   * (the caller already holds the config they passed). The config may carry credentials —
+   * never print, log, or serialize `pgDeps`.
    */
   pgDeps?: PgDeps;
 }

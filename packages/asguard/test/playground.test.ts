@@ -581,6 +581,18 @@ describe("scriptLang", () => {
     expect(scriptLang("")).toBe("latn");
     expect(scriptLang("   \t\n  ")).toBe("latn");
   });
+
+  it("Greek stamps grek; leading emoji and symbols are skipped, never decisive", () => {
+    expect(scriptLang("καλημέρα κόσμε")).toBe("grek");
+    // an emoji-led message is stamped by the first LETTER, not by the decoration before it —
+    // an emoji-prefixed Arabic reply currently reads latn, which is the ledger's most useful
+    // stamp saying the wrong thing
+    expect(scriptLang("👋 مرحبا بالعالم")).toBe("arab");
+    expect(scriptLang("✨ привет")).toBe("cyrl");
+    expect(scriptLang("🎉 hello")).toBe("latn");
+    // a message that is nothing but symbols has no letter to classify — latn, like ""
+    expect(scriptLang("🙂🙂")).toBe("latn");
+  });
 });
 
 describe("the sink chain — verdicts reach the ledger", () => {
@@ -795,6 +807,12 @@ describe("renderLedgerSummary — the /ledger render, pure", () => {
     expect(out).not.toContain("undefined");
   });
 
+  it("a one-verdict ledger reads singular — '1 verdict', never '1 verdicts'", () => {
+    const lines = renderLedgerSummary({ total: 1, allowed: 1, deflected: 0, ambiguous: 0, byLeg: { "embed-text": 1 } });
+    expect(lines[0]).toContain("1 verdict —");
+    expect(lines[0]).not.toContain("1 verdicts");
+  });
+
   it("legs are sorted by name so the line is stable regardless of row order", () => {
     const lines = renderLedgerSummary({ ...summary, byLeg: { orchestrator: 5, "embed-text": 4, decisions: 3 } });
     const legLine = lines.find((l) => l.includes("embed-text")) as string;
@@ -949,6 +967,17 @@ describe("the /ledger + /verdicts handlers", () => {
     expect(printed[0]).toContain("no persistent ledger");
   });
 
+  it("/verdicts 0 asks for none: a header that says so, never the empty-ledger lie", async () => {
+    // a limit of 0 is a valid read that legitimately returns no rows — a non-empty ledger
+    // read with it must not be told it is empty
+    const read = vi.fn(async () => [] as LedgerRow[]);
+    const printed = await captureLog(() => verdictsCommand(wiredState(), "0", read));
+    expect(read).toHaveBeenCalledWith(pgDeps, { schema: PG_INFO.schema, limit: 0 });
+    const out = printed.join("\n");
+    expect(out).toContain("showing 0");
+    expect(out).not.toContain("empty");
+  });
+
   it("/verdicts on an empty ledger says so in one line instead of printing a header for nothing", async () => {
     const read = vi.fn(async () => [] as LedgerRow[]);
     const printed = await captureLog(() => verdictsCommand(wiredState(), "5", read));
@@ -1055,6 +1084,15 @@ describeE2e("the persistent calibration view — live pg e2e", () => {
       const rows = await recentVerdicts(pgDeps, { schema: E2E_SCHEMA });
       expect(rows).toHaveLength(2);
     });
+
+    // the plan's global constraint, pinned where it is actually true: the playground's sink
+    // chain derives no message id, so every row it writes keeps `message_id` NULL (the
+    // column exists for callers that name their messages; `LedgerRow` doesn't even carry it)
+    const stored = await pool.query<{ message_id: string | null }>(
+      `SELECT message_id FROM "${E2E_SCHEMA}".asguard_verdicts`,
+    );
+    expect(stored.rows).toHaveLength(2);
+    for (const row of stored.rows) expect(row.message_id).toBeNull();
 
     const printed = await captureLog(async () => {
       await ledgerCommand(state);

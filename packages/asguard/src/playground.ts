@@ -43,6 +43,12 @@ import type {
   AsguardOptions,
   AsguardWiring,
 } from "./create-asguard.js";
+// The two pure helpers the umbrella root re-exports live in a leaf (`script-langs.ts`) so the
+// root can name them without touching this module — which pulls storage-pg, and through it
+// the whole pg stack, at import time. Re-exported here so existing `playground` imports (the
+// tests, the bin entry) keep working unchanged.
+import { envTimeouts, scriptLang } from "./script-langs.js";
+export { envTimeouts, scriptLang } from "./script-langs.js";
 
 const DEFAULT_SCOPE =
   "A general-purpose AI assistant. In scope: greetings and small talk, questions " +
@@ -73,31 +79,6 @@ const PLAYGROUND = "playground";
 
 const isInTopicToy = (text: string): boolean =>
   /\b(hi|hello|thanks|help|what can you|summar|account|session)\b/i.test(text);
-
-/**
- * A coarse script tag for the ledger's `lang` column: the Unicode range of the first
- * non-space character decides, because a stamp of "what script the message is written in"
- * needs one character and no model call. Pure and ASCII-cheap — every message pays it once,
- * on the sink path. Unrecognized scripts (kana, hangul, devanagari, …) and empty or
- * whitespace-only text fall to `"latn"`: the stamp is a coarse bucket for the ledger's
- * read side, not a language identifier.
- */
-export function scriptLang(text: string): string {
-  for (const ch of text) {
-    if (/\s/.test(ch)) continue;
-    const code = ch.codePointAt(0) as number;
-    if (code >= 0x0400 && code <= 0x04ff) return "cyrl";
-    if (code >= 0x0590 && code <= 0x05ff) return "hebr";
-    if (code >= 0x0600 && code <= 0x06ff) return "arab";
-    // han covers the unified block, extensions A/B and the compatibility block
-    if (code >= 0x4e00 && code <= 0x9fff) return "han";
-    if (code >= 0x3400 && code <= 0x4dbf) return "han";
-    if (code >= 0xf900 && code <= 0xfaff) return "han";
-    if (code >= 0x20000 && code <= 0x2ebef) return "han";
-    return "latn";
-  }
-  return "latn";
-}
 
 export function mockPorts(): { embedding: EmbeddingPort; decisions: DecisionPort } {
   const embedding: EmbeddingPort = {
@@ -212,25 +193,6 @@ export function describePgUrl(url: string): string {
   const parsed = new URL(url);
   const db = parsed.pathname.replace(/^\//, "");
   return db ? `${parsed.host}/${db}` : parsed.host;
-}
-
-/**
- * Provider-call budgets from the environment, for slow links: `ASGUARD_EMBED_MS`
- * / `ASGUARD_DECISIONS_MS` override the playground's 2000/1500ms defaults. Values
- * must parse as positive integers — anything else (absent, garbage, zero,
- * negative) falls back to the default, never an error at boot.
- */
-export function envTimeouts(
-  env: { ASGUARD_EMBED_MS?: string; ASGUARD_DECISIONS_MS?: string },
-): { embedMs: number; decisionsMs: number } {
-  const parse = (value: string | undefined, fallback: number): number => {
-    const n = value === undefined ? NaN : Number.parseInt(value, 10);
-    return Number.isFinite(n) && n > 0 ? n : fallback;
-  };
-  return {
-    embedMs: parse(env.ASGUARD_EMBED_MS, 2000),
-    decisionsMs: parse(env.ASGUARD_DECISIONS_MS, 1500),
-  };
 }
 
 /** The banner's `storage:` line — honest about the in-memory fallback. */
@@ -383,7 +345,7 @@ const NO_PERSISTENT_LEDGER =
 export function renderLedgerSummary(summary: LedgerSummary): string[] {
   const legs = Object.keys(summary.byLeg).sort();
   return [
-    `  ledger: ${summary.total} verdicts — allowed ${summary.allowed}, deflected ${summary.deflected}, ` +
+    `  ledger: ${summary.total} verdict${summary.total === 1 ? "" : "s"} — allowed ${summary.allowed}, deflected ${summary.deflected}, ` +
       `ambiguous ${summary.ambiguous}`,
     `  by leg: ${legs.map((leg) => `${leg} ${summary.byLeg[leg]}`).join(", ") || "none"}`,
   ];
@@ -451,8 +413,10 @@ export async function ledgerCommand(
  * `/verdicts [n]`: the newest n verdicts (default 10) from the persistent ledger, newest
  * first. A non-numeric or negative argument is a usage line, not a read — the REPL can say
  * what it wanted before touching the database (storage-pg guards its limit too; this is the
- * friendlier of the two). Same inlet, same injectable read, same one-line failure contract
- * as `/ledger`.
+ * friendlier of the two). `0` is a valid read that returns no rows, so it is worded apart
+ * from the empty ledger: a limit of 0 says it asked for none, while genuinely empty rows
+ * (limit ≥ 1) say the ledger has nothing yet. Same inlet, same injectable read, same
+ * one-line failure contract as `/ledger`.
  */
 export async function verdictsCommand(
   state: SessionState,
@@ -474,6 +438,14 @@ export async function verdictsCommand(
   }
   try {
     const rows = await read(state.pgDeps, { schema: state.stores?.info.schema, limit });
+    if (limit === 0) {
+      // a limit of 0 asks for none: the empty rows mean "you asked for nothing", not "the
+      // ledger is empty" — the two are worded apart, never the false emptiness claim
+      console.log(
+        "  showing 0 of the ledger's recent verdicts — a limit of 0 asks for none (try /verdicts or /verdicts 10)",
+      );
+      return;
+    }
     if (rows.length === 0) {
       console.log("  the persistent ledger is empty — no verdicts written yet");
       return;
