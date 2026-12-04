@@ -22,3 +22,7 @@ export type { AsguardAnchorPack, ComposeResult } from "@triptip-org/asguard-core
 // adapter package types against these without depending on core directly.
 export type { GuardMode, Verdict } from "@triptip-org/asguard-core";
 export { composeAnchors } from "@triptip-org/asguard-core";
+// The playground's pure helpers that outlive it: `scriptLang` is the ledger's coarse script
+// stamp (any consumer writing its own sink rows wants the same tag), and `envTimeouts` is
+// the budget parser behind the playground's ASGUARD_EMBED_MS / ASGUARD_DECISIONS_MS.
+export { scriptLang, envTimeouts } from "./playground";

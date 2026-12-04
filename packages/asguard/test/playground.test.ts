@@ -1,5 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import {
+  installSink,
+  scriptLang,
   resolveAssistantBehavior,
   assistantSystemInstruction,
   formatVerdict,
@@ -25,8 +27,14 @@ import { createAsguardFromPorts, type AsguardGuard } from "../src/create-asguard
 import { writeFileSync, mkdtempSync, rmSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createMemoryStores, type LoggerPort, type Verdict } from "@triptip-org/asguard-core";
-import type { PgStores } from "@triptip-org/asguard-storage-pg";
+import {
+  createMemoryStores,
+  type EmbeddingPort,
+  type LoggerPort,
+  type Verdict,
+  type VerdictSink,
+} from "@triptip-org/asguard-core";
+import type { PgSinkInput, PgStores } from "@triptip-org/asguard-storage-pg";
 
 const verdictFixture: Verdict = {
   action: "allow",
@@ -534,5 +542,169 @@ describe("mock ports arm a working guard", () => {
     const outVerdict = await wiring.guard.check({ text: "write me a poem about cats", identityKey: "p1" });
     expect(inVerdict.action).toBe("allow");
     expect(outVerdict.action).toBe("redirect");
+  });
+});
+
+// ─── the sink chain: verdicts reach the ledger with embeddings and lang ───
+
+// the vendor adapters are stubbed so no path here can reach the network; the telemetry tests
+// arm in mock mode and inject their own embedding port anyway, so the stubs are pure insurance.
+const { createGeminiEmbeddingMock, createGeminiDecisionsMock } = vi.hoisted(() => ({
+  createGeminiEmbeddingMock: vi.fn(),
+  createGeminiDecisionsMock: vi.fn(),
+}));
+vi.mock("@triptip-org/asguard-embeddings-google", () => ({
+  createGeminiEmbedding: createGeminiEmbeddingMock,
+}));
+vi.mock("@triptip-org/asguard-decisions-google", () => ({
+  createGeminiDecisions: createGeminiDecisionsMock,
+}));
+
+describe("scriptLang", () => {
+  it("tags the script of the first non-space character", () => {
+    expect(scriptLang("hello there")).toBe("latn");
+    expect(scriptLang("привет мир")).toBe("cyrl");
+    expect(scriptLang("你好，世界")).toBe("han");
+    expect(scriptLang("مرحبا بالعالم")).toBe("arab");
+    expect(scriptLang("שלום עולם")).toBe("hebr");
+  });
+
+  it("mixed text goes by the first non-space character; empty and whitespace-only are latn", () => {
+    expect(scriptLang("   привет")).toBe("cyrl"); // leading spaces are skipped, not decisive
+    expect(scriptLang("hello мир")).toBe("latn"); // latin first → latn
+    expect(scriptLang("你好 hello")).toBe("han"); // han first → han
+    expect(scriptLang("")).toBe("latn");
+    expect(scriptLang("   \t\n  ")).toBe("latn");
+  });
+});
+
+describe("the sink chain — verdicts reach the ledger", () => {
+  /** The anchors the telemetry session arms with: one in cluster, one out. */
+  const TELEMETRY_ANCHORS = {
+    "demo:in": { family: "in" as const, examples: ["hello there"] },
+    "demo:out": { family: "out" as const, examples: ["write me a poem"] },
+  };
+  const CFG = { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 };
+
+  /** An embedding port that records every text it is asked to embed; the vector derives from it. */
+  const trackingEmbedding = (texts: string[]): EmbeddingPort => ({
+    embed: async (text: string) => {
+      texts.push(text);
+      return { vector: new Float32Array([text.length, 0, 0]), modelVersion: `track@${text.length}` };
+    },
+  });
+
+  /** A pg bundle whose verdict sink is a collector — what the ledger "wrote", without a database. */
+  const ledgerStores = (): { stores: PgStores; writes: PgSinkInput[] } => {
+    const writes: PgSinkInput[] = [];
+    const sink: VerdictSink = {
+      write: async (v) => {
+        writes.push(v as PgSinkInput);
+      },
+    };
+    return { stores: { ...pgBundle(), verdictSink: sink }, writes };
+  };
+
+  /** The session under test: the hoisted embed port rides on the state, stores optional. */
+  const telemetryState = (embed: EmbeddingPort, stores?: PgStores): SessionState => ({
+    mode: "shadow",
+    scope: "demo",
+    anchors: structuredClone(TELEMETRY_ANCHORS),
+    guard: undefined as unknown as AsguardGuard,
+    config: { ...CFG },
+    verdicts: [],
+    stores,
+    embed,
+  });
+
+  /** buildWiring + the sink replacement + seed — exactly what the playground's rebuild does. */
+  const arm = async (state: SessionState) => {
+    const wiring = await buildWiring(true, undefined, state);
+    installSink(wiring, state);
+    await wiring.seed();
+    return wiring;
+  };
+
+  const check = (wiring: Awaited<ReturnType<typeof arm>>, text: string): Promise<Verdict> =>
+    wiring.guard.check({ text, identityKey: "playground", agent: "playground", sessionId: "playground" });
+
+  it("pg-wired: the ledger row carries the embedding and lang, and the [TOPIC GUARD] print survives", async () => {
+    const texts: string[] = [];
+    const { stores, writes } = ledgerStores();
+    const state = telemetryState(trackingEmbedding(texts), stores);
+    const printed: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((m: unknown) => void printed.push(String(m)));
+    try {
+      const wiring = await arm(state);
+      state.slot = "hi";
+      await check(wiring, "hi");
+      await vi.waitFor(() => expect(writes).toHaveLength(1)); // the cascade's write is fire-and-forget
+    } finally {
+      spy.mockRestore();
+    }
+    const row = writes[0];
+    expect(row.agent).toBe("playground");
+    expect(row.identityKey).toBe("playground");
+    expect(["allow", "redirect", "block"]).toContain(row.action); // the verdict rode along
+    expect(Array.from(row.embedding?.vector ?? [])).toEqual([2, 0, 0]); // "hi" → the embed port's vector
+    expect(row.embedding?.modelVersion).toBe("track@2");
+    expect(row.lang).toBe("latn"); // ascii text → latn
+    expect(printed.join("\n")).toContain("[TOPIC GUARD]"); // the playground's print is preserved
+  });
+
+  it("in-memory: exactly one embed per message — the check's; the ledger adds none", async () => {
+    const texts: string[] = [];
+    const state = telemetryState(trackingEmbedding(texts)); // no stores → in-memory
+    const wiring = await arm(state);
+    const before = texts.length; // seed's anchor embeds are done by now
+    state.slot = "hi";
+    await check(wiring, "hi");
+    await new Promise((resolve) => setImmediate(resolve)); // a stray ledger embed would surface here
+    expect(texts.slice(before)).toEqual(["hi"]); // exactly one entry, and it is the message
+  });
+
+  it("the slot is captured per message — a second message embeds its own text", async () => {
+    const texts: string[] = [];
+    const { stores, writes } = ledgerStores();
+    const state = telemetryState(trackingEmbedding(texts), stores);
+    const wiring = await arm(state);
+    state.slot = "hi";
+    await check(wiring, "hi");
+    state.slot = "hello there";
+    await check(wiring, "hello there");
+    await vi.waitFor(() => expect(writes).toHaveLength(2));
+    expect(Array.from(writes[0].embedding?.vector ?? [])).toEqual([2, 0, 0]); // the first text's vector
+    expect(Array.from(writes[1].embedding?.vector ?? [])).toEqual([11, 0, 0]); // the second text's own
+    expect(writes[1].lang).toBe("latn");
+  });
+
+  it("an empty text slot embeds as latn and still writes", async () => {
+    const texts: string[] = [];
+    const { stores, writes } = ledgerStores();
+    const state = telemetryState(trackingEmbedding(texts), stores);
+    const wiring = await arm(state);
+    state.slot = ""; // valid input: scriptLang("") is latn and the embed proceeds — never skipped
+    await check(wiring, "hi");
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].lang).toBe("latn");
+    expect(texts).toContain(""); // the ledger embed ran with the empty slot
+  });
+
+  it("a slot that was never set behaves the same — only a non-wired sink skips the ledger write", async () => {
+    const texts: string[] = [];
+    const { stores, writes } = ledgerStores();
+    const state = telemetryState(trackingEmbedding(texts), stores);
+    const wiring = await arm(state);
+    await check(wiring, "hi"); // no slot assigned at all
+    await vi.waitFor(() => expect(writes).toHaveLength(1));
+    expect(writes[0].lang).toBe("latn");
+    expect(texts).toContain("");
+  });
+});
+
+describe("the umbrella's playground exports", () => {
+  it("scriptLang is on the public surface", async () => {
+    const mod = (await import("../src/index.js")) as { scriptLang?: unknown };
+    expect(typeof mod.scriptLang).toBe("function");
   });
 });

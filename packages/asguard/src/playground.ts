@@ -24,7 +24,7 @@ import {
   type LoggerPort,
   type Verdict,
 } from "@triptip-org/asguard-core";
-import { createPgStores, type PgStores } from "@triptip-org/asguard-storage-pg";
+import { createPgStores, type PgSinkInput, type PgStores } from "@triptip-org/asguard-storage-pg";
 import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
 import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
 import { createAsguardFromPorts } from "./create-asguard.js";
@@ -59,8 +59,36 @@ const DEFAULT_ANCHORS: Record<string, AsguardAnchorGroup> = {
 
 const ASSISTANT_MODEL = process.env.ASGUARD_ASSISTANT_MODEL ?? "gemini-2.5-flash";
 
+/** The playground's agent and identity in the ledger — the same values `handleLine` checks with. */
+const PLAYGROUND = "playground";
+
 const isInTopicToy = (text: string): boolean =>
   /\b(hi|hello|thanks|help|what can you|summar|account|session)\b/i.test(text);
+
+/**
+ * A coarse script tag for the ledger's `lang` column: the Unicode range of the first
+ * non-space character decides, because a stamp of "what script the message is written in"
+ * needs one character and no model call. Pure and ASCII-cheap — every message pays it once,
+ * on the sink path. Unrecognized scripts (kana, hangul, devanagari, …) and empty or
+ * whitespace-only text fall to `"latn"`: the stamp is a coarse bucket for the ledger's
+ * read side, not a language identifier.
+ */
+export function scriptLang(text: string): string {
+  for (const ch of text) {
+    if (/\s/.test(ch)) continue;
+    const code = ch.codePointAt(0) as number;
+    if (code >= 0x0400 && code <= 0x04ff) return "cyrl";
+    if (code >= 0x0590 && code <= 0x05ff) return "hebr";
+    if (code >= 0x0600 && code <= 0x06ff) return "arab";
+    // han covers the unified block, extensions A/B and the compatibility block
+    if (code >= 0x4e00 && code <= 0x9fff) return "han";
+    if (code >= 0x3400 && code <= 0x4dbf) return "han";
+    if (code >= 0xf900 && code <= 0xfaff) return "han";
+    if (code >= 0x20000 && code <= 0x2ebef) return "han";
+    return "latn";
+  }
+  return "latn";
+}
 
 export function mockPorts(): { embedding: EmbeddingPort; decisions: DecisionPort } {
   const embedding: EmbeddingPort = {
@@ -395,6 +423,56 @@ export interface SessionState {
   verdicts: Verdict[];
   /** Opened once per process (`openPgStores`) — every rebuild reuses it, `/exit` closes it. */
   stores?: PgStores;
+  /**
+   * The embedding port, created once in `main` and reused across rebuilds — the cascade's
+   * fast path and the ledger's per-message embed share it, so every stored vector comes
+   * from one model version. Absent on a directly-constructed state (tests): `buildWiring`
+   * falls back to making its own.
+   */
+  embed?: EmbeddingPort;
+  /**
+   * The current message's text, set just before each `guard.check`. `installSink`'s write
+   * captures it by value the moment the verdict arrives — safe in this sequential REPL;
+   * concurrent callers need plan-11's correlation instead of a slot.
+   */
+  slot?: string;
+}
+
+/**
+ * The rebuild's sink replacement — this is the wrapper that used to be log-only and left
+ * `--pg` sessions with an empty ledger. It keeps the `[TOPIC GUARD]` print exactly as it
+ * was, then chains: when pg is wired AND the hoisted embed port is present, the slot is
+ * embedded through that port and the extended row goes through the wired pg verdict sink.
+ * In-memory there is no ledger, so the print is all that fires and the message pays exactly
+ * one embed (the check's) — no quota is spent on ephemeral rows. An empty or unset slot is
+ * still embedded (as `latn`): only a non-wired sink skips the ledger write. A failure in
+ * that chain (an embed outage, a dead database) rejects the write, which core's
+ * fire-and-forget telemetry contract turns into one loud log line — the turn is untouched.
+ */
+export function installSink(wiring: AsguardWiring, state: SessionState): void {
+  wiring.sink.write = async (v) => {
+    const b = v.bands;
+    const parts = [`[TOPIC GUARD] ${v.action} leg=${v.leg} flagged=${String(v.flagged)}`];
+    if (b?.embedBand) parts.push(`embed=${b.embedBand} simIn=${b.simIn?.toFixed(2)} simOut=${b.simOut?.toFixed(2)}`);
+    if (b?.decisionsP !== undefined) parts.push(`judgeP=${b.decisionsP.toFixed(2)}`);
+    if (v.signals?.originalAction) parts.push(`wouldHave=${String(v.signals.originalAction)}`);
+    console.log(parts.join(" | "));
+    // captured by value: the cascade calls write synchronously inside `check`, before the
+    // next REPL line can move the slot — a later rebuild cannot change what is embedded here.
+    const slot = state.slot ?? "";
+    if (state.stores && state.embed) {
+      const e = await state.embed.embed(slot, { modality: "text" });
+      // typed as PgSinkInput (the sink's real input, wider than the port's) so the extras pass
+      const row: PgSinkInput = {
+        ...v,
+        agent: PLAYGROUND,
+        identityKey: PLAYGROUND,
+        embedding: { vector: e.vector, modelVersion: e.modelVersion },
+        lang: scriptLang(slot),
+      };
+      await state.stores.verdictSink.write(row);
+    }
+  };
 }
 
 /**
@@ -414,7 +492,8 @@ export async function modeFlip(
 
 /**
  * One rebuild of the wiring around the session's current scope/anchors/mode — the bundle is
- * reused (`state.stores` was opened once in `main`), only the ports and the art are new.
+ * reused (`state.stores` was opened once in `main`) and the embedding port rides on the state
+ * (`state.embed`, also hoisted in `main`), so only the judge port and the art are new.
  * Exported for the tests, which drive it with the mock ports and spy the logger it prints
  * the arm-time art through.
  */
@@ -443,12 +522,10 @@ export async function buildWiring(mock: boolean, apiKey: string | undefined, sta
     // where the data lives — undefined when pg is not wired, which renders no row at all
     storage: state.stores?.info,
   };
-  if (mock) {
-    const { embedding, decisions } = mockPorts();
-    return createAsguardFromPorts({ embedding, decisions, logger: console, opts, mode: state.mode, stores });
-  }
-  const embedding = createGeminiEmbedding({ apiKey: apiKey as string });
-  const decisions = createGeminiDecisions({ apiKey: apiKey as string });
+  // the hoisted port (`state.embed`) wins — rebuilds reuse it so the fast path and the
+  // ledger embed agree on the model; the fallbacks keep direct callers (tests) working.
+  const embedding = state.embed ?? (mock ? mockPorts().embedding : createGeminiEmbedding({ apiKey: apiKey as string }));
+  const decisions = mock ? mockPorts().decisions : createGeminiDecisions({ apiKey: apiKey as string });
   return createAsguardFromPorts({ embedding, decisions, logger: console, opts, mode: state.mode, stores });
 }
 
@@ -490,6 +567,11 @@ async function main(): Promise<void> {
     verdicts: [],
   };
 
+  // the embedding port is created ONCE, before any rebuild: the cascade's fast path and the
+  // ledger's per-message embed share it, so every stored vector carries the same model
+  // version and a /mode or /scope storm never re-creates it.
+  state.embed = mock ? mockPorts().embedding : createGeminiEmbedding({ apiKey: apiKey as string });
+
   // ONE pg open per process, here — before the rebuild closure exists — so /mode /scope
   // /anchors storms reuse this bundle and never re-provision or leak a pool.
   let storageLine: string | undefined;
@@ -518,15 +600,9 @@ async function main(): Promise<void> {
 
   const rebuild = async (): Promise<void> => {
     const wiring: AsguardWiring = await buildWiring(mock, apiKey, state);
-    // verdict telemetry with the similarity bands visible
-    wiring.sink.write = async (v) => {
-      const b = v.bands;
-      const parts = [`[TOPIC GUARD] ${v.action} leg=${v.leg} flagged=${String(v.flagged)}`];
-      if (b?.embedBand) parts.push(`embed=${b.embedBand} simIn=${b.simIn?.toFixed(2)} simOut=${b.simOut?.toFixed(2)}`);
-      if (b?.decisionsP !== undefined) parts.push(`judgeP=${b.decisionsP.toFixed(2)}`);
-      if (v.signals?.originalAction) parts.push(`wouldHave=${String(v.signals.originalAction)}`);
-      console.log(parts.join(" | "));
-    };
+    // verdict telemetry with the similarity bands visible — and, when pg is wired, the
+    // chained embed + ledger write that the old log-only wrapper dropped on the floor
+    installSink(wiring, state);
     await wiring.seed();
     state.guard = wiring.guard;
     state.config = wiring.config;
@@ -706,11 +782,14 @@ async function main(): Promise<void> {
       }
     }
     const started = Date.now();
+    // the ledger's embed input, read by installSink when the verdict lands — set before the
+    // check so the write that the cascade fires sees this message's text, not the next one's
+    state.slot = parsed.text;
     const verdict = await state.guard.check({
       text: parsed.text,
-      identityKey: "playground",
-      sessionId: "playground",
-      agent: "playground",
+      identityKey: PLAYGROUND,
+      sessionId: PLAYGROUND,
+      agent: PLAYGROUND,
     });
     state.verdicts.push(verdict);
     console.log(formatVerdict(verdict, Date.now() - started));
