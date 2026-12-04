@@ -27,3 +27,9 @@ export {
   type PgDeps, type PgStorageInfo, type PgStores, type PgStoresOpts,
 } from "./create-pg-stores";
 export { runRetention, type RetentionOpts } from "./retention";
+// The ledger's read side, next to its writer: the same schema knowledge, the same schema
+// guard, and no raw text in either the statements or the returned rows.
+export {
+  ledgerStats, recentVerdicts,
+  type LedgerRow, type LedgerStatsOpts, type LedgerSummary, type RecentVerdictsOpts,
+} from "./ledger-read";
