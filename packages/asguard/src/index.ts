@@ -10,6 +10,9 @@ export type {
 // `stores` (AsguardOptions) is typed over core's bundle — re-exported so a consumer can
 // type their plugin (e.g. `createPgStores()`) without depending on core directly.
 export type { StoresBundle } from "@triptip-org/asguard-core";
+// And `pgDeps` (AsguardWiringResult) is typed over storage-pg's `PgDeps` — re-exported so a
+// consumer reading the result's field types it without depending on storage-pg directly.
+export type { PgDeps } from "@triptip-org/asguard-storage-pg";
 // Same rationale for the pack surfaces: `packs` (AsguardOptions) takes core's `AsguardAnchorPack`
 // and the composition returns a core `ComposeResult` — re-exported so a consumer can type a pack
 // of their own, or compose one standalone, without depending on core directly.

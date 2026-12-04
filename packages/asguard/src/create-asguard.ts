@@ -617,6 +617,14 @@ export interface AsguardWiringResult {
    * something to close when there is.
    */
   stores?: StoresBundle & { close(): Promise<void> };
+  /**
+   * The `pg` config that built the bundle, handed straight back — a read-side consumer (the
+   * playground's ledger commands, an operator controller) reaches the ledger through it
+   * without the caller reconstructing credentials. Present only when `pg` built the bundle:
+   * in-memory boots leave it absent, and a caller-passed `stores` bundle is not echoed here
+   * (the caller already holds the config they passed).
+   */
+  pgDeps?: PgDeps;
 }
 
 /**
@@ -634,6 +642,7 @@ export async function createAsguardWiring(opts: AsguardOptions): Promise<Asguard
   let stores = opts.stores;
   let armOpts: AsguardOptions = opts;
   let built: StoresBundle & { close(): Promise<void> } | undefined;
+  let pgDeps: PgDeps | undefined;
   if (opts.pg) {
     // lazy: a deployment that never passes `pg` never loads the pg stack. The bundle's
     // construction is fail-open (storage-pg's boot contract), and its `info` is what the
@@ -646,6 +655,7 @@ export async function createAsguardWiring(opts: AsguardOptions): Promise<Asguard
     });
     stores = bundle;
     built = bundle;
+    pgDeps = opts.pg; // the read surface's inlet — the caller's own config, handed back
     armOpts = { ...opts, storage: bundle.info };
   }
   const wiring = createAsguardFromPorts({
@@ -659,7 +669,7 @@ export async function createAsguardWiring(opts: AsguardOptions): Promise<Asguard
   await wiring.seed();
   return built === undefined
     ? { guard: wiring.guard, wiring }
-    : { guard: wiring.guard, wiring, stores: built };
+    : { guard: wiring.guard, wiring, stores: built, pgDeps };
 }
 
 /**
