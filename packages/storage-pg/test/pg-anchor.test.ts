@@ -146,6 +146,55 @@ describePg("pg anchor store", () => {
     expect(landed).toHaveLength(0);
   });
 
+  it("pack provenance round-trips — upsert with packId/packVersion, load returns them", async () => {
+    const anchors = createPgAnchorStore(pool);
+    await anchors.upsert(anchorRow("pg/anchors/provenance", {
+      id: "pg:anchors:provenance",
+      packId: "pg:packs:roundtrip",
+      packVersion: "pg-v1",
+    }));
+    const packed = (await anchors.load("text")).find(
+      (candidate) => candidate.cluster === "pg/anchors/provenance",
+    );
+    expect(packed?.packId).toBe("pg:packs:roundtrip");
+    expect(packed?.packVersion).toBe("pg-v1");
+
+    // a local row stores NULL provenance and loads back without it — the optional fields
+    // stay unset, which is exactly what keeps the sweeps off consumer-local rows
+    await anchors.upsert(anchorRow("pg/anchors/provenance-local", { id: "pg:anchors:provenance-local" }));
+    const local = (await anchors.load("text")).find(
+      (candidate) => candidate.cluster === "pg/anchors/provenance-local",
+    );
+    expect(local?.packId).toBeUndefined();
+    expect(local?.packVersion).toBeUndefined();
+  });
+
+  it("removeByPack deletes the pack's rows — and NULL-version rows with the keepVersion spare", async () => {
+    const anchors = createPgAnchorStore(pool);
+    const pack = "pg:packs:sweep";
+    await anchors.upsert(anchorRow("pg/anchors/sweep-keep", {
+      id: "pg:anchors:sweep-keep", packId: pack, packVersion: "pg-v2",
+    }));
+    await anchors.upsert(anchorRow("pg/anchors/sweep-null", {
+      id: "pg:anchors:sweep-null", packId: pack, packVersion: undefined,
+    }));
+
+    // version-less sweep: both rows of the pack go
+    await anchors.removeByPack(pack);
+    const afterSweep = (await anchors.load("text")).filter((row) => row.packId === pack);
+    expect(afterSweep).toHaveLength(0);
+
+    // keepVersion sweep: a NULL-version row of the pack is still deleted — `IS DISTINCT FROM`
+    // treats NULL as "not the kept version", so a versioned re-seed cannot leave strays
+    await anchors.upsert(anchorRow("pg/anchors/sweep-null", {
+      id: "pg:anchors:sweep-null", packId: pack, packVersion: undefined,
+    }));
+    await anchors.removeByPack(pack, { keepVersion: "pg-v2" });
+    expect(
+      (await anchors.load("text")).filter((row) => row.id === "pg:anchors:sweep-null"),
+    ).toHaveLength(0);
+  });
+
   it("anchorFilter narrows in SQL — a store built with modelVersion m1 loads only m1 rows", async () => {
     await pool.query("TRUNCATE \"asguard\".asguard_anchors");
     const anchors = createPgAnchorStore(pool, { anchorFilter: { modelVersion: "pg-m1" } });
@@ -172,6 +221,10 @@ describePg("pg anchor store", () => {
           .upsert(anchorRow("pg/anchors/unreachable", { id: "pg:anchors:unreachable" }))
           .catch((err: unknown) => err),
         anchors.remove("pg:anchors:unreachable").catch((err: unknown) => err),
+        anchors.removeByPack("pg:packs:unreachable").catch((err: unknown) => err),
+        anchors
+          .removeByPack("pg:packs:unreachable", { keepVersion: "pg-v1" })
+          .catch((err: unknown) => err),
       ]);
       for (const failure of failures) {
         expect(failure).toBeInstanceOf(AsguardPgError);

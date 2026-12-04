@@ -45,6 +45,9 @@ export interface AnchorRow {
   vector: Float32Array;
   corpusVersion: string; modelVersion: string;
   modality: Modality;
+  // pack provenance — a pack-composed row names its source; ABSENT means the row is
+  // consumer-local, which is exactly what keeps removeByPack's sweeps off local rows
+  packId?: string; packVersion?: string;
 }
 
 export interface EmbeddingPort {
@@ -59,6 +62,13 @@ export interface AnchorStore {
   load(modality: Modality): Promise<AnchorRow[]>;
   upsert(row: Omit<AnchorRow, "id"> & { id?: string }): Promise<AnchorRow>;
   remove(id: string): Promise<void>;
+  /**
+   * Sweeps one pack's rows for a re-seed: no opts removes ALL rows whose `packId` matches;
+   * `keepVersion` spares only the rows whose `packVersion` equals it (the pack's other
+   * versions, and its version-less rows, are deleted). Rows without a `packId` are never
+   * touched — consumer-local rows are structurally out of every sweep's reach.
+   */
+  removeByPack(packId: string, opts?: { keepVersion?: string }): Promise<void>;
 }
 export interface ModeStore {
   resolve(agent: string): Promise<GuardMode>;

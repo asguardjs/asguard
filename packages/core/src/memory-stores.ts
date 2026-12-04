@@ -23,6 +23,9 @@ import {
  *     none is given), never to anything per-agent.
  *   · `verdictSink.write` is a quiet no-op — consumers compose logging/collection on top of the
  *     port, so the reference carries none of it.
+ *   · `removeByPack` sweeps only rows that carry the pack's provenance (`packId`, and with
+ *     `keepVersion` only the rows whose `packVersion` matches); rows without provenance are
+ *     consumer-local and structurally out of every sweep's reach.
  *
  * Rows come back by reference — in-memory aliasing, where pg hands back fresh query results.
  * Pure TypeScript, zero dependencies, like the rest of core.
@@ -61,6 +64,19 @@ class MemoryAnchorStore implements AnchorStore {
   async remove(id: string): Promise<void> {
     const index = this.rows.findIndex((row) => row.id === id);
     if (index !== -1) this.rows.splice(index, 1);
+  }
+
+  // Pack sweep: only rows whose provenance names this pack are candidates, so a consumer-local
+  // row is unreachable by construction. `keepVersion` spares just that version — the pack's
+  // other versions AND its version-less rows go, which is what makes a versioned re-seed
+  // idempotent. Backwards walk + splice, so the survivors keep their order.
+  async removeByPack(packId: string, opts?: { keepVersion?: string }): Promise<void> {
+    for (let i = this.rows.length - 1; i >= 0; i--) {
+      const row = this.rows[i];
+      if (row.packId !== packId) continue;
+      if (opts?.keepVersion !== undefined && row.packVersion === opts.keepVersion) continue;
+      this.rows.splice(i, 1);
+    }
   }
 
   private matches(row: AnchorRow): boolean {

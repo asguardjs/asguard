@@ -160,6 +160,12 @@ class FakeAnchorStore implements AnchorStore {
     const index = this.rows.findIndex((row) => row.id === id);
     if (index !== -1) this.rows.splice(index, 1);
   }
+  // no e2e case sweeps a pack — that is the seeder's job, exercised in the umbrella tests. The
+  // fixture throws rather than reimplementing the sweep a third time, which also pins "core's
+  // e2e never sweeps".
+  async removeByPack(_packId: string, _opts?: { keepVersion?: string }) {
+    throw new Error("fixture: removeByPack unused");
+  }
 }
 
 // ─── the fake judge ───

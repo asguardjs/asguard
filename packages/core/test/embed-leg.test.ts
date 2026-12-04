@@ -65,6 +65,9 @@ function fakeAnchors(rows: AnchorRow[]) {
     remove: async () => {
       throw new Error("fixture: remove unused");
     },
+    removeByPack: async () => {
+      throw new Error("fixture: removeByPack unused");
+    },
   };
   return { anchors, state };
 }
@@ -249,6 +252,7 @@ describe("EmbedTextLeg", () => {
           throw new Error("unused");
         },
         remove: async () => {},
+        removeByPack: async () => {},
       },
       config: LEG_CONFIG,
       logger: { error: (message, meta) => void errors.push({ message, meta }) },

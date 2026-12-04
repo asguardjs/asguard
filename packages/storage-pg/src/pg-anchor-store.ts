@@ -14,6 +14,11 @@ import { assertUnitVector, fromPgVector, toPgVector } from "./serialize";
  * kept as-is, an id-less upsert mints `anchor-N` from a counter that only synthesized mints
  * advance — and `load` narrows by modality plus whatever keys the configured `anchorFilter`
  * sets, applied in SQL so a narrowed store never even reads the rows it must not return.
+ *
+ * Pack provenance (`pack_id`/`pack_version`, NULL for a consumer-local row) rides the same
+ * statement as everything else: the `DO UPDATE SET` overwrites both columns, so a local
+ * upsert landed on a pack id clears the provenance — last write wins — and `removeByPack`
+ * sweeps strictly by `pack_id`, so a row without one is structurally out of every sweep.
  */
 
 /** The embedding pin: this store accepts 768-dim vectors only. */
@@ -23,11 +28,17 @@ const ANCHOR_DIMS = 768;
 const TABLE = (schema: string): string => `"${schema}".asguard_anchors`;
 
 const upsertSql = (schema: string): string =>
-  `INSERT INTO ${TABLE(schema)} (id, modality, cluster, utterance, embedding, corpus_version, model_version)
-VALUES ($1,$2,$3,$4,$5::vector,$6,$7)
-ON CONFLICT (id) DO UPDATE SET modality=$2, cluster=$3, utterance=$4, embedding=$5::vector, corpus_version=$6, model_version=$7`;
+  `INSERT INTO ${TABLE(schema)} (id, modality, cluster, utterance, embedding, corpus_version, model_version, pack_id, pack_version)
+VALUES ($1,$2,$3,$4,$5::vector,$6,$7,$8,$9)
+ON CONFLICT (id) DO UPDATE SET modality=$2, cluster=$3, utterance=$4, embedding=$5::vector, corpus_version=$6, model_version=$7, pack_id=$8, pack_version=$9`;
 
 const removeSql = (schema: string): string => `DELETE FROM ${TABLE(schema)} WHERE id = $1`;
+
+/** `keepVersion` spares exactly one version, NULL included in the sweep — see `removeByPack`. */
+const removeByPackSql = (schema: string): string =>
+  `DELETE FROM ${TABLE(schema)} WHERE pack_id = $1`;
+const removeByPackKeepSql = (schema: string): string =>
+  `DELETE FROM ${TABLE(schema)} WHERE pack_id = $1 AND pack_version IS DISTINCT FROM $2`;
 
 /** The anchor columns as pg hands them back; `embedding` is read as its text literal. */
 interface AnchorRecord {
@@ -38,6 +49,8 @@ interface AnchorRecord {
   embedding: string;
   corpus_version: string;
   model_version: string;
+  pack_id: string | null;
+  pack_version: string | null;
 }
 
 /**
@@ -61,7 +74,7 @@ function buildLoad(
     predicates.push(`${column} = $${filterParams.length + 1}`);
   }
   return {
-    sql: `SELECT id, modality, cluster, utterance, embedding::text AS embedding, corpus_version, model_version
+    sql: `SELECT id, modality, cluster, utterance, embedding::text AS embedding, corpus_version, model_version, pack_id, pack_version
 FROM ${TABLE(schema)} WHERE ${predicates.join(" AND ")}`,
     filterParams,
   };
@@ -102,6 +115,8 @@ export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): A
   const { sql: LOAD_SQL, filterParams } = buildLoad(schema, opts.anchorFilter);
   const UPSERT_SQL = upsertSql(schema);
   const REMOVE_SQL = removeSql(schema);
+  const REMOVE_BY_PACK_SQL = removeByPackSql(schema);
+  const REMOVE_BY_PACK_KEEP_SQL = removeByPackKeepSql(schema);
 
   return {
     async load(modality: Modality): Promise<AnchorRow[]> {
@@ -115,6 +130,9 @@ export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): A
           corpusVersion: record.corpus_version,
           modelVersion: record.model_version,
           modality: record.modality as Modality,
+          // NULL provenance loads back as an absent field — the consumer-local shape
+          packId: record.pack_id ?? undefined,
+          packVersion: record.pack_version ?? undefined,
         }));
       } catch (err) {
         throw wrapPgError(err);
@@ -143,6 +161,10 @@ export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): A
           toPgVector(row.vector),
           row.corpusVersion,
           row.modelVersion,
+          // undefined provenance stores as NULL, and the DO UPDATE SET above writes these
+          // two columns too — a local upsert landed on a pack id clears the stamp
+          row.packId ?? null,
+          row.packVersion ?? null,
         ]);
       } catch (err) {
         throw wrapPgError(err);
@@ -155,6 +177,26 @@ export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): A
     async remove(id: string): Promise<void> {
       try {
         await pool.query(REMOVE_SQL, [id]);
+      } catch (err) {
+        throw wrapPgError(err);
+      }
+    },
+
+    /**
+     * The pack sweep, in one statement: `pack_id = $1` reaches only rows that name the
+     * pack, so a consumer-local row (NULL `pack_id`) is unreachable by construction. With
+     * `keepVersion` the spare is `pack_version IS DISTINCT FROM $2` — NULL is never equal
+     * to a kept version, so the pack's version-less rows go with its older ones and a
+     * versioned re-seed leaves no strays behind.
+     */
+    async removeByPack(packId: string, opts?: { keepVersion?: string }): Promise<void> {
+      const keepVersion = opts?.keepVersion;
+      try {
+        if (keepVersion === undefined) {
+          await pool.query(REMOVE_BY_PACK_SQL, [packId]);
+        } else {
+          await pool.query(REMOVE_BY_PACK_KEEP_SQL, [packId, keepVersion]);
+        }
       } catch (err) {
         throw wrapPgError(err);
       }

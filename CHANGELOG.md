@@ -54,9 +54,34 @@ version together (Monorepo-wide versions, semver).
   appear only when stderr is a TTY and `NO_COLOR` is unset; the
   machine-readable config stays on `wiring.config` and the playground's
   `/export`.
+- **`packs`** — starter anchor packs on `createAsguard`
+  (`AsguardAnchorPack[]`, composed with your `anchors` into one corpus): rows
+  namespaced `pack:cluster` and stamped with the composed corpus version, a
+  pack bump re-embedding only its diff, retired pack rows swept by version and
+  your own anchors never touched — so an unchanged boot embeds nothing. Seeding
+  is **upsert-first**: a pack's new rows are written before its stale ones are
+  swept, so a mid-seed failure leaves the old rows live (fail-safe, like the
+  rest of the cascade) and the retry is idempotent — the ids
+  (`pack:cluster:utterance`) are stable. Composition warnings (a generic-only
+  install, or a pack that composes to no `out` clusters) are logged, never
+  swallowed.
 
 ### Added — `@triptip-org/asguard-core`
 
+- **Anchor packs** — the data-package contract and the composer that folds it into one
+  corpus. `AsguardAnchorPack` (`{ id, version, license, families, quality? }` — `in` /
+  `benign` / `out`, each a named cluster of utterances), `composeAnchors(packs, local?)` →
+  pack-namespaced clusters (`travel:trip_planning`, `generic:greetings` — collisions
+  impossible), benign folded into `in` at compose (zero scorer changes), a deterministic
+  composed `corpusVersion` (`generic@1.0.0+travel@0.3.0+local:<8-char hash>`; local-only
+  compositions keep `asguard-v1`), each pack's declared
+  `quality: { minUtterancesPerCluster }` enforced loudly (a broken pack never half-composes;
+  local anchors are exempt), and the composition checks — zero `in` clusters throws, zero
+  `out` clusters warns.
+- **`AnchorStore.removeByPack(packId, { keepVersion? })`** — the re-seed sweep: no `opts`
+  removes every row of a pack, `keepVersion` spares exactly one version's rows; rows without
+  provenance (`AnchorRow.packId` / `packVersion`, both optional) are never touched, which is
+  what makes a consumer's own rows structurally unsweepable.
 - **`createMemoryStores(opts?)`** — the ONE canonical in-memory implementation of the four
   storage ports, the reference every storage arm is measured against: dedupe-by-id upserts,
   synthesized `anchor-N` ids (counting only the mints), strictly-expiring block windows,
@@ -125,6 +150,44 @@ version together (Monorepo-wide versions, semver).
 - **Operator-run only:** it needs `GEMINI_API_KEY` and `OPENAI_API_KEY` and calls live
   providers — CI never runs the bench. Private like the rest of the repo; the package is
   `private: true` and never published.
+
+### Added — `@triptip-org/asguard-anchors-*`
+
+Four starter anchor packs — npm **data packages** of labeled utterances
+(`family → cluster → utterances`), text-only and encoder-neutral (the
+consumer's encoder derives the vectors at seed), each carrying a declared
+quality bar `composeAnchors` enforces at construction, MIT, and a README with
+its cluster map, quality bar and recommended scope text (documentation only —
+the judge's questions stay consumer code). Install one (or generic plus a
+domain pack), pass it to `createAsguard({ packs: [...] })`, and the guard has
+a working scope on day one.
+
+- `@triptip-org/asguard-anchors-generic` — the standalone-usable pack:
+  universal-in social (identity, capabilities) and the benign small-talk
+  surface it folds into, plus the universal-out perimeter (content generation,
+  homework, regulated advice, other products) that lets the embed leg redirect
+  rather than only judge. 10 clusters, ≥ 12 utterances each (121 total). Works
+  alone as a degenerate guard — the umbrella logs a warning until a domain pack
+  or local anchors arrive.
+- `@triptip-org/asguard-anchors-travel` — the deep domain draft: flight search,
+  booking, changes and cancellation, hotels, day planning and itineraries,
+  landmarks, billing and account status. 7 clusters, ≥ 8 utterances each;
+  drafted from the design's known travel domain — production saved sessions are
+  the refinement source (shadow dogfooding, plan-11 mining).
+- `@triptip-org/asguard-anchors-hr` — a small format-proving pack: time off,
+  benefits, payroll, onboarding paperwork (4 clusters, ≥ 5 utterances each).
+- `@triptip-org/asguard-anchors-account-management` — a small format-proving
+  pack: password and login, profile and settings, subscription and billing,
+  data and privacy (4 clusters, ≥ 5 utterances each). Pack id
+  `account_management` — npm names allow the hyphen, the frozen cluster-id
+  validator does not.
+
+### Changed — `@triptip-org/asguard`
+
+- **`anchors: {}` fails loudly at seed** — an empty local composition (no
+  clusters from packs or your own anchors) used to seed nothing and arm a guard
+  whose embed leg abstained forever; the composer's validation now surfaces as
+  a seeding error instead of silently seeding nothing.
 
 ### Fixed — `@triptip-org/asguard`
 

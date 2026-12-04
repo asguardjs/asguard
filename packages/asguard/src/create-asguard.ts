@@ -1,6 +1,10 @@
 import type {
+  AsguardAnchorPack,
+  ComposedAnchor,
+  ComposeResult,
   DecisionPort,
   EmbeddingPort,
+  LocalAnchorGroup,
   LoggerPort,
   ModeStore,
   StoresBundle,
@@ -9,6 +13,7 @@ import type {
   VerdictSink,
 } from "@triptip-org/asguard-core";
 import {
+  composeAnchors,
   createMemoryStores,
   createTopicGuard,
   DEFAULT_CONFIG,
@@ -28,6 +33,17 @@ export interface AsguardAnchorGroup {
   examples: string[];
 }
 
+/** The corpus_version consumer-local rows are stamped with — the pre-pack stamp, unchanged. */
+const LOCAL_CORPUS_VERSION = "asguard-v1";
+
+/** The one shipped starter pack; installing it alone is a posture, not a scope. */
+const GENERIC_PACK_ID = "generic";
+
+/** Surfaced when the installed packs carry nothing of the consumer's own domain. */
+const GENERIC_ONLY_WARNING =
+  "asguard pack warning — only the generic anchor pack is installed; add a domain pack "
+  + "(or local anchors) so the embed leg knows your product, not just everyone's small talk";
+
 export interface AsguardOptions {
   /** Gemini API key (embedding + decision judge). */
   apiKey: string;
@@ -35,6 +51,15 @@ export interface AsguardOptions {
   scope: string;
   /** Your scope as labeled exemplars — at least one "in" and one "out" cluster. */
   anchors: Record<string, AsguardAnchorGroup>;
+  /**
+   * Starter anchor packs (data packages of labeled utterances), composed with `anchors` into
+   * one corpus at seed time. A pack's rows are namespaced (`pack:cluster`), stamped with the
+   * composed corpus version and the pack's provenance, and swept on a version bump — so
+   * upgrading a pack re-embeds only its diff and drops its retired rows. Your own `anchors`
+   * are never swept. Seeding is incremental per row: a boot whose corpus is already in the
+   * store embeds nothing.
+   */
+  packs?: AsguardAnchorPack[];
   /** "shadow" (default — log, never block) or "enforce". */
   mode?: "shadow" | "enforce";
   /** Threshold overrides — calibration-pending defaults come from DEFAULT_CONFIG. */
@@ -79,6 +104,7 @@ export interface AsguardOptions {
 export interface ConfigArt {
   mode: "shadow" | "enforce";
   scope: string;
+  /** One row per cluster of the composed corpus — pack clusters namespaced, local ones as-is. */
   anchors: { cluster: string; family: "in" | "out"; examples: number }[];
   thresholds: { tauPass: number; tauBlock: number; margin: number; llmAllow: number; llmBlock: number };
   timeouts: { embedMs: number; decisionsMs: number };
@@ -259,6 +285,66 @@ export interface AsguardCheckInput {
   agent?: string;
 }
 
+/**
+ * The composition a wiring seeds from. `composeAnchors` VALIDATES as it composes, and that
+ * validation must throw from `seed()`, never from construction: the playground rebuilds its
+ * wiring unseeded (and sometimes with no anchors at all), so a composition that cannot
+ * compose is parked here as the error `seed()` will raise — through the wiring's loud
+ * failure contract (log + `errors` + memo reset), not as a boot-time crash.
+ */
+type Composition = { ok: true; result: ComposeResult } | { ok: false; error: Error };
+
+/** `opts.anchors` (cluster → family + exemplars) as the composer's local-anchor shape. */
+function localGroups(anchors: Record<string, AsguardAnchorGroup>): LocalAnchorGroup[] {
+  return Object.entries(anchors).map(([cluster, group]) => ({
+    cluster,
+    family: group.family,
+    utterances: group.examples,
+  }));
+}
+
+/**
+ * Composes packs + local anchors once per wiring. Pure, so the result is shared by the
+ * arm-time art, `familyOf` and every seed pass — one corpus, decided in one place.
+ */
+function composeOnce(opts: AsguardOptions): Composition {
+  try {
+    return { ok: true, result: composeAnchors(opts.packs ?? [], localGroups(opts.anchors)) };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err : new Error(String(err)) };
+  }
+}
+
+/** The composition's rows, or the parked validation error — the seed's only entry to it. */
+function corpusOf(composition: Composition): ComposeResult {
+  if (!composition.ok) throw composition.error;
+  return composition.result;
+}
+
+/** The arm-time art's anchor rows when the composition failed to compose: the local ones. */
+function artFromLocal(anchors: Record<string, AsguardAnchorGroup>): ConfigArt["anchors"] {
+  return Object.entries(anchors).map(([cluster, group]) => ({
+    cluster,
+    family: group.family,
+    examples: group.examples.length,
+  }));
+}
+
+/**
+ * The arm-time art's anchor rows: one row per cluster of the composed corpus, in composition
+ * order (packs first, local anchors last) with each cluster's own row count — so a pack
+ * install shows exactly what it contributes, next to what the operator authored.
+ */
+function artFromComposition(result: ComposeResult): ConfigArt["anchors"] {
+  const clusters = new Map<string, { family: "in" | "out"; examples: number }>();
+  for (const anchor of result.anchors) {
+    const known = clusters.get(anchor.cluster);
+    if (known === undefined) clusters.set(anchor.cluster, { family: anchor.family, examples: 1 });
+    else known.examples += 1;
+  }
+  return [...clusters].map(([cluster, { family, examples }]) => ({ cluster, family, examples }));
+}
+
 export interface AsguardGuard {
   /** The mode this guard was created with. */
   readonly mode: "shadow" | "enforce";
@@ -272,7 +358,11 @@ export interface AsguardWiring {
   modeStore: ModeStore;
   /** Log wrapper around the wired verdict sink — every verdict is logged AND sunk. */
   sink: VerdictSink;
-  /** Embeds the configured anchors once. createAsguard awaits this for you. */
+  /**
+   * Composes packs + `anchors` into one corpus and writes it — incrementally, so a boot
+   * whose rows are already in the store embeds nothing, and a pack bump re-embeds only that
+   * pack's diff before sweeping its retired rows. createAsguard awaits this for you.
+   */
   seed(): Promise<void>;
   errors: string[];
 }
@@ -292,6 +382,7 @@ export function createAsguardFromPorts(deps: {
 }): AsguardWiring {
   const { embedding, decisions, logger, opts, mode } = deps;
   const errors: string[] = [];
+  const composition = composeOnce(opts);
 
   const config: TopicGuardConfig = {
     ...DEFAULT_CONFIG,
@@ -324,11 +415,7 @@ export function createAsguardFromPorts(deps: {
       formatConfigArt({
         mode,
         scope: opts.scope,
-        anchors: Object.entries(opts.anchors).map(([cluster, group]) => ({
-          cluster,
-          family: group.family,
-          examples: group.examples.length,
-        })),
+        anchors: composition.ok ? artFromComposition(composition.result) : artFromLocal(opts.anchors),
         thresholds: {
           tauPass: config.tauPass,
           tauBlock: config.tauBlock,
@@ -382,30 +469,91 @@ export function createAsguardFromPorts(deps: {
     logger,
   });
 
+  // cluster → family, straight from the composed corpus: packs (benign already folded to
+  // `in` by the composer) and local groups land in one map, so nothing re-consults
+  // `opts.anchors` — a pack cluster is not in that record, and the composer is the one place
+  // family is decided.
+  const clusterFamilies = new Map<string, "in" | "out">();
+  if (composition.ok) {
+    for (const anchor of composition.result.anchors) clusterFamilies.set(anchor.cluster, anchor.family);
+  }
+
   function familyOf(cluster: string): "in" | "out" {
-    return opts.anchors[cluster]?.family === "in" ? "in" : "out";
+    return clusterFamilies.get(cluster) ?? "out";
   }
 
   let seeded: Promise<void> | undefined;
   const seed = (): Promise<void> => {
     seeded ??= (async () => {
-      for (const [cluster, group] of Object.entries(opts.anchors)) {
-        const embedded: { utterance: string; vector: Float32Array; modelVersion: string }[] = [];
-        for (const utterance of group.examples) {
-          embedded.push({ utterance, ...(await embedding.embed(utterance, { modality: "text" })) });
-        }
-        for (const { utterance, vector, modelVersion } of embedded) {
-          await bundle.anchorStore.upsert({
-            id: `${cluster}:${utterance}`,
-            cluster,
-            utterance,
-            vector,
-            corpusVersion: "asguard-v1",
-            modelVersion,
-            modality: "text",
-          });
+      const { anchors, corpusVersion, warnings } = corpusOf(composition);
+      for (const warning of warnings) {
+        logger.error(`asguard composition warning — ${warning}`);
+      }
+      // umbrella policy, not core's: the composer never looks at pack ids, so the "you
+      // installed a starter pack but nothing of your own domain" nudge lives here
+      if (opts.packs !== undefined && opts.packs.length > 0
+        && opts.packs.every((pack) => pack.id === GENERIC_PACK_ID)) {
+        logger.error(GENERIC_ONLY_WARNING);
+      }
+
+      // Incremental from what the store already holds: a row is embedded only when its id is
+      // missing or its utterance changed, so an unchanged boot costs zero embed calls — and a
+      // pack bump re-embeds just that pack's diff.
+      const stored = new Map(
+        (await bundle.anchorStore.load("text")).map((row) => [row.id, row]),
+      );
+
+      // Packs first (the composer's order), local anchors last; a pack's sweep follows its own
+      // pass, so a bump's retired rows go even when nothing needed embedding — the rows this
+      // pass (re)wrote carry the pack's version and are what `keepVersion` spares, and local
+      // rows carry no provenance, so no sweep reaches them.
+      const packRows = new Map<string, ComposedAnchor[]>();
+      const localRows: ComposedAnchor[] = [];
+      for (const anchor of anchors) {
+        if (anchor.packId === undefined) localRows.push(anchor);
+        else {
+          const rows = packRows.get(anchor.packId);
+          if (rows === undefined) packRows.set(anchor.packId, [anchor]);
+          else rows.push(anchor);
         }
       }
+
+      const write = async (rows: ComposedAnchor[]): Promise<void> => {
+        for (const anchor of rows) {
+          // pack rows stamp the composed corpus (what `anchorFilter.corpusVersion` pins);
+          // consumer-local rows keep the pre-pack stamp the live local rows already carry
+          const stamp = anchor.packId === undefined ? LOCAL_CORPUS_VERSION : corpusVersion;
+          const existing = stored.get(anchor.id);
+          if (existing !== undefined
+            && existing.utterance === anchor.utterance
+            && existing.corpusVersion === stamp
+            && existing.packVersion === anchor.packVersion) continue; // verbatim → nothing to do
+          // a carried row of a bumped pack (same utterance, stale stamp) re-stamps in place,
+          // reusing its vector — the bump costs a write, never an embed
+          const { vector, modelVersion } =
+            existing !== undefined && existing.utterance === anchor.utterance
+              ? { vector: existing.vector, modelVersion: existing.modelVersion }
+              : await embedding.embed(anchor.utterance, { modality: "text" });
+          await bundle.anchorStore.upsert({
+            id: anchor.id,
+            cluster: anchor.cluster,
+            utterance: anchor.utterance,
+            vector,
+            corpusVersion: stamp,
+            modelVersion,
+            modality: "text",
+            ...(anchor.packId === undefined
+              ? {}
+              : { packId: anchor.packId, packVersion: anchor.packVersion }),
+          });
+        }
+      };
+
+      for (const pack of opts.packs ?? []) {
+        await write(packRows.get(pack.id) ?? []);
+        await bundle.anchorStore.removeByPack(pack.id, { keepVersion: pack.version });
+      }
+      await write(localRows);
     })().catch((err: unknown) => {
       seeded = undefined; // allow a retry on the next seed/check
       const message = err instanceof Error ? err.message : String(err);

@@ -18,6 +18,13 @@ export { TtlCache, hashContent } from "./cache";
 // ─── reference stores ───
 export { createMemoryStores, type AnchorFilter, type StoresBundle } from "./memory-stores";
 
+// ─── anchor packs (the pure composer + the pack contract) ───
+export {
+  composeAnchors,
+  type AsguardAnchorPack, type ComposeResult, type ComposedAnchor,
+  type LocalAnchorGroup, type PackCluster,
+} from "./anchor-pack";
+
 // ─── ports, types, and the calibrated defaults ───
 export {
   DEFAULT_CONFIG, BLOCK_REASON, REDIRECT_REASON, resolveThresholds,
