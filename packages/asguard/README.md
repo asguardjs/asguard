@@ -134,11 +134,16 @@ npx asguard-playground --pg "postgres://user:pass@localhost:5432/mydb?sslmode=di
 - `ASGUARD_SCOPE` — replaces the default demo mission on boot.
 - `ASGUARD_ASSISTANT_MODEL` — the demo assistant's Gemini model (default
   `gemini-2.5-flash`; the judge itself is unaffected).
+- `ASGUARD_EMBED_MS` / `ASGUARD_DECISIONS_MS` — provider-call budgets in ms
+  (defaults 2000/1500). On a slow link, raise the embed budget so verdicts
+  wait for a real score instead of failing open.
 - `NO_COLOR` — turns off the arm-time configuration box's colors.
 
 If embeds time out on your machine (core's default budget is 300ms), the
-playground already arms with a 2s embed budget — there is no override flag; it
-is what the playground ships.
+playground already arms with a 2s embed budget — raise `ASGUARD_EMBED_MS` if
+your link needs more. A verdict that still fails open (`flagged=true`,
+confidence 0.00) means the budget was exceeded: the guard proceeded without a
+score rather than block you.
 
 **Storage.** With `--pg <url>` (or `ASGUARD_PG_URL`) anchors, verdicts, drift
 and `/mode` flips go through `@triptip-org/asguard-storage-pg` instead of

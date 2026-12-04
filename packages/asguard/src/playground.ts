@@ -177,6 +177,25 @@ export function describePgUrl(url: string): string {
   return db ? `${parsed.host}/${db}` : parsed.host;
 }
 
+/**
+ * Provider-call budgets from the environment, for slow links: `ASGUARD_EMBED_MS`
+ * / `ASGUARD_DECISIONS_MS` override the playground's 2000/1500ms defaults. Values
+ * must parse as positive integers — anything else (absent, garbage, zero,
+ * negative) falls back to the default, never an error at boot.
+ */
+export function envTimeouts(
+  env: { ASGUARD_EMBED_MS?: string; ASGUARD_DECISIONS_MS?: string },
+): { embedMs: number; decisionsMs: number } {
+  const parse = (value: string | undefined, fallback: number): number => {
+    const n = value === undefined ? NaN : Number.parseInt(value, 10);
+    return Number.isFinite(n) && n > 0 ? n : fallback;
+  };
+  return {
+    embedMs: parse(env.ASGUARD_EMBED_MS, 2000),
+    decisionsMs: parse(env.ASGUARD_DECISIONS_MS, 1500),
+  };
+}
+
 /** The banner's `storage:` line — honest about the in-memory fallback. */
 export function formatStorageLine(
   url: string,
@@ -403,7 +422,8 @@ export async function buildWiring(mock: boolean, apiKey: string | undefined, sta
   // dev machines are rarely co-located with Google's embed endpoint — core's
   // 300ms default times out real embeds here, so the playground gives the fast
   // path room.
-  const timeouts = { embedMs: 2000 };
+  // slow links can raise the budgets via ASGUARD_EMBED_MS / ASGUARD_DECISIONS_MS
+  const timeouts = envTimeouts(process.env);
   // PgStores also carries provision()/runRetention()/close()/info; deps takes the four-field
   // storage subset — the bundle methods stay the playground's to close, and `info` is what
   // the arm-time art's storage row renders.

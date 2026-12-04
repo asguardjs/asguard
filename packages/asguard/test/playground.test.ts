@@ -13,6 +13,7 @@ import {
   mockPorts,
   resolvePgUrl,
   describePgUrl,
+  envTimeouts,
   formatStorageLine,
   openPgStores,
   pgReason,
@@ -291,6 +292,34 @@ describe("describePgUrl", () => {
     expect(describePgUrl("postgres://u:p@localhost:5432/triptip?sslmode=disable")).toBe(
       "localhost:5432/triptip",
     );
+  });
+});
+
+describe("envTimeouts", () => {
+  it("defaults 2000/1500 when neither variable is set", () => {
+    expect(envTimeouts({})).toEqual({ embedMs: 2000, decisionsMs: 1500 });
+  });
+
+  it("parses valid positive-integer overrides", () => {
+    expect(envTimeouts({ ASGUARD_EMBED_MS: "5000", ASGUARD_DECISIONS_MS: "3000" })).toEqual({
+      embedMs: 5000,
+      decisionsMs: 3000,
+    });
+  });
+
+  it("falls back per-field on garbage, zero, negative, or partial input", () => {
+    expect(envTimeouts({ ASGUARD_EMBED_MS: "abc", ASGUARD_DECISIONS_MS: "3000" })).toEqual({
+      embedMs: 2000,
+      decisionsMs: 3000,
+    });
+    expect(envTimeouts({ ASGUARD_EMBED_MS: "0", ASGUARD_DECISIONS_MS: "-5" })).toEqual({
+      embedMs: 2000,
+      decisionsMs: 1500,
+    });
+    expect(envTimeouts({ ASGUARD_DECISIONS_MS: "8000" })).toEqual({
+      embedMs: 2000,
+      decisionsMs: 8000,
+    });
   });
 });
 
