@@ -238,11 +238,15 @@ export function pgReason(err: unknown): string {
  * line would be noise about stores nobody keeps. The reason also travels as `{ error }` meta
  * so the caller's logger can keep the raw text for the honest banner line.
  */
-export async function openPgStores(url: string, logger: LoggerPort): Promise<PgStores | undefined> {
+export async function openPgStores(
+  url: string,
+  logger: LoggerPort,
+  defaultMode: "shadow" | "enforce" = "shadow",
+): Promise<PgStores | undefined> {
   let stores: PgStores | undefined;
   let why: string;
   try {
-    stores = await createPgStores({ connectionString: url });
+    stores = await createPgStores({ connectionString: url }, { defaultMode });
     const status = await stores.provision();
     if (status.ok) return stores;
     why = pgReason(status.error);
@@ -594,6 +598,18 @@ export function installSink(wiring: AsguardWiring, state: SessionState): void {
 }
 
 /**
+ * The boot-time counterpart of `modeFlip`: the persisted mode is runtime truth, so a
+ * restart syncs the banner and the reply layer to it — without this, a session that
+ * flipped to enforce and restarted would boot believing `shadow` while the guard
+ * enforces. Absent row (or no pg) keeps the incoming mode.
+ */
+export async function syncModeFromStore(state: SessionState): Promise<void> {
+  const persisted = (await state.stores?.modeStore.peek?.("playground"))?.mode;
+  // only shadow/enforce are playground modes — a persisted "disabled" keeps the incoming one
+  if (persisted === "shadow" || persisted === "enforce") state.mode = persisted;
+}
+
+/**
  * The `/mode` flip, in one place: state first, then the store — `set` is what makes an
  * enforce flip survive a restart (the playground never wrote the mode store before), then
  * the rebuild. `rebuild` is a parameter so tests spy it instead of booting a guard.
@@ -736,6 +752,11 @@ async function main(): Promise<void> {
     state.stores = undefined;
     if (stores) await stores.close();
   };
+
+  // the persisted mode is runtime truth: a restart syncs the banner and the reply layer
+  // to it, so a session that flipped to enforce and restarted boots enforcing — the
+  // creation default only covers agents with no stored row.
+  await syncModeFromStore(state);
 
   await rebuild();
 

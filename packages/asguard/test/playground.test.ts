@@ -20,6 +20,7 @@ import {
   openPgStores,
   pgReason,
   modeFlip,
+  syncModeFromStore,
   buildWiring,
   renderLedgerSummary,
   renderLedgerRows,
@@ -414,7 +415,10 @@ const pgBundle = (sets: [string, string][] = []): PgStores => {
   return {
     ...mem,
     modeStore: {
+      // explicit delegation — a class instance's methods are prototype-owned, so a
+      // spread here would silently drop resolve/peek and break every read below
       resolve: (agent) => mem.modeStore.resolve(agent),
+      peek: async (agent) => mem.modeStore.peek?.(agent),
       set: async (agent, mode) => {
         sets.push([agent, mode]);
         await mem.modeStore.set(agent, mode);
@@ -451,6 +455,28 @@ describe("modeFlip", () => {
     }, "enforce");
     expect(state.mode).toBe("enforce");
     expect(rebuilds).toBe(1);
+  });
+});
+
+describe("syncModeFromStore", () => {
+  it("a persisted row wins — the restart boots in the mode the operator flipped to", async () => {
+    const bundle = pgBundle();
+    await bundle.modeStore.set("playground", "enforce");
+    const state = sessionState(bundle);
+    await syncModeFromStore(state);
+    expect(state.mode).toBe("enforce");
+  });
+
+  it("no stored row keeps the incoming creation mode", async () => {
+    const state = sessionState(pgBundle());
+    await syncModeFromStore(state);
+    expect(state.mode).toBe("shadow");
+  });
+
+  it("no pg at all: nothing to sync — the incoming mode stays", async () => {
+    const state = sessionState();
+    await syncModeFromStore(state);
+    expect(state.mode).toBe("shadow");
   });
 });
 
