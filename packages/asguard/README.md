@@ -154,6 +154,18 @@ saying so; `--mock` still wins over `--pg` (the toy classifier keeps no state).
 How to configure the storage package itself:
 [packages/storage-pg/README.md](../storage-pg/README.md#configuration).
 
+**What a `--pg` session produces.** Every verdict lands in `asguard_verdicts`
+with the message's **embedding** — derived through the same embedding port the
+fast path uses, so identical text embeds identically and the ledger stays one
+geometry — and a coarse **`lang`** stamp (a script-range bucket: `latn`,
+`cyrl`, `han`, `arab`, …; never a language identifier). That is two embed calls
+per message under pg: the check embed scores the verdict, the ledger embed
+archives it — same text, same encoder, identical vectors. In-memory sessions
+pay exactly one embed; rows that die with the process don't earn quota. No
+message text is stored either way — the ledger is content-free. Those rows are
+what makes dogfooding accumulate: `/ledger` prints the calibration buckets and
+`/verdicts [n]` the newest rows, read back across sessions from Postgres.
+
 **The demo assistant.** It answers in-scope messages so you can assess replies,
 not just verdicts: scope-prompted under enforce (every message reaching it has
 already passed the guard), a bare helpful assistant under shadow — the verdict
@@ -172,6 +184,8 @@ enforce mode, a redirect or block verdict substitutes the scripted deflection).
 | `/why` | Explains the last verdict in plain words — which leg ruled and on which numbers. |
 | `/drift` | The projected drift state for this session: the consecutive-deflect streak out of 3, and whether this identity is blocked (24h window). |
 | `/stats` | Session tally: total messages, allow/redirect/block, flagged, verdicts per leg. |
+| `/ledger` | The persistent ledger's calibration buckets — total, allowed, deflected, ambiguous, and the per-leg split — read back from Postgres (`--pg` only; in-memory sessions print that they keep no ledger). Buckets read the **effective** action, so a shadow-rewritten deflection counts as deflected; `ambiguous` overlaps the other two (it is a band measure, not a third bucket). |
+| `/verdicts [n]` | The `n` newest ledger verdicts, newest first (default 10): `ts · agent · action · leg · band · flagged`, effective actions, no message text. `--pg` only. |
 | `/export [file]` | Writes the tuned config as JSON — `{ scope, mode, anchors }` (plus a `note` field) — the same shape `createAsguard()` takes, ready to port into your service. Default file: `asguard.config.json`. |
 | `/import <file.json>` | Loads an `/export`-shaped (or hand-tuned) config: scope, mode and anchors applied, then re-arms. |
 | `/help` | The command list. |

@@ -812,6 +812,34 @@ describe("createAsguardWiring", () => {
     expect(logged.join("\n")).toContain("pg  pg.internal:5433/triptip · schema myapp_asguard");
   });
 
+  it("createAsguardWiring result carries pgDeps when pg built the bundle", async () => {
+    createPgStoresMock.mockResolvedValue(pgBundleMock());
+    const result = await createAsguardWiring({
+      apiKey: "test-key",
+      scope: SCOPE,
+      anchors: ANCHORS,
+      pg: PG_CONFIG,
+      printConfigOnArm: false,
+    });
+    // the caller's own `pg` config handed straight back: Task 4's /ledger + /verdicts reach
+    // the read surface through this field instead of reconstructing credentials.
+    expect(result.pgDeps).toEqual(PG_CONFIG);
+  });
+
+  it("no pg and no stores — pgDeps is absent on the in-memory path", async () => {
+    const result = await createAsguardWiring({
+      apiKey: "test-key",
+      scope: SCOPE,
+      anchors: ANCHORS,
+      printConfigOnArm: false,
+    });
+    expect(result.pgDeps).toBeUndefined();
+    expect("pgDeps" in result).toBe(false);
+    expect("stores" in result).toBe(false);
+    const verdict = await result.guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(verdict.action).toBe("allow");
+  });
+
   it("telemetry/schema absent → createPgStores receives undefined for both", async () => {
     createPgStoresMock.mockResolvedValue(pgBundleMock());
     const logger = { error: () => {} };
@@ -837,6 +865,8 @@ describe("createAsguardWiring", () => {
     });
     expect(createPgStoresMock).not.toHaveBeenCalled();
     expect("stores" in result).toBe(false);
+    // a ready `stores` bundle means the caller already holds their own config — nothing to hand back
+    expect("pgDeps" in result).toBe(false);
     await expect(result.wiring.modeStore.resolve("nobody")).resolves.toBe("shadow");
     const verdict = await result.guard.check({ text: "book a trip", identityKey: "u1" });
     expect(verdict.action).toBe("allow");

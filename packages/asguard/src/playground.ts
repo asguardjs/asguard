@@ -24,7 +24,16 @@ import {
   type LoggerPort,
   type Verdict,
 } from "@triptip-org/asguard-core";
-import { createPgStores, type PgStores } from "@triptip-org/asguard-storage-pg";
+import {
+  createPgStores,
+  ledgerStats,
+  recentVerdicts,
+  type LedgerRow,
+  type LedgerSummary,
+  type PgDeps,
+  type PgSinkInput,
+  type PgStores,
+} from "@triptip-org/asguard-storage-pg";
 import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
 import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
 import { createAsguardFromPorts } from "./create-asguard.js";
@@ -34,6 +43,12 @@ import type {
   AsguardOptions,
   AsguardWiring,
 } from "./create-asguard.js";
+// The two pure helpers the umbrella root re-exports live in a leaf (`script-langs.ts`) so the
+// root can name them without touching this module — which pulls storage-pg, and through it
+// the whole pg stack, at import time. Re-exported here so existing `playground` imports (the
+// tests, the bin entry) keep working unchanged.
+import { envTimeouts, scriptLang } from "./script-langs.js";
+export { envTimeouts, scriptLang } from "./script-langs.js";
 
 const DEFAULT_SCOPE =
   "A general-purpose AI assistant. In scope: greetings and small talk, questions " +
@@ -58,6 +73,9 @@ const DEFAULT_ANCHORS: Record<string, AsguardAnchorGroup> = {
 };
 
 const ASSISTANT_MODEL = process.env.ASGUARD_ASSISTANT_MODEL ?? "gemini-2.5-flash";
+
+/** The playground's agent and identity in the ledger — the same values `handleLine` checks with. */
+const PLAYGROUND = "playground";
 
 const isInTopicToy = (text: string): boolean =>
   /\b(hi|hello|thanks|help|what can you|summar|account|session)\b/i.test(text);
@@ -177,25 +195,6 @@ export function describePgUrl(url: string): string {
   return db ? `${parsed.host}/${db}` : parsed.host;
 }
 
-/**
- * Provider-call budgets from the environment, for slow links: `ASGUARD_EMBED_MS`
- * / `ASGUARD_DECISIONS_MS` override the playground's 2000/1500ms defaults. Values
- * must parse as positive integers — anything else (absent, garbage, zero,
- * negative) falls back to the default, never an error at boot.
- */
-export function envTimeouts(
-  env: { ASGUARD_EMBED_MS?: string; ASGUARD_DECISIONS_MS?: string },
-): { embedMs: number; decisionsMs: number } {
-  const parse = (value: string | undefined, fallback: number): number => {
-    const n = value === undefined ? NaN : Number.parseInt(value, 10);
-    return Number.isFinite(n) && n > 0 ? n : fallback;
-  };
-  return {
-    embedMs: parse(env.ASGUARD_EMBED_MS, 2000),
-    decisionsMs: parse(env.ASGUARD_DECISIONS_MS, 1500),
-  };
-}
-
 /** The banner's `storage:` line — honest about the in-memory fallback. */
 export function formatStorageLine(
   url: string,
@@ -239,11 +238,15 @@ export function pgReason(err: unknown): string {
  * line would be noise about stores nobody keeps. The reason also travels as `{ error }` meta
  * so the caller's logger can keep the raw text for the honest banner line.
  */
-export async function openPgStores(url: string, logger: LoggerPort): Promise<PgStores | undefined> {
+export async function openPgStores(
+  url: string,
+  logger: LoggerPort,
+  defaultMode: "shadow" | "enforce" = "shadow",
+): Promise<PgStores | undefined> {
   let stores: PgStores | undefined;
   let why: string;
   try {
-    stores = await createPgStores({ connectionString: url });
+    stores = await createPgStores({ connectionString: url }, { defaultMode });
     const status = await stores.provision();
     if (status.ok) return stores;
     why = pgReason(status.error);
@@ -324,6 +327,140 @@ export function explainVerdict(
   return "Verdict produced by the cascade (see the box for details).";
 }
 
+// ─── the persistent calibration view: /ledger + /verdicts ───
+
+/**
+ * What an in-memory session gets from both ledger commands, one line: the ledger is a `--pg`
+ * artifact — the write path is the wired verdict sink — so an in-memory session keeps
+ * neither rows nor a read surface, and `/stats` is the only view it has. The fix is named on
+ * the same line, never implied.
+ */
+const NO_PERSISTENT_LEDGER =
+  "  no persistent ledger — in-memory sessions don't write one; start with --pg <url> " +
+  "(or ASGUARD_PG_URL)";
+
+/**
+ * `/ledger`'s render — pure. The four buckets and the per-leg split as plain lines in the
+ * `/stats` house style. `ambiguous` overlaps allowed/deflected (it is a band measure, not a
+ * third bucket), which is exactly why the buckets share one line: the reader sees the
+ * overlap instead of three numbers that look exclusive. Legs are sorted by name so the line
+ * is stable regardless of the order the rows came back in.
+ */
+export function renderLedgerSummary(summary: LedgerSummary): string[] {
+  const legs = Object.keys(summary.byLeg).sort();
+  return [
+    `  ledger: ${summary.total} verdict${summary.total === 1 ? "" : "s"} — allowed ${summary.allowed}, deflected ${summary.deflected}, ` +
+      `ambiguous ${summary.ambiguous}`,
+    `  by leg: ${legs.map((leg) => `${leg} ${summary.byLeg[leg]}`).join(", ") || "none"}`,
+  ];
+}
+
+/**
+ * The feed's ts as a bare UTC stamp — sortable, locale-independent, no millisecond noise. A
+ * ts that is not a real date renders `—` instead of throwing: a telemetry line never costs
+ * the REPL a crash.
+ */
+function formatLedgerTs(ts: Date): string {
+  const date = new Date(ts);
+  return Number.isNaN(date.getTime()) ? "—" : date.toISOString().slice(0, 19).replace("T", " ");
+}
+
+/**
+ * `/verdicts`' render — pure. One line per row, in the order given (storage returns them
+ * newest first; the render never re-sorts): `ts · agent · action · leg · band · flagged`,
+ * where `action` is already the EFFECTIVE one — a shadow-rewritten deflection reports the
+ * redirect it would have been. The band prefers the embedding leg's; the decisions leg
+ * stores a probability rather than a band, and re-deriving a band here would fork core's
+ * thresholds into a renderer, so its p stands in; a row with neither signal reads `—`.
+ * Everything printed is an identifier, an enum, a band or a number: `LedgerRow` carries no
+ * raw text and this render adds none.
+ */
+export function renderLedgerRows(rows: LedgerRow[]): string[] {
+  return rows.map((row) => {
+    const band = row.embedBand ?? (row.decisionsP !== null ? `p ${row.decisionsP.toFixed(2)}` : "—");
+    return (
+      `${formatLedgerTs(row.ts)} · ${row.agent} · ${row.action} · ${row.leg} · ${band} · ` +
+      `flagged=${String(row.flagged)}`
+    );
+  });
+}
+
+/**
+ * `/ledger`: the persistent ledger's buckets. The read rides the session's own pg config —
+ * `state.pgDeps`, hoisted where the pg open succeeded — against the schema the bundle
+ * provisioned (`state.stores.info.schema`), so the view is of exactly the ledger this
+ * session writes. The read function is a parameter (the `modeFlip` `rebuild` precedent) so
+ * tests inject a double; the REPL passes nothing and gets storage-pg's `ledgerStats`, whose
+ * `{ connectionString }` inlet opens its own short-lived pool per call — the bundle's pool
+ * stays the write path. `pgDeps` carries credentials: it feeds the read and nothing else,
+ * and nothing it holds reaches output (the banner describes the database through
+ * `state.stores.info`, which has no credentials by shape). A failed read is one error line —
+ * a calibration view must never take the REPL down.
+ */
+export async function ledgerCommand(
+  state: SessionState,
+  read: typeof ledgerStats = ledgerStats,
+): Promise<void> {
+  if (!state.pgDeps) {
+    console.log(NO_PERSISTENT_LEDGER);
+    return;
+  }
+  try {
+    const summary = await read(state.pgDeps, { schema: state.stores?.info.schema });
+    for (const line of renderLedgerSummary(summary)) console.log(line);
+  } catch (err) {
+    console.log(`  ledger read failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
+/**
+ * `/verdicts [n]`: the newest n verdicts (default 10) from the persistent ledger, newest
+ * first. A non-numeric or negative argument is a usage line, not a read — the REPL can say
+ * what it wanted before touching the database (storage-pg guards its limit too; this is the
+ * friendlier of the two). `0` is a valid read that returns no rows, so it is worded apart
+ * from the empty ledger: a limit of 0 says it asked for none, while genuinely empty rows
+ * (limit ≥ 1) say the ledger has nothing yet. Same inlet, same injectable read, same
+ * one-line failure contract as `/ledger`.
+ */
+export async function verdictsCommand(
+  state: SessionState,
+  arg: string,
+  read: typeof recentVerdicts = recentVerdicts,
+): Promise<void> {
+  if (!state.pgDeps) {
+    console.log(NO_PERSISTENT_LEDGER);
+    return;
+  }
+  const parsed = arg.trim();
+  let limit = 10;
+  if (parsed) {
+    if (!/^\d+$/.test(parsed)) {
+      console.log("  usage: /verdicts [n] — how many recent verdicts to show (default 10)");
+      return;
+    }
+    limit = Number.parseInt(parsed, 10);
+  }
+  try {
+    const rows = await read(state.pgDeps, { schema: state.stores?.info.schema, limit });
+    if (limit === 0) {
+      // a limit of 0 asks for none: the empty rows mean "you asked for nothing", not "the
+      // ledger is empty" — the two are worded apart, never the false emptiness claim
+      console.log(
+        "  showing 0 of the ledger's recent verdicts — a limit of 0 asks for none (try /verdicts or /verdicts 10)",
+      );
+      return;
+    }
+    if (rows.length === 0) {
+      console.log("  the persistent ledger is empty — no verdicts written yet");
+      return;
+    }
+    console.log(`  ${rows.length} recent verdict${rows.length === 1 ? "" : "s"} — newest first:`);
+    for (const line of renderLedgerRows(rows)) console.log(line);
+  } catch (err) {
+    console.log(`  ledger read failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 /** Parse an exported/ported config file: { scope?, mode?, anchors } (lenient). */
 export function importConfigFile(path: string): {
   scope?: string;
@@ -395,6 +532,81 @@ export interface SessionState {
   verdicts: Verdict[];
   /** Opened once per process (`openPgStores`) — every rebuild reuses it, `/exit` closes it. */
   stores?: PgStores;
+  /**
+   * The pg config this session opened with (`{ connectionString }`) — the read surface's
+   * inlet. This branch's playground builds its bundle through `openPgStores` rather than
+   * `createAsguardWiring`, so the config the caller handed the factory is kept here instead
+   * of arriving on a wiring result. Present only when pg actually provisioned: the
+   * `/ledger` + `/verdicts` guards read it, an in-memory session leaves it absent.
+   * Credentials by shape — it feeds the ledger reads and is never printed (the banner
+   * describes the database through `stores.info`, which carries none).
+   */
+  pgDeps?: PgDeps;
+  /**
+   * The embedding port, created once in `main` and reused across rebuilds — the cascade's
+   * fast path and the ledger's per-message embed share it, so every stored vector comes
+   * from one model version. Absent on a directly-constructed state (tests): `buildWiring`
+   * falls back to making its own.
+   */
+  embed?: EmbeddingPort;
+  /**
+   * The current message's text, set just before each `guard.check`. `installSink`'s write
+   * captures it by value the moment the verdict arrives — safe in this sequential REPL;
+   * concurrent callers need plan-11's correlation instead of a slot.
+   */
+  slot?: string;
+}
+
+/**
+ * The rebuild's sink replacement — this is the wrapper that used to be log-only and left
+ * `--pg` sessions with an empty ledger. It keeps the `[TOPIC GUARD]` print exactly as it
+ * was, then chains: when pg is wired AND the hoisted embed port is present, the slot is
+ * embedded through that port and the extended row goes through the wired pg verdict sink.
+ * In-memory there is no ledger, so the print is all that fires and the message pays exactly
+ * one embed (the check's) — no quota is spent on ephemeral rows. An empty or unset slot is
+ * still embedded (as `latn`): only a non-wired sink skips the ledger write. The chain
+ * deliberately stays inside the write core calls fire-and-forget: the orchestrator catches
+ * both a rejecting write and a sync throw, so `check` always resolves and the REPL never
+ * dies on a write failure — one loud log line is all a pg hiccup costs. Keep it there;
+ * awaiting this write on the `handleLine` path would turn that hiccup into a crash (and the
+ * pinning test in `playground.test.ts` fails loudly first).
+ */
+export function installSink(wiring: AsguardWiring, state: SessionState): void {
+  wiring.sink.write = async (v) => {
+    const b = v.bands;
+    const parts = [`[TOPIC GUARD] ${v.action} leg=${v.leg} flagged=${String(v.flagged)}`];
+    if (b?.embedBand) parts.push(`embed=${b.embedBand} simIn=${b.simIn?.toFixed(2)} simOut=${b.simOut?.toFixed(2)}`);
+    if (b?.decisionsP !== undefined) parts.push(`judgeP=${b.decisionsP.toFixed(2)}`);
+    if (v.signals?.originalAction) parts.push(`wouldHave=${String(v.signals.originalAction)}`);
+    console.log(parts.join(" | "));
+    // captured by value: the cascade calls write synchronously inside `check`, before the
+    // next REPL line can move the slot — a later rebuild cannot change what is embedded here.
+    const slot = state.slot ?? "";
+    if (state.stores && state.embed) {
+      const e = await state.embed.embed(slot, { modality: "text" });
+      // typed as PgSinkInput (the sink's real input, wider than the port's) so the extras pass
+      const row: PgSinkInput = {
+        ...v,
+        agent: PLAYGROUND,
+        identityKey: PLAYGROUND,
+        embedding: { vector: e.vector, modelVersion: e.modelVersion },
+        lang: scriptLang(slot),
+      };
+      await state.stores.verdictSink.write(row);
+    }
+  };
+}
+
+/**
+ * The boot-time counterpart of `modeFlip`: the persisted mode is runtime truth, so a
+ * restart syncs the banner and the reply layer to it — without this, a session that
+ * flipped to enforce and restarted would boot believing `shadow` while the guard
+ * enforces. Absent row (or no pg) keeps the incoming mode.
+ */
+export async function syncModeFromStore(state: SessionState): Promise<void> {
+  const persisted = (await state.stores?.modeStore.peek?.("playground"))?.mode;
+  // only shadow/enforce are playground modes — a persisted "disabled" keeps the incoming one
+  if (persisted === "shadow" || persisted === "enforce") state.mode = persisted;
 }
 
 /**
@@ -414,7 +626,8 @@ export async function modeFlip(
 
 /**
  * One rebuild of the wiring around the session's current scope/anchors/mode — the bundle is
- * reused (`state.stores` was opened once in `main`), only the ports and the art are new.
+ * reused (`state.stores` was opened once in `main`) and the embedding port rides on the state
+ * (`state.embed`, also hoisted in `main`), so only the judge port and the art are new.
  * Exported for the tests, which drive it with the mock ports and spy the logger it prints
  * the arm-time art through.
  */
@@ -443,12 +656,10 @@ export async function buildWiring(mock: boolean, apiKey: string | undefined, sta
     // where the data lives — undefined when pg is not wired, which renders no row at all
     storage: state.stores?.info,
   };
-  if (mock) {
-    const { embedding, decisions } = mockPorts();
-    return createAsguardFromPorts({ embedding, decisions, logger: console, opts, mode: state.mode, stores });
-  }
-  const embedding = createGeminiEmbedding({ apiKey: apiKey as string });
-  const decisions = createGeminiDecisions({ apiKey: apiKey as string });
+  // the hoisted port (`state.embed`) wins — rebuilds reuse it so the fast path and the
+  // ledger embed agree on the model; the fallbacks keep direct callers (tests) working.
+  const embedding = state.embed ?? (mock ? mockPorts().embedding : createGeminiEmbedding({ apiKey: apiKey as string }));
+  const decisions = mock ? mockPorts().decisions : createGeminiDecisions({ apiKey: apiKey as string });
   return createAsguardFromPorts({ embedding, decisions, logger: console, opts, mode: state.mode, stores });
 }
 
@@ -490,6 +701,11 @@ async function main(): Promise<void> {
     verdicts: [],
   };
 
+  // the embedding port is created ONCE, before any rebuild: the cascade's fast path and the
+  // ledger's per-message embed share it, so every stored vector carries the same model
+  // version and a /mode or /scope storm never re-creates it.
+  state.embed = mock ? mockPorts().embedding : createGeminiEmbedding({ apiKey: apiKey as string });
+
   // ONE pg open per process, here — before the rebuild closure exists — so /mode /scope
   // /anchors storms reuse this bundle and never re-provision or leak a pool.
   let storageLine: string | undefined;
@@ -507,6 +723,9 @@ async function main(): Promise<void> {
     const stores = await openPgStores(pg.url, pgLogger);
     if (stores) {
       state.stores = stores;
+      // the read surface's inlet — the config the open just proved works, kept for /ledger
+      // and /verdicts (absent here means an in-memory session, and the commands say so)
+      state.pgDeps = { connectionString: pg.url };
       storageLine = formatStorageLine(pg.url, true, false);
     } else {
       // never describe an unprovisioned URL — the fallback line carries the real error
@@ -518,15 +737,9 @@ async function main(): Promise<void> {
 
   const rebuild = async (): Promise<void> => {
     const wiring: AsguardWiring = await buildWiring(mock, apiKey, state);
-    // verdict telemetry with the similarity bands visible
-    wiring.sink.write = async (v) => {
-      const b = v.bands;
-      const parts = [`[TOPIC GUARD] ${v.action} leg=${v.leg} flagged=${String(v.flagged)}`];
-      if (b?.embedBand) parts.push(`embed=${b.embedBand} simIn=${b.simIn?.toFixed(2)} simOut=${b.simOut?.toFixed(2)}`);
-      if (b?.decisionsP !== undefined) parts.push(`judgeP=${b.decisionsP.toFixed(2)}`);
-      if (v.signals?.originalAction) parts.push(`wouldHave=${String(v.signals.originalAction)}`);
-      console.log(parts.join(" | "));
-    };
+    // verdict telemetry with the similarity bands visible — and, when pg is wired, the
+    // chained embed + ledger write that the old log-only wrapper dropped on the floor
+    installSink(wiring, state);
     await wiring.seed();
     state.guard = wiring.guard;
     state.config = wiring.config;
@@ -539,6 +752,11 @@ async function main(): Promise<void> {
     state.stores = undefined;
     if (stores) await stores.close();
   };
+
+  // the persisted mode is runtime truth: a restart syncs the banner and the reply layer
+  // to it, so a session that flipped to enforce and restarted boots enforcing — the
+  // creation default only covers agents with no stored row.
+  await syncModeFromStore(state);
 
   await rebuild();
 
@@ -601,6 +819,9 @@ async function main(): Promise<void> {
               "  /why                     explain the last verdict in plain words\n" +
               "  /drift                   projected drift state for this session\n" +
               "  /stats                   session tally (actions, legs, flagged)\n" +
+              "  /ledger                  persistent-ledger buckets (allowed / deflected /\n" +
+              "                           ambiguous, per leg) — needs --pg\n" +
+              "  /verdicts [n]            the n newest ledger verdicts, newest first (default 10)\n" +
               "  /export [file]           write the tuned config as JSON (port it anywhere)\n" +
               "  /import <file.json>      load an exported/hand-tuned config\n" +
               "  persist state: start with --pg <url> (or ASGUARD_PG_URL) — anchors, verdicts,\n" +
@@ -669,6 +890,12 @@ async function main(): Promise<void> {
           );
           return true;
         }
+        case "ledger":
+          await ledgerCommand(state);
+          return true;
+        case "verdicts":
+          await verdictsCommand(state, parsed.arg);
+          return true;
         case "import": {
           if (!parsed.arg) {
             console.log("  usage: /import <file.json> — an /export-shaped config");
@@ -706,11 +933,14 @@ async function main(): Promise<void> {
       }
     }
     const started = Date.now();
+    // the ledger's embed input, read by installSink when the verdict lands — set before the
+    // check so the write that the cascade fires sees this message's text, not the next one's
+    state.slot = parsed.text;
     const verdict = await state.guard.check({
       text: parsed.text,
-      identityKey: "playground",
-      sessionId: "playground",
-      agent: "playground",
+      identityKey: PLAYGROUND,
+      sessionId: PLAYGROUND,
+      agent: PLAYGROUND,
     });
     state.verdicts.push(verdict);
     console.log(formatVerdict(verdict, Date.now() - started));
