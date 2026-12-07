@@ -159,7 +159,9 @@ next read, but the guard's hot path resolves modes through a TTL cache, so a fli
 ## Admin API + Swagger
 
 The bundle's full surface — sixteen routes, one tag per controller, every route documented
-down to its `?query` and `:path` parameters, request body, and reply schema:
+down to its `?query` and `:path` parameters and its request body. Fourteen of the sixteen
+also declare a reply schema; the two modes GETs (`status`, `mode/:agent`) don't — no reply
+decorator on those handlers — so the document gives each a bare 200 with no shape:
 
 | Tag | Routes |
 | --- | --- |
