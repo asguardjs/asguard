@@ -41,6 +41,20 @@ function fixtureVector(): Float32Array {
   return vector;
 }
 
+/**
+ * A unit 768-dim vector with `value` at each `[index, value]` position and zeros elsewhere —
+ * the seeds the `nearest` cases reason about, where every cosine is a chosen value. Unit
+ * length is the pg arm's embedding pin and the memory arm ignores norm, so both arms accept
+ * it; the positions carry exactly-representable values (1, 0) or `Math.SQRT1_2`, whose
+ * float32 rounding is identical on both arms because the pg arm stores the shortest
+ * round-trippable text for the very float32 this array holds.
+ */
+function unitAt(entries: Array<[number, number]>): Float32Array {
+  const vector = new Float32Array(768);
+  for (const [index, value] of entries) vector[index] = value;
+  return vector;
+}
+
 /** A valid anchor row; `cluster` doubles as the case's unique key — every test reads its own rows back by it. */
 function anchorRow(cluster: string, overrides: Partial<AnchorInput> = {}): AnchorInput {
   return {
@@ -245,6 +259,73 @@ export function defineStoreContract(name: string, make: () => Promise<StoresBund
         // and the sweep can no longer reach the row its provenance used to name
         await stores.anchorStore.removeByPack("contract:packs:overwrite");
         expect(await rowsById(stores, id)).toHaveLength(1);
+      });
+
+      // The nearest-parity case: the port's cosine search run against the SAME seed rows and
+      // the SAME query vector on every arm, so a green run on memory and pg IS the parity
+      // proof — same top-k ORDER, same similarities within float tolerance (pgvector stores
+      // float4, so a pg similarity comes back a hair off the memory reference's float64
+      // cosine). The `!` is deliberate, like `peek`'s: `nearest` is optional on the port so
+      // pre-existing implementations still satisfy it, but an arm conforming to THIS suite
+      // must provide it — a missing method fails loudly, never passes vacuously.
+      it("nearest ranks the corpus by cosine, descending — parity-checked across arms", async () => {
+        // Unit 768-dim seeds (the pg arm's embedding pin) along the axes the query reads, so
+        // every similarity below is a known value. The query is one of its own seeds — the
+        // exact match is 1 by construction — and the image row is there for what nearest IS:
+        // not a load, it sees every modality. The raw-search half of the story (nearest
+        // ignores the configured anchorFilter) has its own case in the filtered contract
+        // below, because THIS bundle is built with no filter at all — nothing here could
+        // catch an implementation that leaked the filter into the search.
+        const query = unitAt([
+          [0, Math.SQRT1_2],
+          [1, Math.SQRT1_2],
+        ]);
+        const seeds: Array<AnchorInput & { id: string }> = [
+          { ...anchorRow("contract/anchors/near-diagonal", { vector: query }), id: "contract:anchors:near-diagonal" },
+          // two look-alikes on the corpus axes, both √½ — the tie band
+          { ...anchorRow("contract/anchors/near-exact", { vector: unitAt([[0, 1]]) }), id: "contract:anchors:near-exact" },
+          { ...anchorRow("contract/anchors/near-secondaxis", { vector: unitAt([[1, 1]]) }), id: "contract:anchors:near-secondaxis" },
+          // a different modality, cosine 0 — nearest is not a load
+          { ...anchorRow("contract/anchors/near-image", { vector: unitAt([[2, 1]]), modality: "image" }), id: "contract:anchors:near-image" },
+          // the query's exact opposite: −1, the floor of a cosine similarity
+          { ...anchorRow("contract/anchors/near-opposite", { vector: unitAt([[0, -Math.SQRT1_2], [1, -Math.SQRT1_2]]) }), id: "contract:anchors:near-opposite" },
+        ];
+        for (const seed of seeds) await stores.anchorStore.upsert(seed);
+
+        // A limit wide enough to cover the whole shared bundle: this case then asserts the
+        // RELATIVE order of its own rows, never depending on how many rows other cases wrote.
+        const mine = (await stores.anchorStore.nearest!(query, { limit: 50 })).filter(
+          (row) => row.id.startsWith("contract:anchors:near-"),
+        );
+
+        // What is asserted is the order the store RETURNED — strict rows pinned to their
+        // positions, the √½ tie band pinned as a set, because a tie has no defined order
+        // (memory's stable sort, pg's ORDER BY). Re-sorting before comparing would test the
+        // test: nearest-first truncation is the ordering a caller of the port actually gets.
+        expect(mine).toHaveLength(5);
+        const ids = mine.map((row) => row.id);
+        expect(ids[0]).toBe("contract:anchors:near-diagonal"); // 1 — the query itself, first
+        expect(ids.slice(1, 3).sort()).toEqual([
+          "contract:anchors:near-exact",
+          "contract:anchors:near-secondaxis",
+        ]);
+        expect(ids[3]).toBe("contract:anchors:near-image"); // 0 — strictly after the tie band
+        expect(ids[4]).toBe("contract:anchors:near-opposite"); // −1 — the floor, last
+
+        // float tolerance, not equality: pg's float4 store vs the memory reference's float64
+        // cosine agree to ~1e-7 here, and a genuinely different operator (euclidean, say)
+        // would miss by ≥ 0.29
+        expect(mine[0]?.similarity).toBeCloseTo(1, 5);
+        expect(mine[1]?.similarity).toBeCloseTo(Math.SQRT1_2, 5);
+        expect(mine[2]?.similarity).toBeCloseTo(Math.SQRT1_2, 5);
+        expect(mine[3]?.similarity).toBeCloseTo(0, 5);
+        expect(mine[4]?.similarity).toBeCloseTo(-1, 5);
+        // shape parity with `load`: the mapped rows carry the corpus fields plus `similarity`,
+        // and NULL provenance reads back unset on every arm (value-undefined — the same
+        // convention every other anchor case pins; key presence is arm-internal)
+        expect(mine[0]?.vector).toBeInstanceOf(Float32Array);
+        expect(mine[0]?.packId).toBeUndefined();
+        expect(mine[0]?.packVersion).toBeUndefined();
       });
     });
 
@@ -472,6 +553,44 @@ export function defineAnchorFilterContract(
       );
       expect(await rowsByCluster(stores, "contract/filter/both-match")).toHaveLength(1);
       expect(await rowsByCluster(stores, "contract/filter/both-other")).toHaveLength(0);
+    });
+
+    // The raw-search half of `nearest`: the filter narrows `load` to the corpus the embed leg
+    // scores against, never the search — the operator hunting look-alikes of ONE verdict's
+    // embedding wants every row the store holds, in-corpus or not. This is the arm-agnostic
+    // place to pin it, because this bundle IS filtered (the `make` above built it that way on
+    // every arm): an off-corpus row that OUTSCORES an in-corpus one is the sharpest probe —
+    // a predicate on the search would hide the very row that ranks first, so an
+    // implementation that leaked the filter into the search returns one row where two are
+    // required and fails loudly on every arm.
+    it("nearest ignores the anchorFilter — an off-corpus row still ranks, and outranks", async () => {
+      const query = unitAt([[0, 1]]); // the first axis
+      await stores.anchorStore.upsert(
+        anchorRow("contract/filter/near-in", {
+          id: "contract:anchors:near-filter-in",
+          vector: unitAt([[1, 1]]), // the second axis — cosine 0 to the query, in-corpus
+        }),
+      );
+      await stores.anchorStore.upsert(
+        anchorRow("contract/filter/near-out", {
+          id: "contract:anchors:near-filter-out",
+          vector: query, // cosine 1 — the exact match, and OUT of the corpus on modelVersion
+          modelVersion: "contract-m2",
+        }),
+      );
+
+      const mine = (await stores.anchorStore.nearest!(query, { limit: 50 })).filter(
+        (row) => row.id.startsWith("contract:anchors:near-filter-"),
+      );
+
+      // both rows come back, off-corpus first: its 1 outranks the in-corpus row's 0, so this
+      // also pins that the ranking is over the raw corpus and not the narrowed one
+      expect(mine.map((row) => row.id)).toEqual([
+        "contract:anchors:near-filter-out",
+        "contract:anchors:near-filter-in",
+      ]);
+      expect(mine[0]?.similarity).toBeCloseTo(1, 5);
+      expect(mine[1]?.similarity).toBeCloseTo(0, 5);
     });
   });
 }
