@@ -59,6 +59,49 @@ export class SetModeBody {
 }
 
 /**
+ * One flip, as `POST mode` reports it: what the agent's mode was, what it is now, and when
+ * the write landed. A class, not the interface it started as, for the same reason
+ * `SetModeBody` is: interfaces leave nothing at runtime for Swagger's reflection to read,
+ * and this one is the reply the OpenAPI document has to carry.
+ */
+export class ModeFlip {
+  @ApiProperty({ description: "The agent that was flipped.", type: String, example: "abigail" })
+  agent!: string;
+
+  @ApiProperty({
+    description: "The mode the agent was in before the write.",
+    enum: [...MODES],
+    example: "shadow",
+  })
+  previous!: GuardMode;
+
+  @ApiProperty({
+    description: "The mode the agent is in now.",
+    enum: [...MODES],
+    example: "enforce",
+  })
+  current!: GuardMode;
+
+  @ApiProperty({
+    description: "When the write landed. A `Date` on the controller's value, an ISO 8601 "
+      + "string on the wire — JSON has no date type.",
+    type: Date,
+  })
+  appliedAt!: Date;
+}
+
+/** `POST mode`'s reply — one entry per flipped agent (`"all"` fans out to every registry row). */
+export class ModeFlipResponse {
+  @ApiProperty({
+    description: "One flip per agent — a concrete `agent` flips one, an `all` fan-out flips "
+      + "every configured one, sequentially so each entry reads that store's real transition.",
+    type: ModeFlip,
+    isArray: true,
+  })
+  results!: ModeFlip[];
+}
+
+/**
  * `POST check`'s body — one turn for the Swagger console to run through the real cascade.
  * `agent` and `message` are the required pair; `identityKey` is optional because the console's
  * caller may have no identity to name (the guard then tracks the turn under the empty key).

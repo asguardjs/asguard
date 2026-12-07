@@ -1,4 +1,5 @@
 import { Controller, Get, Inject, Param, Query } from "@nestjs/common";
+import { ApiTags } from "@nestjs/swagger";
 // From the umbrella, not core/storage-pg, for `PgDeps` — same rule as service.ts: the emitted
 // .d.ts must reference only this package's declared dependencies (the umbrella re-exports
 // `PgDeps` for exactly this reason, asguard/src/index.ts).
@@ -38,6 +39,7 @@ import { ASGUARD_ADMIN } from "./tokens";
  * embedding-shaped field at all.
  */
 @Controller("internal/guard/observability")
+@ApiTags("observability")
 export class ObservabilityAdminController {
   constructor(@Inject(ASGUARD_ADMIN) private readonly admin: AsguardAdminContext) {}
 

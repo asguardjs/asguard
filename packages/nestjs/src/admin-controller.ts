@@ -8,28 +8,21 @@ import {
   UsePipes,
   ValidationPipe,
 } from "@nestjs/common";
+import { ApiCreatedResponse, ApiTags } from "@nestjs/swagger";
 // From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference only
 // this package's declared dependencies (the umbrella plus the peers), so a non-hoisting install
 // still resolves its types.
 import type { GuardMode, Verdict } from "@triptip-org/asguard";
-import { CheckBody, CheckResult, SetModeBody } from "./admin-dto";
+import {
+  CheckBody,
+  CheckResult,
+  ModeFlip,
+  ModeFlipResponse,
+  SetModeBody,
+} from "./admin-dto";
 import type { AsguardModuleOptions } from "./module";
 import { TopicGuardService, type AgentStatus } from "./service";
 import { ASGUARD_OPTIONS } from "./tokens";
-
-/** One flip: what the agent's mode was, what it is now, and when the write landed. */
-export interface ModeFlip {
-  agent: string;
-  previous: GuardMode;
-  current: GuardMode;
-  /** A fresh `Date` per flip — pg's mode rows carry the same shape for later reads. */
-  appliedAt: Date;
-}
-
-/** `POST mode`'s reply — one entry per flipped agent (`"all"` fans out to every registry row). */
-export interface ModeFlipResponse {
-  results: ModeFlip[];
-}
 
 /**
  * The pipe the two POST routes carry. PER-ROUTE on purpose — never `useGlobalPipes`: the host's
@@ -55,6 +48,7 @@ const BODY_PIPE = new ValidationPipe({
  * agent is accepted, matching `check`'s rule.
  */
 @Controller("internal/guard")
+@ApiTags("modes")
 export class GuardAdminController {
   constructor(
     private readonly guard: TopicGuardService,
@@ -80,6 +74,14 @@ export class GuardAdminController {
    */
   @Post("mode")
   @UsePipes(BODY_PIPE)
+  // The reply is declared, not inferred: this package builds its OpenAPI document by
+  // reflection, without the CLI plugin that would read `Promise<ModeFlipResponse>` off the
+  // signature — so without `@ApiCreatedResponse` the route would document a bodyless reply.
+  // `Created`, not `Ok`: Nest's default for a POST with no `@HttpCode` is 201.
+  @ApiCreatedResponse({
+    description: "One entry per flipped agent, in the order they were flipped.",
+    type: ModeFlipResponse,
+  })
   async setMode(@Body() body: SetModeBody): Promise<ModeFlipResponse> {
     const agents = body.agent === "all" ? this.registry() : [this.assertRegistered(body.agent)];
     const results: ModeFlip[] = [];
@@ -103,6 +105,10 @@ export class GuardAdminController {
    */
   @Post("check")
   @UsePipes(BODY_PIPE)
+  @ApiCreatedResponse({
+    description: "The turn's verdict, cut to CheckResult's seven fields.",
+    type: CheckResult,
+  })
   async check(@Body() body: CheckBody): Promise<CheckResult> {
     const verdict = await this.guard.check({
       text: body.message,

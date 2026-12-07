@@ -1,4 +1,5 @@
 import { Controller, Delete, Get, Inject, Param } from "@nestjs/common";
+import { ApiTags } from "@nestjs/swagger";
 // From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference
 // only this package's declared dependencies. `DriftRow` is the port's named row type, which
 // the umbrella root re-exports for exactly this reason (asguard/src/index.ts).
@@ -31,6 +32,7 @@ import { ASGUARD_ADMIN } from "./tokens";
  *     ("this identity must read as never-blocked") is already true there.
  */
 @Controller("internal/guard/drift")
+@ApiTags("drift")
 export class DriftAdminController {
   constructor(@Inject(ASGUARD_ADMIN) private readonly admin: AsguardAdminContext) {}
 

@@ -10,7 +10,7 @@ import {
   UsePipes,
   ValidationPipe,
 } from "@nestjs/common";
-import { ApiOperation } from "@nestjs/swagger";
+import { ApiOperation, ApiTags } from "@nestjs/swagger";
 // From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference only
 // this package's declared dependencies (the umbrella plus its peers, and storage-pg, which this
 // file imports DIRECTLY — see the note below).
@@ -90,6 +90,7 @@ interface ReusableEmbedding {
  *     `AdminRequiresPgError` rather than replying from nothing.
  */
 @Controller("internal/guard/anchors")
+@ApiTags("anchors")
 export class AnchorAdminController {
   constructor(@Inject(ASGUARD_ADMIN) private readonly admin: AsguardAdminContext) {}
 
