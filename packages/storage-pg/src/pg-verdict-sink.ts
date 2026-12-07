@@ -11,8 +11,8 @@ import { toPgVector } from "./serialize";
  * fields (`bands`), the redirect reason, the pre-deflection action off `signals`, and the
  * extended-embedding extras (`embedding`, `messageId`, `lang`) all land in their own columns.
  * What it never accepts is the user's words: the table has no content column (the column list
- * is pinned by Task 4's DDL), so a verdict can be analyzed — bands, latencies, actions —
- * without any utterance being stored next to it.
+ * is pinned by schema.ts's verdicts DDL — the schema of record this sink writes), so a verdict
+ * can be analyzed — bands, latencies, actions — without any utterance being stored next to it.
  *
  * One statement per write, parameterized end to end. Column names are literals in this file,
  * never caller data; the only shape difference is the embedding, whose placeholder carries

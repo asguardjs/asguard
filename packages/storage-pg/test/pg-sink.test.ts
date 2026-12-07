@@ -239,9 +239,10 @@ describePg("pg verdict sink", () => {
     );
     const columns = result.rows.map((row) => row.column_name).sort();
 
-    // The exact list Task 4's DDL creates, no more and no less: a column that appears here
-    // without being in that list means the schema moved and the pin must be re-cut, not that
-    // the sink quietly started writing somewhere new.
+    // The exact list schema.ts's verdicts DDL creates (the CREATE TABLE plus the additive
+    // embed_model ALTER), no more and no less: a column that appears here without being in
+    // that list means the schema moved and the pin must be re-cut, not that the sink quietly
+    // started writing somewhere new.
     expect(columns).toEqual([...DDL_COLUMNS].sort());
 
     // The load-bearing half, spelled out: none of these names may ever exist on the table.

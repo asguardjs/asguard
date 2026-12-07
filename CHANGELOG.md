@@ -36,6 +36,12 @@ version together (Monorepo-wide versions, semver).
   same hoisted embedding port the fast path uses, so the ledger stays one
   geometry — and a coarse `lang` tag (script-range bucket, `latn` default),
   which is the input Arc B's mining loop consumes.
+- **Embed/judge budgets from the environment** — `ASGUARD_EMBED_MS` /
+  `ASGUARD_DECISIONS_MS` override the playground's 2000/1500ms embed and judge
+  budgets, for slow links: a live `--pg` session whose provider latency outspends
+  the fixed embed budget failed the leg open (allow + flagged, confidence 0.00)
+  with no knob to turn. Positive integers only — garbage, zero, negative or
+  partial input falls back to the defaults.
 - **The simple front door**: `createAsguard({ apiKey, scope, anchors, mode })` — one async
   call arms the full cascade with Gemini providers, in-memory stores, console
   telemetry and shadow-mode defaults. Compose-your-own remains available via
@@ -84,6 +90,14 @@ version together (Monorepo-wide versions, semver).
   gains two options on `AsguardOptions`: `telemetry: false` (withhold the verdicts ledger)
   and `schema` (which schema the four tables live under), both forwarded verbatim to the
   lazy `createPgStores` call — the one-liner can finally reach them.
+- **The wiring hands back the admin handles** — `AsguardWiringResult.stores` is now ALWAYS
+  present (the bundle THIS guard armed with, whichever boot path built it: the pg bundle, a
+  consumer-passed `stores` merged over the in-memory defaults, or the memory defaults alone —
+  `close()` stays the caller's), and `AsguardWiring` gains the three handles an operator
+  surface needs: `embedding` (the only sanctioned write-path embed outside the cascade),
+  `familyOf(cluster)` (the same map the embed leg scores with, unknown clusters `out`), and
+  `corpusVersion` (the stamp a promoted anchor MUST carry, or the wiring's
+  `anchorFilter.corpusVersion` load filter hides it from the cascade).
 
 ### Added — `@triptip-org/asguard-core`
 
@@ -112,6 +126,22 @@ version together (Monorepo-wide versions, semver).
   satisfies it), implemented by the memory reference (no write time) and pg (which selects
   `updated_at`), and pinned as a store-contract case on both arms. This is what an operator
   surface needs to answer "is this agent's mode pinned, or just the default?"
+- **`DriftStore.unblock` + `DriftStore.listBlocked`** — the drift port's operator half, so
+  lifting a block no longer leaves the surface for a SQL console. `unblock(identityKey)`
+  deletes the identity's row outright — streak AND window (an unknown key deletes nothing
+  and throws nothing, because the operator's intent is already true there);
+  `listBlocked()` is the raw read — EVERY stored row as a named `DriftRow`
+  (`{ identityKey, streak, blockedUntil? }`, the window attached only where one exists),
+  streak-only rows included, so an operator sees who is walking toward a block as well as
+  who is under one. Liveness ("is this identity blocked RIGHT NOW") stays a read-time
+  computation against the caller's clock — the row only ever says when a window ENDS.
+  Implemented by the memory reference and pg, pinned as store-contract cases on both arms.
+- **`AnchorStore.nearest?`** — the optional cosine suspect search behind verdict promotion:
+  `nearest(vector, { limit? })` ranks every stored row by cosine similarity and returns them
+  descending with their `similarity`, so an operator can ask "which of MY anchors does this
+  verdict look like?" before promoting into a cluster. Optional on the port — a store
+  without a search simply cannot answer, and the surfaces that need one say so loudly
+  rather than replying "no suspects".
 
 ### Added — `@triptip-org/asguard-storage-pg`
 
@@ -158,6 +188,24 @@ version together (Monorepo-wide versions, semver).
   statement selects `reason` or synthesizes a content column — and the guards
   run before the pool is touched (schema, limit), pool errors surfacing as
   `PG_UNREACHABLE`.
+- **The record-level read pair** — `getVerdict(deps, id)` answers one whole verdict row
+  (the ten feed fields plus `id`, the stored embedding, `embed_model`, `lang` and
+  `message_id`), `undefined` for a miss — an id is a lookup, not a filter; and
+  `corpusModelVersions(deps)` lists the distinct encoders the corpus carries — the
+  single-embedding-space check a promote gate reads before deciding to reuse a stored
+  vector. Same schema knowledge and pre-pool guards as the aggregates beside them, and no
+  raw text on the way out.
+- **`embed_model` on the verdicts table** — provenance for stored embeddings, added by an
+  additive, idempotent `ADD COLUMN IF NOT EXISTS` the boot chain runs after the CREATE, so
+  every pre-existing deployment gains it at its next boot with the old rows surviving NULL.
+  The sink stamps it on the with-embedding shape alone: a row only knows what minted its
+  vector when the row has one, and NULL (no embedding stored, or a row that predates the
+  column) is "provenance unknown" — the state a promote flow must never reuse a vector from.
+- **`nearest` — the pg anchor search** — pgvector cosine ranking behind core's optional
+  `AnchorStore.nearest`: every row the store holds, `anchorFilter` untouched, similarity
+  descending. A zero-norm query vector scores 0 rather than dividing by zero — the port's
+  "no direction, no similarity" rule, honored by the SQL instead of surfacing as a pg
+  error or a NaN.
 - **Guards where correctness needs them, none where it would hurt.** The anchor path rejects
   non-768-dim and non-unit vectors before any SQL (`DIMENSION_MISMATCH` / `NON_UNIT_VECTOR`,
   and `anchorFilter` narrows loads by model/corpus version); the sink's embedding is ungated —
@@ -249,11 +297,34 @@ a working scope on day one.
 - **`GuardAdminController` — opt-in, never auto-registered.** The DynamicModule carries no
   `controllers` key, ever: the consumer imports the class into their own module's
   `controllers` array, behind THEIR auth (asguard ships no auth — in triptip it is the same
-  `CloudRunAuthGuard` that fronts every other `/internal/*` route). Three routes under
+  `CloudRunAuthGuard` that fronts every other `/internal/*` route). Four routes under
   `internal/guard` — `GET status`, `GET mode/:agent`, `POST mode` (flip →
-  `{ agent, previous, current, appliedAt }`) — and `POST mode` takes `"all"`, fanning out
-  over the configured registry, sequential on purpose so `previous`/`current` are each
-  store's real transitions.
+  `{ agent, previous, current, appliedAt }`) and `POST check` (one turn through the REAL
+  cascade from the Swagger console, the reply cut to the verdict's seven operator fields) —
+  and `POST mode` takes `"all"`, fanning out over the configured registry, sequential on
+  purpose so `previous`/`current` are each store's real transitions.
+- **The admin API** — the four operator surfaces as one bundle and the document that
+  describes it. `GUARD_ADMIN_CONTROLLERS` is `[GuardAdminController, AnchorAdminController,
+  DriftAdminController, ObservabilityAdminController]`, still never registered by the
+  module: mount the bundle (or a subset) behind YOUR auth and the cascade gains an operator
+  loop — anchor CRUD plus the two-route verdict→anchor promotion (`POST anchors/promote`,
+  dry-run first at `GET anchors/promote-preview`), the suspect search
+  (`GET anchors/near?verdictId=`), the drift ledger with its one-DELETE reset, and the pg
+  verdict ledger's read-only feed/record/summary. The resource controllers inject one
+  normalized context (`ASGUARD_ADMIN`: guard + wiring + the boot's own stores + `pgDeps`
+  key-absent when no pg built it), and every pg-only route throws `AdminRequiresPgError`
+  on a boot without it — loud, never an empty reply that reads as "no such verdict". No
+  auth ships, no exception filters either: the admin error paths throw bare `Error`, which
+  Nest maps to a plain 500 with the reason in the message.
+- **`buildAsguardOpenAPIDocument()`** — the admin surface as an OpenAPI 3 document, reflected
+  straight off those controller classes with no Nest application required: paths and verbs
+  from the routes' decorator metadata, one tag per controller (`modes` / `anchors` / `drift`
+  / `observability`), every query and path parameter, request body, declared reply and DTO
+  schema, and a bearer scheme that is a PLACEHOLDER for the consumer's real auth.
+  `info.version` is threaded from the package's own version (`ASGUARD_NESTJS_VERSION`,
+  pinned to `package.json` by a test, so a bump cannot desync the document). Two lines in a
+  bootstrap serve it: `SwaggerModule.createDocument(app, buildAsguardOpenAPIDocument())`,
+  then `SwaggerModule.setup(...)`.
 - **The registry validates, on both paths.** `agents: string[]` in the options: `check`'s
   agent must be one of them when set (a rejection naming the configured agents — a missing
   or unknown agent is a caller bug, loud), `status()` lists exactly them, and the
@@ -290,6 +361,12 @@ a working scope on day one.
   is guarded (`isDirectRun`, symlink-aware for `node_modules/.bin` bins),
   fixing the unhandled `process.exit(1)` that failed the monorepo
   `npm test` whenever the playground was imported in tests.
+- **A `--pg` playground restart booted believing the creation default** —
+  a session that flipped to `enforce` and restarted armed believing
+  `shadow`: the banner said one thing while the persisted mode store (runtime
+  truth) said another. Boot now syncs from the store's raw `peek` — a
+  persisted `shadow`/`enforce` wins, an absent row (or no pg) keeps the
+  incoming creation mode.
 
 ### Fixed — repository
 

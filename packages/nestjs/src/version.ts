@@ -7,4 +7,4 @@
  * stamps the constant as `info.version`, so a version bump that misses this file cannot
  * ship a document that claims an older release than the code it documents.
  */
-export const ASGUARD_NESTJS_VERSION = "0.1.0";
+export const ASGUARD_NESTJS_VERSION = "0.1.1";

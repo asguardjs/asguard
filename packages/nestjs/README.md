@@ -2,7 +2,8 @@
 
 > asguard as a NestJS dependency: `AsguardModule.forRoot({...})` arms the cascade at module
 > init, `TopicGuardService` is the injectable one-call-per-turn surface, the operator routes
-> ship as an opt-in controller you register yourself, and `forRoot` itself registers zero.
+> ship as an opt-in controller bundle (`GUARD_ADMIN_CONTROLLERS`) you register yourself, and
+> `forRoot` itself registers zero.
 
 ```typescript
 import { Module } from "@nestjs/common";
@@ -102,42 +103,47 @@ by Nest first and the returned promise is awaited, so by the time the wiring fac
 options are plain data — statically-configured and async-configured apps build the exact same
 provider chain.
 
-## The operator controller — opt-in, never auto-registered
+## The operator controllers — opt-in, never auto-registered
 
-`GuardAdminController` is exported from this package and the module **never registers it**:
-`forRoot`'s DynamicModule carries no `controllers` key, so importing `AsguardModule` adds
-zero routes to your app. The operator surfaces are yours to mount, behind YOUR auth —
-asguard ships no auth anywhere, so a mode flip is only as protected as the guard you put in
-front of it. In a triptip-shaped app that is the same `CloudRunAuthGuard` every other
-`/internal/*` route already answers to:
+`GuardAdminController` — and the three plan-9 resource controllers beside it — are exported
+from this package and the module **never registers them**: `forRoot`'s DynamicModule carries
+no `controllers` key, so importing `AsguardModule` adds zero routes to your app. The operator
+surfaces are yours to mount, behind YOUR auth — asguard ships no auth anywhere, so a mode
+flip is only as protected as the guard you put in front of it. In a triptip-shaped app that
+is the same `CloudRunAuthGuard` every other `/internal/*` route already answers to:
 
 ```typescript
 import { MiddlewareConsumer, Module, NestModule } from "@nestjs/common";
-import { AsguardModule, GuardAdminController } from "@triptip-org/asguard-nestjs";
+import { AsguardModule, GuardAdminController, GUARD_ADMIN_CONTROLLERS } from "@triptip-org/asguard-nestjs";
 import { CloudRunAuthGuard } from "./auth/cloud-run-auth.guard"; // yours
 
 @Module({
   imports: [AsguardModule.forRoot({ /* … */ })],
-  controllers: [GuardAdminController], // the consumer registers it — nothing is implicit
+  controllers: [...GUARD_ADMIN_CONTROLLERS], // the consumer registers them — nothing is implicit
 })
 export class GuardModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(CloudRunAuthGuard).forRoutes(GuardAdminController);
+    consumer.apply(CloudRunAuthGuard).forRoutes(...GUARD_ADMIN_CONTROLLERS);
   }
 }
 ```
 
-Registering it in the same module that called `forRoot` is the documented pattern. A second
+`GUARD_ADMIN_CONTROLLERS` is the bundle — modes, anchors, drift, observability, the whole
+[Admin API](#admin-api--swagger) below. Mount the bundle, or any subset of it; the modes
+controller alone is what the one-liner example above starts with.
+
+Registering them in the same module that called `forRoot` is the documented pattern. A second
 `forRoot` import builds a second cascade (and, on the `pg:` path, a second pool) — standard
 Nest dynamic-module semantics, so don't import the module twice for one guard.
 
-Three routes, all under `internal/guard`:
+The modes controller's four routes, all under `internal/guard`:
 
 | Route | Meaning |
 | --- | --- |
 | `GET /internal/guard/status` | One row per configured agent: `{ agent, mode, updatedAt? }`. |
 | `GET /internal/guard/mode/:agent` | One agent's current mode. |
 | `POST /internal/guard/mode` | Flip — body `{ agent, mode }`, reply `{ results: [{ agent, previous, current, appliedAt }] }`. `"all"` fans out over the configured registry. |
+| `POST /internal/guard/check` | The Swagger console's live endpoint — one turn through the REAL cascade, reply cut to the verdict's seven operator fields. |
 
 Two rules the controller owns over the service. **Writes validate against the registry:** a
 concrete agent must be one of the configured ones, so a typo'd flip is a loud rejection
@@ -149,6 +155,89 @@ before and after, so the reply's `previous`/`current` are that store's real tran
 One propagation window to know about: a flip is visible to `mode()` and `status()` on the
 next read, but the guard's hot path resolves modes through a TTL cache, so a flip reaches
 `check()` verdicts within `modeCacheTtlMs` — core's default is 15 seconds.
+
+## Admin API + Swagger
+
+The bundle's full surface — sixteen routes, one tag per controller, every route documented
+down to its `?query` and `:path` parameters, request body, and reply schema:
+
+| Tag | Routes |
+| --- | --- |
+| `modes` | `GET /internal/guard/status` · `GET /internal/guard/mode/:agent` · `POST /internal/guard/mode` · `POST /internal/guard/check` |
+| `anchors` | `GET /internal/guard/anchors?modality=` · `GET /internal/guard/anchors/near?verdictId=&limit=` · `POST /internal/guard/anchors` · `POST /internal/guard/anchors/promote` · `GET /internal/guard/anchors/promote-preview?verdictId=` · `DELETE /internal/guard/anchors/pack/:packId?keepVersion=` · `DELETE /internal/guard/anchors/:id` |
+| `drift` | `GET /internal/guard/drift` · `DELETE /internal/guard/drift/:identityKey` |
+| `observability` | `GET /internal/guard/observability/verdicts?limit=` · `GET /internal/guard/observability/verdicts/:id` · `GET /internal/guard/observability/ledger` |
+
+The pg-dependent routes — `anchors/near`, `anchors/promote-preview` (whole route: it reads
+the verdict before anything else), a verdict-seeded `anchors/promote`, and all of
+`observability` — throw `AdminRequiresPgError` on a boot with no `pgDeps` (an in-memory
+boot, or a `stores:` bundle you passed): loud, never an empty reply that reads as "no such
+verdict". A promote without a `verdictId` embeds fresh and works on any boot, and the drift
+surface is memory-store-native — it works on every boot.
+
+### The document
+
+`buildAsguardOpenAPIDocument()` reflects those same controller classes into an OpenAPI 3
+document — paths and verbs from the routes' own decorator metadata, the four tags, every
+parameter, request body, declared reply and DTO schema — with no Nest application required,
+and stamps `info.version` with the package's own version (`ASGUARD_NESTJS_VERSION`, pinned
+to `package.json` by a test so a version bump cannot desync it). Two lines in your bootstrap
+serve it beside the routes:
+
+```typescript
+const document = SwaggerModule.createDocument(app, buildAsguardOpenAPIDocument());
+SwaggerModule.setup("internal/guard/docs", app, document);
+```
+
+The bearer scheme the document declares is a **placeholder** — asguard ships no auth, so
+replace it (and add the matching security requirement) with whatever actually guards the
+routes you mounted.
+
+### The promote/demote loop
+
+The workflow the anchors surface exists for — one false allow becoming one anchor, and back
+out again if it misfires:
+
+1. **Find the slip** — `GET /internal/guard/observability/verdicts?limit=50`, the
+   newest-first feed. Candidates carry `flagged: true` beside `action: "allow"`: a signal
+   fired, shadow mode allowed anyway.
+2. **Read it whole** — `GET /internal/guard/observability/verdicts/:id`. `hasEmbedding` and
+   `embedModel` say whether the stored vector can seed a promote without paying for a second
+   embed call (`embedModel: null` is provenance unknown — promote will re-embed).
+3. **Dry-run it** — `GET /internal/guard/anchors/promote-preview?verdictId=7`: whether the
+   vector would be reused, the corpus row it lands nearest to, and a paste-ready
+   `packSnippet`. `GET /internal/guard/anchors/near?verdictId=7&limit=5` is the wider look:
+   every row the verdict resembles, similarity descending.
+4. **Promote** — `POST /internal/guard/anchors/promote` with `{ verdictId, utterance,
+   cluster, family }`. The reply's `source` says which vector was used: `verdict-vector`
+   (reused, free) or `fresh-embed` (the wiring's encoder, a call you pay for). The row is
+   consumer-local by construction — no pack provenance, so no pack re-seed can sweep it —
+   and live within `modeCacheTtlMs` (~15s); no restart.
+5. **Demote** — `DELETE /internal/guard/anchors/:id` when a promoted anchor misfires. The
+   corpus view (`GET /internal/guard/anchors?modality=text`) is how you find the id. There
+   is no undo because none is needed: the row is one DELETE away.
+
+The drift loop rides the same shape: `GET /internal/guard/drift` lists who is accumulating
+toward a block and who is under one, `DELETE /internal/guard/drift/:identityKey` lifts a row
+whole — window and streak both. And `POST /internal/guard/mode` is the enforcement decision
+those ledgers calibrate: shadow until the corpus earns `enforce`.
+
+### Error semantics, on purpose
+
+The admin routes never catch. Every error path throws a bare `Error`, which Nest maps to a
+plain **500** — the package ships no exception filters, so a storage outage or an unknown
+verdict id reads as a server-side failure with the reason in the message, never as a silent
+empty 200. Three consequences worth knowing before you build on them:
+
+- `POST /internal/guard/check` with an agent that is not in the configured registry is a
+  **500** — the same contract as `POST mode`'s flip. The console is an operator surface,
+  not a user surface.
+- `POST /internal/guard/check` without `identityKey` maps it to `""` — the anonymous bucket.
+  Console turns with no identity share one drift row; pass the field when you want the turn
+  attributed.
+- Routes whose backing reads need pg throw `AdminRequiresPgError` (still a 500) on a boot
+  without it: the surface would rather fail loudly than answer "no suspects" or "a quiet
+  ledger" from nothing.
 
 ## Lifecycle and ownership
 
@@ -200,8 +289,9 @@ your LLM, never invents refusal text at runtime.
   blanket 403 and loses the redirect/block distinction the cascade computes.
 - **No re-wiring of the cascade in DI form.** The module wraps `createAsguardWiring` — the
   umbrella is the tested wiring; every behavior it has ships here for free.
-- **No admin UI, no stats/verdicts/anchors endpoints.** The three routes above are the
-  whole operator surface; the controller is the seam later phases extend.
+- **No admin UI.** The operator surface is the sixteen routes plus the OpenAPI document (the
+  Swagger console is yours to serve); there is no dashboard, no static assets, no pages to
+  deploy. The controller bundle is the seam later phases extend.
 - **No per-agent corpora.** One shared cascade per app; `agents` are registry names for
   mode/threshold resolution, not per-agent guard instances.
 
@@ -217,7 +307,12 @@ umbrella's options verbatim.
 
 ## Peer dependencies
 
-`@nestjs/common ^11` and `reflect-metadata` (any Nest 11 app already has both). The
-decorator flags live in this package's tsconfig only; your app needs nothing special. The
-package's one runtime dependency is `@triptip-org/asguard` — core arrives transitively and
-type-only, so the runtime surface stays umbrella-only.
+`@nestjs/common ^11` and `reflect-metadata` (any Nest 11 app already has both), plus
+`@nestjs/swagger ^11` and `class-validator`/`class-transformer` — the admin DTOs' validation
+and the OpenAPI document read them — and `@triptip-org/asguard-storage-pg` for the pg-backed
+reads (a memory-only boot that mounts only the modes and drift controllers never loads it,
+but the peer must be installed for the import to resolve). The decorator flags live in this
+package's tsconfig only; your app needs nothing special. The package's one runtime
+dependency is `@triptip-org/asguard` — core arrives transitively and type-only, so the
+runtime surface stays umbrella-only, and the emitted `.d.ts` references only these declared
+dependencies.

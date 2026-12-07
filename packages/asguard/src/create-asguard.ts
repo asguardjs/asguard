@@ -523,7 +523,9 @@ export function createAsguardFromPorts(deps: {
   // The composed corpus version — what `seed()` stamps pack rows with (local rows keep the
   // pre-pack stamp, which is exactly what a local-only composition composes to anyway). A
   // composition that failed to compose parks its error for `seed()` to raise and never
-  // writes a row, so this placeholder is never a stamp anything reads back.
+  // writes a row — but the wiring result still exposes this field, and the admin surface
+  // stamps promoted anchors with it, so on a failed composition readers get the pre-pack
+  // stamp itself: the version a local-only corpus carries, never a fabricated number.
   const corpusVersion = composition.ok ? composition.result.corpusVersion : LOCAL_CORPUS_VERSION;
 
   let seeded: Promise<void> | undefined;

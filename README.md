@@ -15,10 +15,11 @@ request is within your agent's product mission — travel planner, insurance
 bot, HR assistant — and deflects everything else with a deterministic reply,
 before the request ever reaches your LLM.
 
-**Status: core, provider adapters, storage, and the anchor packs implemented** —
-core and the adapters shipped in v0.1.0, storage-pg in PRs #3–#4; the starter
-anchor packs are on open PR #5, see [CHANGELOG.md](CHANGELOG.md) for exactly
-what ships and what doesn't yet. The NestJS module is on the roadmap (below).
+**Status: core, provider adapters, storage, the anchor packs, the NestJS module and the
+verdict-telemetry ledger implemented** — see [CHANGELOG.md](CHANGELOG.md) for exactly
+what ships and what doesn't yet. The admin API — the four operator controllers behind
+`GUARD_ADMIN_CONTROLLERS` plus its OpenAPI document — is the wave on this branch
+([packages/nestjs/README.md](packages/nestjs/README.md#admin-api--swagger)).
 The repo is **private** until first public release; design docs are internal.
 
 ## How it works
@@ -53,16 +54,17 @@ message ─▶ embedding fast path (~10–30ms)
 | `@triptip-org/asguard-decisions-google` | `gemini-decision-1` judge adapter | ✅ shipped |
 | `@triptip-org/asguard-decisions-openai` | structured-output judge adapter | ✅ shipped |
 | `@triptip-org/asguard-storage-pg` | `createPgStores()` — Postgres/pgvector implementation of the four store ports | ✅ shipped |
-| `@triptip-org/asguard-anchors-generic` | starter pack — universal-in social + universal-out perimeter; usable alone | 🔨 PR #5 |
-| `@triptip-org/asguard-anchors-travel` | starter pack — travel domain: flights, hotels, day planning, billing | 🔨 PR #5 |
-| `@triptip-org/asguard-anchors-hr` | starter pack — HR domain (small, format-proving) | 🔨 PR #5 |
-| `@triptip-org/asguard-anchors-account-management` | starter pack — account management (small, format-proving) | 🔨 PR #5 |
+| `@triptip-org/asguard-anchors-generic` | starter pack — universal-in social + universal-out perimeter; usable alone | ✅ shipped (PR #5) |
+| `@triptip-org/asguard-anchors-travel` | starter pack — travel domain: flights, hotels, day planning, billing | ✅ shipped (PR #5) |
+| `@triptip-org/asguard-anchors-hr` | starter pack — HR domain (small, format-proving) | ✅ shipped (PR #5) |
+| `@triptip-org/asguard-anchors-account-management` | starter pack — account management (small, format-proving) | ✅ shipped (PR #5) |
 | `@triptip-org/asguard-bench` | the "Beats Good Enough" benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus | ✅ shipped (operator-run) |
-| `@triptip-org/asguard-nestjs` | `AsguardModule.forRoot()` + `TopicGuardService` — the cascade as a NestJS dependency, operator routes as an opt-in controller | 🔨 PR #6 |
+| `@triptip-org/asguard-nestjs` | `AsguardModule.forRoot()` + `TopicGuardService` — the cascade as a NestJS dependency; the admin API's four operator controllers + OpenAPI document | ✅ shipped (PR #6) · admin API on this branch |
 
-Status key: **✅ shipped** = merged to `main` (PRs #1–#4); **🔨 PR #5** =
-landed on the open anchor-packs branch, not merged yet; **🔨 PR #6** = landed
-on the open nestjs branch, not merged yet.
+Status key: **✅ shipped** = merged to `main` (PRs #1–#7). Two waves are open PRs, not
+merged yet: **#8** — the verdict telemetry ledger (the pg read surface, embeddings +
+`embed_model` provenance, the playground's `/ledger` and `/verdicts`) — and the admin-api
+branch this README sits on, which stacks on it.
 
 Public release renames the scope to `@asguard/*` on npmjs.com; package
 identity and registry scope are deliberately decoupled.
