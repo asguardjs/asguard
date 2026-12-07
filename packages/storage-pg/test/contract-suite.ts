@@ -338,6 +338,86 @@ export function defineStoreContract(name: string, make: () => Promise<StoresBund
         await stores.driftStore.block(key, new Date(Date.now() - 60_000));
         expect(await stores.driftStore.isBlocked(key)).toBe(false);
       });
+
+      // `unblock` is the operator's reset for a drift block, and the ROW goes — window and
+      // streak both. The streak must go with the window because the design letter persists
+      // it across a block: expiry alone would leave it behind, and the next redirect would
+      // re-block immediately. (pg: DELETE, not an UPDATE that nulls the window.)
+      it("unblock deletes the row — a reset identity reads as never-blocked", async () => {
+        const key = "contract/drift/unblocked";
+        await stores.driftStore.setStreak(key, 2);
+        await stores.driftStore.block(key, new Date(Date.now() + 60_000));
+        expect(await stores.driftStore.isBlocked(key)).toBe(true);
+
+        await stores.driftStore.unblock(key);
+
+        expect(await stores.driftStore.isBlocked(key)).toBe(false);
+        // the streak went with the window — 0, never 2 carried over
+        expect(await stores.driftStore.getStreak(key)).toBe(0);
+        // and the row is gone from the raw read too, not merely flipped to unblocked
+        const listed = (await stores.driftStore.listBlocked()).filter(
+          (row) => row.identityKey === key,
+        );
+        expect(listed).toHaveLength(0);
+      });
+
+      // Port-pinned: an unknown key deletes nothing and throws nothing — a reset of an
+      // identity that was never blocked is a no-op, not a 404.
+      it("unblock of an unknown key resolves — nothing to delete is not an error", async () => {
+        await expect(
+          stores.driftStore.unblock("contract/drift/never-blocked"),
+        ).resolves.toBeUndefined();
+      });
+
+      it("listBlocked returns every stored row — same rows, same shape, order unspecified", async () => {
+        // The parity case: memory and pg run these exact assertions, so a green run on each
+        // arm IS the parity proof — identical rows, identical shape, `blockedUntil` present
+        // exactly where a window exists. Rows come back unordered BY DEFINITION (a memory
+        // Map iteration, a SQL scan without ORDER BY — neither promises an order), so each
+        // arm sorts by identityKey before anything is compared; a caller that needs order
+        // sorts client-side the same way.
+        const windowA = new Date(Date.now() + 60_000);
+        const windowB = new Date(Date.now() + 120_000);
+        await stores.driftStore.setStreak("contract/drift/list/both-a", 2);
+        await stores.driftStore.block("contract/drift/list/both-a", windowA);
+        await stores.driftStore.setStreak("contract/drift/list/both-b", 1);
+        await stores.driftStore.block("contract/drift/list/both-b", windowB);
+        // accumulating toward a block, not under one — the raw read shows this row too
+        await stores.driftStore.setStreak("contract/drift/list/streak-only", 4);
+
+        const mine = (await stores.driftStore.listBlocked())
+          .filter((row) => row.identityKey.startsWith("contract/drift/list/"))
+          .sort((a, b) => a.identityKey.localeCompare(b.identityKey));
+
+        expect(mine.map((row) => row.identityKey)).toEqual([
+          "contract/drift/list/both-a",
+          "contract/drift/list/both-b",
+          "contract/drift/list/streak-only",
+        ]);
+        expect(mine[0]?.streak).toBe(2);
+        expect(mine[0]?.blockedUntil).toEqual(windowA);
+        expect(mine[1]?.streak).toBe(1);
+        expect(mine[1]?.blockedUntil).toEqual(windowB);
+        expect(mine[2]?.streak).toBe(4);
+        // the shape's absence convention: no window means NO KEY, not a null field
+        expect("blockedUntil" in (mine[2] ?? {})).toBe(false);
+      });
+
+      // The degenerate row: `block` landed without any `setStreak` ever running, so the row
+      // has a window and no accumulated streak. It still shows up in the raw read — with
+      // streak 0 (memory answers `?? 0`, pg answers the column's NOT NULL DEFAULT 0), never
+      // a null and never an omitted row.
+      it("listBlocked shows a block-only row with streak 0 — a block never set a streak", async () => {
+        const key = "contract/drift/block-only";
+        await stores.driftStore.block(key, new Date(Date.now() + 60_000));
+
+        const rows = (await stores.driftStore.listBlocked()).filter(
+          (row) => row.identityKey === key,
+        );
+        expect(rows).toHaveLength(1);
+        expect(rows[0]?.streak).toBe(0);
+        expect(rows[0]?.blockedUntil).toBeInstanceOf(Date);
+      });
     });
 
     describe("verdictSink", () => {
