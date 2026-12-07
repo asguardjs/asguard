@@ -315,8 +315,11 @@ umbrella's options verbatim.
 `@nestjs/common ^11` and `reflect-metadata` (any Nest 11 app already has both), plus
 `@nestjs/swagger ^11` and `class-validator`/`class-transformer` — the admin DTOs' validation
 and the OpenAPI document read them — and `@triptip-org/asguard-storage-pg` for the pg-backed
-reads (a memory-only boot that mounts only the modes and drift controllers never loads it,
-but the peer must be installed for the import to resolve). The decorator flags live in this
+reads. Installing this package always requires storage-pg to be resolvable: it is a declared
+peer (npm 7+ auto-installs it), and the package root re-exports the anchors and
+observability controllers, whose imports of its ledger helpers load it at require time —
+whichever controllers you mount. What a memory-only boot skips is USING pg — no pool, no
+queries — not loading it. The decorator flags live in this
 package's tsconfig only; your app needs nothing special. The package's one runtime
 dependency is `@triptip-org/asguard` — core arrives transitively and type-only, so the
 runtime surface stays umbrella-only, and the emitted `.d.ts` references only these declared

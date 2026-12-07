@@ -61,10 +61,10 @@ message ─▶ embedding fast path (~10–30ms)
 | `@triptip-org/asguard-bench` | the "Beats Good Enough" benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus | ✅ shipped (operator-run) |
 | `@triptip-org/asguard-nestjs` | `AsguardModule.forRoot()` + `TopicGuardService` — the cascade as a NestJS dependency; the admin API's four operator controllers + OpenAPI document | ✅ shipped (PR #6) · admin API on this branch |
 
-Status key: **✅ shipped** = merged to `main` (PRs #1–#7). Two waves are open PRs, not
-merged yet: **#8** — the verdict telemetry ledger (the pg read surface, embeddings +
-`embed_model` provenance, the playground's `/ledger` and `/verdicts`) — and the admin-api
-branch this README sits on, which stacks on it.
+Status key: **✅ shipped** = merged to `main` (PRs #1–#8 — **#8** landed the verdict
+telemetry ledger: the pg read surface, embeddings + `embed_model` provenance, the
+playground's `/ledger` and `/verdicts`). The admin-api branch this README sits on is the
+current open wave, stacked on that ledger.
 
 Public release renames the scope to `@asguard/*` on npmjs.com; package
 identity and registry scope are deliberately decoupled.
