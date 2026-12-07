@@ -147,6 +147,61 @@ describe("createMemoryStores", () => {
     });
   });
 
+  describe("anchorStore.nearest", () => {
+    it("nearest ranks by true cosine, descending — order and values on known 3-dim vectors", async () => {
+      const { anchorStore } = createMemoryStores();
+      // seeded scrambled on purpose: the answer's order must come from the math, not insertion
+      await anchorStore.upsert({ ...row(), id: "opposite", vector: new Float32Array([-1, 0, 0]) });
+      await anchorStore.upsert({ ...row(), id: "exact", vector: new Float32Array([1, 0, 0]) });
+      // an image row among the text ones on purpose: nearest is not a load — it sees every row
+      await anchorStore.upsert({ ...row(), id: "orthogonal", vector: new Float32Array([0, 1, 0]), modality: "image" });
+      await anchorStore.upsert({ ...row(), id: "diagonal", vector: new Float32Array([Math.SQRT1_2, Math.SQRT1_2, 0]) });
+
+      const nearest = await anchorStore.nearest!(new Float32Array([1, 0, 0]));
+
+      expect(nearest.map((r) => r.id)).toEqual(["exact", "diagonal", "orthogonal", "opposite"]);
+      expect(nearest[0].similarity).toBeCloseTo(1, 6);
+      expect(nearest[1].similarity).toBeCloseTo(Math.SQRT1_2, 5);
+      expect(nearest[2].similarity).toBe(0);
+      expect(nearest[3].similarity).toBeCloseTo(-1, 6);
+    });
+
+    it("nearest respects limit, and defaults to 5 rows without it", async () => {
+      const { anchorStore } = createMemoryStores();
+      // [k, 1, 0] against query [1, 0, 0] scores k/√(k²+1) — strictly larger as k grows, so the
+      // ids alone pin the ranking
+      for (let k = 0; k < 7; k++) {
+        await anchorStore.upsert({ ...row(), id: `k${k}`, vector: new Float32Array([k, 1, 0]) });
+      }
+
+      const two = await anchorStore.nearest!(new Float32Array([1, 0, 0]), { limit: 2 });
+      expect(two.map((r) => r.id)).toEqual(["k6", "k5"]);
+
+      const five = await anchorStore.nearest!(new Float32Array([1, 0, 0]));
+      expect(five.map((r) => r.id)).toEqual(["k6", "k5", "k4", "k3", "k2"]);
+    });
+
+    it("nearest scores a zero-norm query or row 0 — the embed leg's zero-vector rule, never NaN", async () => {
+      const { anchorStore } = createMemoryStores();
+      await anchorStore.upsert({ ...row(), id: "real", vector: new Float32Array([1, 0, 0]) });
+      await anchorStore.upsert({ ...row(), id: "all_zero", vector: new Float32Array([0, 0, 0]) });
+
+      // zero-norm QUERY: nothing to compare against, every row scores 0
+      const fromZeroQuery = await anchorStore.nearest!(new Float32Array([0, 0, 0]));
+      expect(fromZeroQuery.map((r) => r.similarity)).toEqual([0, 0]);
+
+      // zero-norm ROW against a real query: 0 as well, so it sorts last instead of poisoning
+      const fromReal = await anchorStore.nearest!(new Float32Array([1, 0, 0]));
+      expect(fromReal.map((r) => r.id)).toEqual(["real", "all_zero"]);
+      expect(fromReal.find((r) => r.id === "all_zero")?.similarity).toBe(0);
+    });
+
+    it("nearest on an empty store resolves to []", async () => {
+      const { anchorStore } = createMemoryStores();
+      expect(await anchorStore.nearest!(new Float32Array([1, 0, 0]))).toEqual([]);
+    });
+  });
+
   describe("modeStore", () => {
     it("mode resolve falls back to defaultMode", async () => {
       expect(await createMemoryStores().modeStore.resolve("unknown_agent")).toBe("shadow");

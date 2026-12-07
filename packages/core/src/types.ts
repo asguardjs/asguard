@@ -69,6 +69,17 @@ export interface AnchorStore {
    * touched — consumer-local rows are structurally out of every sweep's reach.
    */
   removeByPack(packId: string, opts?: { keepVersion?: string }): Promise<void>;
+  /**
+   * The suspect search behind the demote flow: THIS store's rows ranked by true cosine
+   * similarity to `vector` — dot over the product of the two norms — descending, truncated to
+   * `limit` (default 5). A zero-norm operand on either side scores 0 instead of NaN (the embed
+   * leg's zero-vector rule), so such rows sort last. The search is raw: EVERY row the store
+   * holds, across all modalities and ignoring any configured `anchorFilter` — that filter
+   * narrows `load` to the corpus the embed leg scores against, while the operator here is
+   * hunting look-alikes of one verdict's embedding. Optional on the port so implementations
+   * written before it still satisfy `AnchorStore`.
+   */
+  nearest?(vector: Float32Array, opts?: { limit?: number }): Promise<Array<AnchorRow & { similarity: number }>>;
 }
 export interface ModeStore {
   resolve(agent: string): Promise<GuardMode>;

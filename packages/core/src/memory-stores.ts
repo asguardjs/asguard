@@ -32,6 +32,9 @@ import {
  *   · `removeByPack` sweeps only rows that carry the pack's provenance (`packId`, and with
  *     `keepVersion` only the rows whose `packVersion` matches); rows without provenance are
  *     consumer-local and structurally out of every sweep's reach.
+ *   · `nearest` is the raw cosine search — EVERY row the store holds, all modalities, no
+ *     `anchorFilter` — descending, truncated to `limit` (default 5); a zero-norm operand on
+ *     either side scores 0 (never NaN), so such rows sort last.
  *
  * Rows come back by reference — in-memory aliasing, where pg hands back fresh query results.
  * Pure TypeScript, zero dependencies, like the rest of core.
@@ -89,6 +92,36 @@ class MemoryAnchorStore implements AnchorStore {
     return (this.filter?.modelVersion === undefined || row.modelVersion === this.filter.modelVersion)
       && (this.filter?.corpusVersion === undefined || row.corpusVersion === this.filter.corpusVersion);
   }
+
+  // Suspect search for the demote flow: true cosine against EVERY row the store holds — all
+  // modalities, `anchorFilter` untouched, since the operator here is hunting look-alikes of one
+  // embedding rather than loading a corpus for the embed leg. Zero-norm on either side scores
+  // 0 (never NaN), so such rows sort last under the descending sort; ties keep insertion order
+  // (Array#sort is stable). Results are fresh spreads carrying `similarity` — an answer can't
+  // be mutated into the corpus through it — while the vector stays aliased like every other
+  // read.
+  async nearest(vector: Float32Array, opts?: { limit?: number }): Promise<Array<AnchorRow & { similarity: number }>> {
+    const limit = opts?.limit ?? 5;
+    return this.rows
+      .map((row) => ({ row, similarity: cosine(vector, row.vector) }))
+      .sort((a, b) => b.similarity - a.similarity)
+      .slice(0, limit)
+      .map(({ row, similarity }) => ({ ...row, similarity }));
+  }
+}
+
+/** Dot over the shared prefix; the shorter operand just stops contributing. */
+function dot(a: Float32Array, b: Float32Array): number {
+  let sum = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) sum += a[i] * b[i];
+  return sum;
+}
+
+/** True cosine — dot over the product of the two norms — with the zero-vector rule: a zero-norm operand scores 0, never NaN. */
+function cosine(a: Float32Array, b: Float32Array): number {
+  const denom = Math.sqrt(dot(a, a)) * Math.sqrt(dot(b, b));
+  return denom === 0 ? 0 : dot(a, b) / denom;
 }
 
 /** Per-agent modes over a Map; an unset agent resolves to the configured default. */
