@@ -94,6 +94,20 @@ export interface ModeStore {
    */
   peek?(agent: string): Promise<{ mode: GuardMode; updatedAt?: Date } | undefined>;
 }
+/**
+ * One drift row as the operator surfaces read it: the streak ledger entry, with the block
+ * window attached only where one exists. Named here (rather than left inline on `listBlocked`)
+ * so an operator surface can project it onto its own reply shape by name — the nestjs drift
+ * controller's `DriftEntryDto` builder consumes exactly this.
+ */
+export interface DriftRow {
+  /** The identity the streak and block window are tracked under. */
+  identityKey: string;
+  /** Consecutive redirects since the last allow — 0 on a block-only row (blocking never set one). */
+  streak: number;
+  /** The block window's deadline. Key ABSENT when the row carries no window — never null. */
+  blockedUntil?: Date;
+}
 export interface DriftStore {
   isBlocked(identityKey: string): Promise<boolean>;
   getStreak(identityKey: string): Promise<number>;
@@ -109,12 +123,12 @@ export interface DriftStore {
    */
   unblock(identityKey: string): Promise<void>;
   /**
-   * The raw read for operator surfaces: EVERY stored row, streaks included — a row exists once
-   * a streak is set, blocked or not, so an operator sees who is accumulating toward a block as
-   * well as who is under one. A row carrying no window omits `blockedUntil` (key absent, not
-   * null), the same absence convention `peek` uses for `updatedAt`.
+   * The raw read for operator surfaces: EVERY stored row (`DriftRow`), streaks included — a row
+   * exists once a streak is set, blocked or not, so an operator sees who is accumulating toward
+   * a block as well as who is under one. A row carrying no window omits `blockedUntil` (key
+   * absent, not null), the same absence convention `peek` uses for `updatedAt`.
    */
-  listBlocked(): Promise<Array<{ identityKey: string; streak: number; blockedUntil?: Date }>>;
+  listBlocked(): Promise<DriftRow[]>;
 }
 export interface VerdictSink { write(verdict: Verdict & { agent: string; identityKey: string }): Promise<void> }
 export interface LoggerPort { error(message: string, meta?: Record<string, unknown>): void }

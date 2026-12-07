@@ -36,4 +36,16 @@ export {
 // behind their own auth.
 export { GuardAdminController, type ModeFlip, type ModeFlipResponse } from "./admin-controller";
 export { AnchorAdminController } from "./anchor-admin-controller";
+// The drift ledger's operator surface — memory-store-native, works on every boot — and the
+// pg ledger's read-only observability surface, plus the reply DTOs Swagger documents.
+export { DriftAdminController } from "./drift-admin-controller";
+export { ObservabilityAdminController } from "./observability-admin-controller";
+export {
+  DriftEntryDto,
+  DriftListResult,
+  LedgerRowDto,
+  LedgerSummaryDto,
+  VerdictRecordDto,
+  VerdictsResult,
+} from "./admin-dto";
 export { AsguardModule, type AsguardModuleOptions } from "./module";

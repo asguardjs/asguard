@@ -17,10 +17,11 @@ export type { PgDeps } from "@triptip-org/asguard-storage-pg";
 // and the composition returns a core `ComposeResult` — re-exported so a consumer can type a pack
 // of their own, or compose one standalone, without depending on core directly.
 export type { AsguardAnchorPack, ComposeResult } from "@triptip-org/asguard-core";
-// And the two verdict-side types the adapters' surfaces name (`GuardMode` on the NestJS admin
-// controller and service, `Verdict` on every `check`): same rationale — a consumer of an
-// adapter package types against these without depending on core directly.
-export type { GuardMode, Verdict } from "@triptip-org/asguard-core";
+// And the verdict-side types the adapters' surfaces name (`GuardMode` on the NestJS admin
+// controller and service, `Verdict` on every `check`, `DriftRow` on the drift controller's
+// entry projection): same rationale — a consumer of an adapter package types against these
+// without depending on core directly.
+export type { DriftRow, GuardMode, Verdict } from "@triptip-org/asguard-core";
 export { composeAnchors } from "@triptip-org/asguard-core";
 // The playground's pure helpers that outlive it: `scriptLang` is the ledger's coarse script
 // stamp (any consumer writing its own sink rows wants the same tag), and `envTimeouts` is

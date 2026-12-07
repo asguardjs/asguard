@@ -487,3 +487,234 @@ export class PromotePreview {
   })
   packSnippet!: string;
 }
+
+// ─── the drift ledger ──────────────────────────────────────────────────────────
+//
+// The drift surface is memory-store-native, and its reply is an EXPLICIT pick of the port's
+// `DriftRow` (core's row type, re-exported by the umbrella), built key by key by the
+// controller — never a spread, so the reply's key set is fixed no matter what the row grows.
+// The one field the store does NOT carry is `blocked`: the row says when a window ENDS, and
+// the controller computes liveness against the request's clock.
+
+/**
+ * One drift row as the operator reads it: who is accumulating toward a block, and who is
+ * under one. `blockedUntil` follows the port's own absence rule — an ABSENT key when the row
+ * carries no window, never null — so a consumer can tell "no window" from a window whose
+ * deadline is merely past: an EXPIRED window keeps the field while `blocked` reads false.
+ */
+export class DriftEntryDto {
+  @ApiProperty({
+    description: "The identity the streak and block window are tracked under — the key the "
+      + "caller named on the check (the empty key is the anonymous one).",
+    type: String,
+  })
+  identityKey!: string;
+
+  @ApiProperty({
+    description: "Consecutive redirects since the last allow — the counter that trips a block "
+      + "at the configured `driftStreakThreshold`. 0 on a block-only row: blocking never set "
+      + "a streak.",
+    type: Number,
+  })
+  streak!: number;
+
+  @ApiPropertyOptional({
+    description: "When the block window ends, ISO 8601 — present only when the row carries a "
+      + "window. An EXPIRED window keeps the field (the row stays listed, so the operator can "
+      + "see and lift it) while `blocked` reads false.",
+    type: String,
+    example: "2026-12-07T18:00:00.000Z",
+  })
+  @IsOptional()
+  blockedUntil?: string;
+
+  @ApiProperty({
+    description: "Whether the identity is under a live block right now — computed against the "
+      + "request's clock, not stored, so an expired window reads false without disappearing "
+      + "from the list.",
+    type: Boolean,
+  })
+  blocked!: boolean;
+}
+
+/** `GET internal/guard/drift`'s reply — every stored drift row, blocked or accumulating. */
+export class DriftListResult {
+  @ApiProperty({
+    description: "One entry per identity with a stored row — streak-only rows included, so "
+      + "the operator sees who is walking toward a block as well as who is under one. Order "
+      + "is the store's (the port promises none).",
+    type: DriftEntryDto,
+    isArray: true,
+  })
+  entries!: DriftEntryDto[];
+}
+
+// ─── the verdict ledger ────────────────────────────────────────────────────────
+//
+// The observability replies are projections of storage-pg's ledger reads. Every field is
+// copied KEY BY KEY (never a spread of the read's row), `ts` widens to the ISO string the
+// JSON wire actually carries, and the NULL columns stay null: the ledger's key set is FIXED
+// — full row or hole-ridden — so a consumer reads any field off any row without first asking
+// which kind it landed on. The one field these replies NEVER carry is the stored embedding —
+// 768 floats of noise to an operator, and a payload bomb on a list route; the record narrows
+// it to `hasEmbedding` + `embedModel` instead.
+
+/** One recent verdict — the feed's ten fields, `LedgerRow` verbatim. */
+export class LedgerRowDto {
+  @ApiProperty({
+    description: "When the verdict landed, ISO 8601 — the column retention deletes by.",
+    type: String,
+  })
+  ts!: string;
+
+  @ApiProperty({ description: "The agent the caller named on the check.", type: String })
+  agent!: string;
+
+  @ApiProperty({
+    description: "The identity key the caller named on the check (the empty key is the "
+      + "anonymous one).",
+    type: String,
+  })
+  identityKey!: string;
+
+  @ApiProperty({
+    description: "The EFFECTIVE action — a shadow-rewritten deflection reports its original intent.",
+    enum: ["allow", "redirect", "block"],
+    example: "redirect",
+  })
+  action!: string;
+
+  @ApiProperty({
+    description: "The pre-rewrite action, when shadow rewrote a deflection; null for a literal "
+      + "action — the field that lets an operator tell a rewritten deflection from a real one.",
+    type: String,
+    nullable: true,
+  })
+  originalAction!: string | null;
+
+  @ApiProperty({
+    description: "The leg that produced the verdict — embed-text, decisions, drift, orchestrator.",
+    type: String,
+    example: "drift",
+  })
+  leg!: string;
+
+  @ApiProperty({
+    description: "True when the verdict allowed despite a signal that would have deflected — "
+      + "the false-allow to investigate first.",
+    type: Boolean,
+  })
+  flagged!: boolean;
+
+  @ApiProperty({
+    description: "The embedding leg's band — pass, block, or ambiguous — when an embedding "
+      + "produced one; null when it did not.",
+    enum: ["pass", "block", "ambiguous"],
+    nullable: true,
+  })
+  embedBand!: string | null;
+
+  @ApiProperty({
+    description: "The decisions leg's probability, when that leg ran; null when it did not.",
+    type: Number,
+    nullable: true,
+  })
+  decisionsP!: number | null;
+
+  @ApiProperty({
+    description: "The cascade's wall-clock cost for this verdict, in whole milliseconds.",
+    type: Number,
+  })
+  latencyMs!: number;
+}
+
+/** `GET internal/guard/observability/verdicts`'s reply — the newest-first feed. */
+export class VerdictsResult {
+  @ApiProperty({
+    description: "The verdicts, newest first, truncated to `?limit=` (the read's own default "
+      + "of 10 when the parameter is absent).",
+    type: LedgerRowDto,
+    isArray: true,
+  })
+  verdicts!: LedgerRowDto[];
+}
+
+/**
+ * One verdict, whole — the record route's reply. The ten feed fields ride `LedgerRowDto`
+ * (a field means the same thing in the feed and in the record, the same rule the ledger read
+ * holds), and the record's four extras join them — with the stored embedding REPLACED by its
+ * presence: `hasEmbedding` says whether a vector is stored, `embedModel` names the encoder
+ * that produced it (null = provenance unknown, the pre-plan-9 row's state). The vector itself
+ * is deliberately unreachable here.
+ */
+export class VerdictRecordDto extends LedgerRowDto {
+  @ApiProperty({ description: "The verdict row's identity PK.", type: Number, example: 7 })
+  id!: number;
+
+  @ApiProperty({
+    description: "Whether the row stores an embedding — the operator's answer to 'can this "
+      + "verdict seed an anchor' before a promote is attempted.",
+    type: Boolean,
+  })
+  hasEmbedding!: boolean;
+
+  @ApiProperty({
+    description: "The encoder that produced the stored embedding; null when the row names none "
+      + "(no embedding stored, or a vector that predates the stamp). THE provenance authority: "
+      + "promote refuses to reuse a vector on null.",
+    type: String,
+    nullable: true,
+  })
+  embedModel!: string | null;
+
+  @ApiProperty({
+    description: "The language stamp the embedding leg recorded; null when it did not.",
+    type: String,
+    nullable: true,
+  })
+  lang!: string | null;
+
+  @ApiProperty({
+    description: "The caller's message id, when the verdict carried one; null otherwise.",
+    type: String,
+    nullable: true,
+  })
+  messageId!: string | null;
+}
+
+/** `GET internal/guard/observability/ledger`'s reply — the ledger's bucket counts. */
+export class LedgerSummaryDto {
+  @ApiProperty({
+    description: "Every verdict in the ledger — count(*), not a sum of the buckets below.",
+    type: Number,
+  })
+  total!: number;
+
+  @ApiProperty({
+    description: "Effective action 'allow' — a shadow-rewritten deflection is NOT here, it is "
+      + "deflected.",
+    type: Number,
+  })
+  allowed!: number;
+
+  @ApiProperty({
+    description: "Effective action 'redirect' or 'block' — shadow rows included, by their "
+      + "original intent.",
+    type: Number,
+  })
+  deflected!: number;
+
+  @ApiProperty({
+    description: "Rows whose embed band was 'ambiguous' — OVERLAPS allowed/deflected by "
+      + "design (it is a band measure inside those buckets), never a third exclusive pile.",
+    type: Number,
+  })
+  ambiguous!: number;
+
+  @ApiProperty({
+    description: "Row count per leg — one key per leg that has written at least once.",
+    type: Object,
+    example: { "embed-text": 60, decisions: 30, drift: 10 },
+  })
+  byLeg!: Record<string, number>;
+}
