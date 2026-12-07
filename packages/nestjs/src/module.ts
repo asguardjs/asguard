@@ -4,8 +4,9 @@ import {
   type AsguardOptions,
   type AsguardWiringResult,
 } from "@triptip-org/asguard";
+import { adminContextProvider } from "./admin-context";
 import { TopicGuardService } from "./service";
-import { ASGUARD_OPTIONS, ASGUARD_WIRING } from "./tokens";
+import { ASGUARD_ADMIN, ASGUARD_OPTIONS, ASGUARD_WIRING } from "./tokens";
 
 /**
  * What `forRoot`/`forRootAsync` take: the umbrella's options verbatim (minus `logger`, which
@@ -49,20 +50,21 @@ function wiringProvider(): Provider {
 }
 
 /**
- * Everything the consumer's own injector can reach: the service AND the two tokens. The
- * tokens have to be exported because the opt-in `GuardAdminController` injects
- * `ASGUARD_OPTIONS` and lives in the CONSUMER's module — Nest resolves a foreign module's
- * controllers against its `exports` array only, so a token that stays private here is a boot
- * crash ("Nest can't resolve dependencies of the GuardAdminController (…, ?)") for exactly
+ * Everything the consumer's own injector can reach: the service AND the three tokens. The
+ * tokens have to be exported because the opt-in controllers (`GuardAdminController`, the plan-9
+ * admin controllers) inject them and live in the CONSUMER's module — Nest resolves a foreign
+ * module's controllers against its `exports` array only, so a token that stays private here is
+ * a boot crash ("Nest can't resolve dependencies of the …Controller (…, ?)") for exactly
  * the registration the README documents.
  */
-const EXPORTS = [TopicGuardService, ASGUARD_OPTIONS, ASGUARD_WIRING];
+const EXPORTS = [TopicGuardService, ASGUARD_OPTIONS, ASGUARD_WIRING, ASGUARD_ADMIN];
 
 /**
  * The NestJS front door over the umbrella. `forRoot` passes a literal options object;
  * `forRootAsync` lets the consumer build it from injected providers (the ConfigService
  * discipline — never `process.env` inside a module). Both build the SAME provider chain:
- * options → wiring → `TopicGuardService`, and both register zero routes.
+ * options → wiring → the `ASGUARD_ADMIN` projection → `TopicGuardService`, and both register
+ * zero routes.
  */
 export class AsguardModule {
   static forRoot(options: AsguardModuleOptions): DynamicModule {
@@ -74,6 +76,7 @@ export class AsguardModule {
       providers: [
         { provide: ASGUARD_OPTIONS, useValue: options },
         wiringProvider(),
+        adminContextProvider(),
         TopicGuardService,
       ],
       exports: EXPORTS,
@@ -98,6 +101,7 @@ export class AsguardModule {
           useFactory: asyncOpts.useFactory,
         },
         wiringProvider(),
+        adminContextProvider(),
         TopicGuardService,
       ],
       exports: EXPORTS,
