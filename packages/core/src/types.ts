@@ -88,6 +88,22 @@ export interface DriftStore {
   getStreak(identityKey: string): Promise<number>;
   setStreak(identityKey: string, streak: number): Promise<void>;
   block(identityKey: string, until: Date): Promise<void>;
+  /**
+   * The operator's reset for a drift block: the identity's row goes ENTIRELY — window and
+   * streak — so a reset identity reads as never-blocked (`isBlocked` false, `getStreak` 0).
+   * The streak must go with the window because the design letter persists it across a block:
+   * expiry alone leaves it behind, and the next redirect would re-block immediately. Unblocking
+   * an unknown key deletes nothing and throws nothing. Required on the port — an admin surface
+   * that cannot lift a block is not an admin surface.
+   */
+  unblock(identityKey: string): Promise<void>;
+  /**
+   * The raw read for operator surfaces: EVERY stored row, streaks included — a row exists once
+   * a streak is set, blocked or not, so an operator sees who is accumulating toward a block as
+   * well as who is under one. A row carrying no window omits `blockedUntil` (key absent, not
+   * null), the same absence convention `peek` uses for `updatedAt`.
+   */
+  listBlocked(): Promise<Array<{ identityKey: string; streak: number; blockedUntil?: Date }>>;
 }
 export interface VerdictSink { write(verdict: Verdict & { agent: string; identityKey: string }): Promise<void> }
 export interface LoggerPort { error(message: string, meta?: Record<string, unknown>): void }

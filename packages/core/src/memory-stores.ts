@@ -19,6 +19,10 @@ import {
  *   · `isBlocked` is `until.getTime() > Date.now()` — a window is live only while `now` is
  *     strictly before its deadline, so `now === until` is already expired. This is the exact
  *     comparison every existing wiring runs; the reference pins it rather than re-deriving it.
+ *   · `unblock` deletes the identity's row outright — streak Map and window Map both — so a
+ *     reset identity reads as never-blocked; an unknown key deletes nothing and throws nothing.
+ *   · `listBlocked` is the raw read over the union of both Maps: every stored row, with
+ *     `blockedUntil` omitted (key absent) where only a streak exists.
  *   · `mode.resolve` falls back to the configured default (the frozen "shadow" ship-state when
  *     none is given), never to anything per-agent.
  *   · `mode.peek` is the raw read — the stored row or `undefined`, never the default fallback —
@@ -131,6 +135,33 @@ class MemoryDriftStore implements DriftStore {
 
   async block(identityKey: string, until: Date): Promise<void> {
     this.blockedUntil.set(identityKey, until);
+  }
+
+  // A row exists only while it matters: the reset deletes BOTH halves, so a reset identity
+  // reads as never-blocked (the streak gone, not merely unblocked — expiry alone would have
+  // left the persisted streak behind to re-block the next redirect). Maps ignore absent keys,
+  // so an unknown identity deletes nothing and throws nothing.
+  async unblock(identityKey: string): Promise<void> {
+    this.streaks.delete(identityKey);
+    this.blockedUntil.delete(identityKey);
+  }
+
+  // The raw read: the union of both Maps, one row per key — `block` alone can land a window
+  // with no streak, and `setStreak` alone a streak with no window. `blockedUntil` is attached
+  // to the result ONLY where a window exists, so a streak-only row omits the key entirely
+  // (same absence convention `peek` uses for `updatedAt`).
+  async listBlocked(): Promise<Array<{ identityKey: string; streak: number; blockedUntil?: Date }>> {
+    const rows: Array<{ identityKey: string; streak: number; blockedUntil?: Date }> = [];
+    for (const identityKey of new Set([...this.streaks.keys(), ...this.blockedUntil.keys()])) {
+      const row: { identityKey: string; streak: number; blockedUntil?: Date } = {
+        identityKey,
+        streak: this.streaks.get(identityKey) ?? 0,
+      };
+      const until = this.blockedUntil.get(identityKey);
+      if (until !== undefined) row.blockedUntil = until;
+      rows.push(row);
+    }
+    return rows;
   }
 }
 

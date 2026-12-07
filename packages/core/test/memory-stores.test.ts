@@ -196,6 +196,47 @@ describe("createMemoryStores", () => {
       await driftStore.block("k", new Date(Date.now() - 60_000));
       expect(await driftStore.isBlocked("k")).toBe(false);
     });
+
+    it("drift unblock deletes the row — isBlocked false, streak gone, list empty", async () => {
+      const { driftStore } = createMemoryStores();
+      await driftStore.setStreak("k", 3);
+      await driftStore.block("k", new Date(Date.now() + 60_000));
+      expect(await driftStore.isBlocked("k")).toBe(true);
+
+      await driftStore.unblock("k");
+
+      expect(await driftStore.isBlocked("k")).toBe(false);
+      expect(await driftStore.getStreak("k")).toBe(0);
+      expect(await driftStore.listBlocked()).toEqual([]);
+    });
+
+    it("drift unblock on an unknown key resolves — nothing to delete is not an error", async () => {
+      const { driftStore } = createMemoryStores();
+      await expect(driftStore.unblock("never_blocked")).resolves.toBeUndefined();
+    });
+
+    it("drift listBlocked returns every row — a streak without a window omits blockedUntil", async () => {
+      const { driftStore } = createMemoryStores();
+      const windowA = new Date(Date.now() + 60_000);
+      const windowB = new Date(Date.now() + 120_000);
+      await driftStore.setStreak("both_a", 2);
+      await driftStore.block("both_a", windowA);
+      await driftStore.setStreak("both_b", 1);
+      await driftStore.block("both_b", windowB);
+      await driftStore.setStreak("streak_only", 4);   // accumulating, not yet blocked
+
+      const rows = await driftStore.listBlocked();
+
+      expect(rows.map((r) => r.identityKey).sort())
+        .toEqual(["both_a", "both_b", "streak_only"]);
+      const byKey = new Map(rows.map((r) => [r.identityKey, r]));
+      expect(byKey.get("both_a")?.streak).toBe(2);
+      expect(byKey.get("both_a")?.blockedUntil).toEqual(windowA);
+      expect(byKey.get("both_b")?.streak).toBe(1);
+      expect(byKey.get("both_b")?.blockedUntil).toEqual(windowB);
+      expect(byKey.get("streak_only")?.streak).toBe(4);
+      expect("blockedUntil" in (byKey.get("streak_only") ?? {})).toBe(false);
+    });
   });
 
   describe("verdictSink", () => {
