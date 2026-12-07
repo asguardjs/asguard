@@ -51,11 +51,11 @@ function unitVector768(): Float32Array {
   return vector;
 }
 
-/** The verdicts ledger's exact columns, as Task 4's frozen DDL creates them — the privacy pin. */
+/** The verdicts ledger's exact columns, as the frozen DDL creates them — the privacy pin. */
 const DDL_COLUMNS = [
   "id", "ts", "agent", "identity_key", "modality", "action", "leg", "flagged", "confidence",
   "sim_in", "sim_out", "embed_band", "decisions_p", "decisions_band", "latency_ms", "reason",
-  "original_action", "embedding", "message_id", "lang", "created_at",
+  "original_action", "embedding", "message_id", "lang", "embed_model", "created_at",
 ];
 
 /** The single row the case just wrote, by its agent key — the ledger's only read path here. */
@@ -135,6 +135,7 @@ describePg("pg verdict sink", () => {
     expect(row?.embedding).toBeNull();
     expect(row?.message_id).toBeNull();
     expect(row?.lang).toBeNull();
+    expect(row?.embed_model).toBeNull();
 
     const count = await pool.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM \"asguard\".asguard_verdicts",
@@ -210,6 +211,23 @@ describePg("pg verdict sink", () => {
     expect(parsed).toBeInstanceOf(Float32Array);
     expect(parsed).toHaveLength(768);
     expect(parsed[0]).toBeCloseTo(1, 6);
+  });
+
+  it("embed_model carries the embedding's modelVersion on an embedded write and NULL without one", async () => {
+    const sink = createPgVerdictSink(pool);
+    // The with-embedding shape is the ONLY one that stamps: the vector arrives with the name
+    // of the encoder that produced it, so the row can say so.
+    await sink.write(
+      minimalVerdict({
+        embedding: { vector: unitVector768(), modelVersion: "pg-sink-m9" },
+        agent: "pg-sink/embed-model",
+      }),
+    );
+    // The without-embedding shape has no vector, hence no provenance — NULL, never inferred.
+    await sink.write(minimalVerdict({ agent: "pg-sink/no-embed-model" }));
+
+    expect((await rowByAgent(pool, "pg-sink/embed-model"))?.embed_model).toBe("pg-sink-m9");
+    expect((await rowByAgent(pool, "pg-sink/no-embed-model"))?.embed_model).toBeNull();
   });
 
   it("the ledger carries no raw-text column — the column list is exactly the frozen DDL's", async () => {

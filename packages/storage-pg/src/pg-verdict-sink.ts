@@ -18,8 +18,11 @@ import { toPgVector } from "./serialize";
  * never caller data; the only shape difference is the embedding, whose placeholder carries
  * the `::vector` cast and which is bound only when the verdict supplies one — so the two
  * statement shapes (with / without embedding) are fixed code paths, built once at module
- * load. The embedding's `modelVersion` is part of the input (the shape every embedding port
- * returns) but the frozen DDL has no verdict column for it, so it is not persisted.
+ * load. The embedding's `modelVersion` (part of the input — the shape every embedding port
+ * returns) rides the with-embedding shape alone as `embed_model`: a row only knows what
+ * minted its vector when the row has a vector. NULL there means no embedding was stored —
+ * or the row predates the column, which the additive ALTER leaves standing — and both are
+ * "provenance unknown", the state the promote flow must never reuse a vector from.
  */
 
 /**
@@ -36,8 +39,9 @@ export type PgSinkInput = Verdict & { agent: string; identityKey: string } & {
 };
 
 /**
- * Every column a verdict row carries, in binding order. All but the last are written by both
- * statement shapes; `embedding` is appended by the with-embedding shape only.
+ * Every column a verdict row carries, in binding order. Both statement shapes write these;
+ * the with-embedding shape appends the two embedding columns below — a row without a vector
+ * has no encoder to name, so `embed_model` stays NULL beside its NULL `embedding`.
  */
 const VERDICT_COLUMNS = [
   "agent", "identity_key", "modality", "action", "leg", "flagged", "confidence",
@@ -45,8 +49,11 @@ const VERDICT_COLUMNS = [
   "reason", "original_action", "message_id", "lang",
 ] as const;
 
-/** The one column present in exactly one of the two shapes. */
+/** The vector column, present in the with-embedding shape only — the one cast placeholder. */
 const EMBEDDING_COLUMN = "embedding";
+
+/** The encoder stamp, appended by the with-embedding shape right before the vector it names. */
+const EMBED_MODEL_COLUMN = "embed_model";
 
 /** `"schema".asguard_verdicts` — both statement shapes are qualified by the sink's schema. */
 const TABLE = (schema: string): string => `"${schema}".asguard_verdicts`;
@@ -59,7 +66,9 @@ const TABLE = (schema: string): string => `"${schema}".asguard_verdicts`;
  * interpolated into the text.
  */
 function buildInsertSql(withEmbedding: boolean, schema: string): string {
-  const columns = withEmbedding ? [...VERDICT_COLUMNS, EMBEDDING_COLUMN] : [...VERDICT_COLUMNS];
+  const columns = withEmbedding
+    ? [...VERDICT_COLUMNS, EMBED_MODEL_COLUMN, EMBEDDING_COLUMN]
+    : [...VERDICT_COLUMNS];
   const placeholders = columns.map((column, index) =>
     column === EMBEDDING_COLUMN ? `$${index + 1}::vector` : `$${index + 1}`,
   );
@@ -126,7 +135,12 @@ export function createPgVerdictSink(pool: Pool, opts: PgVerdictSinkOpts = {}): V
         verdict.messageId ?? null,
         verdict.lang ?? null,
       ];
-      if (embedding !== undefined) values.push(toPgVector(embedding.vector));
+      // The stamp precedes the vector in the column list, so it binds first. `?? null` is the
+      // fail-safe: an embedding that (against its declared shape) carries no version stamps
+      // NULL, and NULL is the value downstream must treat as "re-embed, do not reuse".
+      if (embedding !== undefined) {
+        values.push(embedding.modelVersion ?? null, toPgVector(embedding.vector));
+      }
 
       try {
         await pool.query(

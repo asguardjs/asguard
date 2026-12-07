@@ -13,7 +13,7 @@ export {
   ANCHORS_DDL, ANCHORS_INDEX_DDL, DRIFT_DDL, MODES_DDL,
   VECTOR_EXTENSION_DDL, VERDICTS_DDL, VERDICTS_TS_INDEX_DDL,
   anchorsDdl, anchorsIndexDdl, createSchemaDdl, driftDdl, modesDdl,
-  verdictsDdl, verdictsTsIndexDdl,
+  verdictsDdl, verdictsEmbedModelDdl, verdictsTsIndexDdl,
   DEFAULT_PG_SCHEMA,
   provisionAnchors, provisionDrift, provisionModes, provisionStores, provisionVerdicts,
   type ProvisionOpts, type ProvisionResult,
