@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { IsIn, IsOptional, IsString, Length } from "class-validator";
+import { IsIn, IsInt, IsOptional, IsString, Length } from "class-validator";
 // GuardMode is a type-only import from the umbrella, same rule as service.ts: the emitted
 // .d.ts references only what this package declares (the umbrella plus the peers below).
 import type { GuardMode } from "@triptip-org/asguard";
@@ -9,6 +9,30 @@ import type { GuardMode } from "@triptip-org/asguard";
  * `GuardMode` is a type-only import, so it is not a value the runtime can validate against.
  */
 const MODES = ["shadow", "enforce", "disabled"] as const;
+
+/**
+ * The two anchor families, spelled out for `@IsIn`/Swagger. A row itself carries no family —
+ * family is a property of the CLUSTER (the consumer's `anchors` map, answered at runtime by
+ * `wiring.familyOf`) — but an operator naming a new cluster has to say which side it feeds,
+ * and these are the only two answers.
+ */
+export const FAMILIES = ["in", "out"] as const;
+
+/**
+ * The modalities the port knows, spelled out for the list route's `?modality=` filter. The
+ * corpus itself is text-only until another modality ships — the bodies accept `text` alone —
+ * but a consumer may seed other rows into the store, and the operator's view has to reach
+ * them. Exported because the controller validates the query parameter against it (the same
+ * runtime value the `@IsIn` below reads).
+ */
+export const MODALITIES = ["text", "image", "pdf", "audio", "video"] as const;
+
+/**
+ * The one modality an operator-authored utterance may arrive as. A single value, spelled out
+ * because `@IsIn(["text"])` is the CONTRACT, not a placeholder: no route here accepts a vector,
+ * so no route here can accept an image either — every write path embeds text it was given.
+ */
+const TEXT_ONLY = ["text"] as const;
 
 /**
  * `POST mode`'s body — a concrete registry agent, or `"all"` for every configured one. This was
@@ -122,4 +146,343 @@ export class CheckResult {
   })
   @IsOptional()
   embedBand?: string;
+}
+
+// ─── the anchor corpus ─────────────────────────────────────────────────────────
+//
+// Every reply below is an EXPLICIT pick of the store's `AnchorRow`, built as a plain literal
+// by the controller (never `new Dto()` + assignment, and never a spread): an anchor row
+// carries the raw `vector`, and a spread would put four hundred floats on every response —
+// plus whatever the port grows next. Fields a row has no value for are ABSENT, not null.
+
+/**
+ * One anchor row as the operator reads it — the corpus's seven readable fields. The row's
+ * `vector` is deliberately NOT here: the corpus view answers "what is anchored and where",
+ * not "what does the encoder say", and echoing vectors would hand every caller an array they
+ * cannot read back into the store anyway (writes are text-only — no route accepts one).
+ */
+export class AnchorRowDto {
+  @ApiProperty({
+    description: "The row's id — pg's identity PK, or the memory store's anchor-N.",
+    type: String,
+  })
+  id!: string;
+
+  @ApiProperty({
+    description: "The cluster the row anchors — the enum the embed leg scores against.",
+    type: String,
+    example: "travel:in",
+  })
+  cluster!: string;
+
+  @ApiProperty({
+    description: "The anchored phrasing — one example of what this cluster answers to.",
+    type: String,
+  })
+  utterance!: string;
+
+  @ApiProperty({
+    description: "The composed corpus version this row was stamped with — the seed's stamp, "
+      + "or the wiring's live one for a promoted row.",
+    type: String,
+  })
+  corpusVersion!: string;
+
+  @ApiProperty({
+    description: "The encoder that produced the row's vector — the model every row in a "
+      + "coherent corpus shares.",
+    type: String,
+    example: "gemini-embedding-001",
+  })
+  modelVersion!: string;
+
+  @ApiProperty({
+    description: "Which corpus the row scores in — text until another modality ships.",
+    enum: [...MODALITIES],
+    example: "text",
+  })
+  modality!: string;
+
+  @ApiPropertyOptional({
+    description: "Pack provenance — present only when the caller installed this row from a "
+      + "pack. ABSENT means consumer-local, and absent is exactly what keeps removeByPack's "
+      + "sweeps off it: a pack re-seed can never delete an anchor you curated by hand.",
+    type: String,
+  })
+  @IsOptional()
+  packId?: string;
+
+  @ApiPropertyOptional({
+    description: "The pack version this row came from — present only beside `packId`.",
+    type: String,
+  })
+  @IsOptional()
+  packVersion?: string;
+}
+
+/** `GET internal/guard/anchors`' reply — the corpus view, filtered by `?modality=`. */
+export class AnchorListResult {
+  @ApiProperty({
+    description: "The rows currently stored for that modality, in insertion order.",
+    type: AnchorRowDto,
+    isArray: true,
+  })
+  anchors!: AnchorRowDto[];
+}
+
+/** One suspect: a corpus row plus how closely it matches the verdict being investigated. */
+export class SuspectAnchorDto extends AnchorRowDto {
+  @ApiProperty({
+    description: "True cosine similarity between the verdict's stored embedding and this "
+      + "row's vector — 1 is a perfect look-alike, 0 shares nothing. Descending order.",
+    type: Number,
+    example: 0.94,
+  })
+  similarity!: number;
+}
+
+/** `GET near`'s reply — the rows that look like the verdict, closest first. */
+export class SuspectsResult {
+  @ApiProperty({
+    description: "The verdict id the search ran against — echoed so a caller can pair the "
+      + "reply with the record it read.",
+    type: Number,
+  })
+  verdictId!: number;
+
+  @ApiProperty({
+    description: "The nearest rows, similarity descending, truncated to `?limit=` (default 5). "
+      + "The search is raw: every row the store holds, across modalities.",
+    type: SuspectAnchorDto,
+    isArray: true,
+  })
+  anchors!: SuspectAnchorDto[];
+}
+
+/**
+ * `POST internal/guard/anchors`' body. `family` is the operator's declared INTENT for the
+ * cluster — a row carries no family of its own (family belongs to the cluster in the
+ * consumer's `anchors` config, which is what `wiring.familyOf` answers from), so the field is
+ * validated but not persisted: writing it nowhere is honest, silently re-deriving it would
+ * not be. New cluster + `family: "in"`? Add the cluster to that config too, or the cascade
+ * keeps scoring it as `out`.
+ */
+export class CreateAnchorBody {
+  /** A ceiling, not a policy: an anchor is one example phrasing, not a transcript. */
+  @ApiProperty({
+    description: "The phrasing to anchor — 1 to 4000 characters. This route ALWAYS embeds it "
+      + "fresh: there is no way to hand a vector in.",
+    type: String,
+    example: "cancel my hotel booking",
+  })
+  @IsString()
+  @Length(1, 4000)
+  utterance!: string;
+
+  @ApiProperty({
+    description: "The cluster to anchor it under — an existing one, or a new name you are "
+      + "adding to the corpus.",
+    type: String,
+    example: "travel:in",
+  })
+  @IsString()
+  cluster!: string;
+
+  @ApiProperty({
+    description: "Which side this cluster feeds: `in` (in-scope examples) or `out` "
+      + "(look-alikes to deflect). Declared intent — the cluster→family map in your anchors "
+      + "config remains the authority the cascade reads.",
+    enum: [...FAMILIES],
+    example: "in",
+  })
+  @IsIn([...FAMILIES])
+  family!: "in" | "out";
+
+  @ApiPropertyOptional({
+    description: "Defaults to `text` — the only modality an operator-authored utterance can "
+      + "arrive as today.",
+    enum: [...TEXT_ONLY],
+  })
+  @IsOptional()
+  @IsIn([...TEXT_ONLY])
+  modality?: "text";
+
+  @ApiPropertyOptional({
+    description: "Pack provenance, ONLY if this row is genuinely part of a pack you ship — "
+      + "a stamped row is swept by that pack's next re-seed. Omit it for a hand-curated "
+      + "anchor: pack-less rows are structurally out of every sweep.",
+    type: String,
+  })
+  @IsOptional()
+  @IsString()
+  packId?: string;
+
+  @ApiPropertyOptional({
+    description: "The pack version this row belongs to — only meaningful beside `packId`, "
+      + "and what `?keepVersion=` spares on a re-seed.",
+    type: String,
+  })
+  @IsOptional()
+  @IsString()
+  packVersion?: string;
+}
+
+/** `POST internal/guard/anchors/promote`'s body — one verdict turning into one anchor. */
+export class PromoteBody {
+  /**
+   * A non-integer id is rejected by the pipe (400) rather than by the ledger read (500): the
+   * read's own guard exists to keep a bad value out of pg, and the pipe keeps it out earlier.
+   */
+  @ApiPropertyOptional({
+    description: "The verdict to promote — its stored embedding seeds the anchor WITHOUT a "
+      + "second embed call, when the reuse gate allows it (see the promote route). Omit to "
+      + "anchor the utterance from scratch.",
+    type: Number,
+    example: 7,
+  })
+  @IsOptional()
+  @IsInt()
+  verdictId?: number;
+
+  /** The utterance is ALWAYS required: it is what the row stores, reused vector or not. */
+  @ApiProperty({
+    description: "The phrasing to anchor — 1 to 4000 characters. Stored verbatim on the row; "
+      + "embedded fresh unless the verdict's own vector is being reused.",
+    type: String,
+    example: "cancel my hotel booking",
+  })
+  @IsString()
+  @Length(1, 4000)
+  utterance!: string;
+
+  @ApiProperty({
+    description: "The cluster to anchor it under.",
+    type: String,
+    example: "travel:in",
+  })
+  @IsString()
+  cluster!: string;
+
+  @ApiProperty({
+    description: "Which side this cluster feeds: `in` or `out`. Declared intent — the "
+      + "cluster→family map in your anchors config remains the authority.",
+    enum: [...FAMILIES],
+    example: "in",
+  })
+  @IsIn([...FAMILIES])
+  family!: "in" | "out";
+
+  @ApiPropertyOptional({
+    description: "Defaults to `text` — the only modality an operator-authored utterance can "
+      + "arrive as today.",
+    enum: [...TEXT_ONLY],
+  })
+  @IsOptional()
+  @IsIn([...TEXT_ONLY])
+  modality?: "text";
+}
+
+/**
+ * `POST promote`'s reply — the created row plus WHERE its vector came from. The row is
+ * pack-less by construction (consumer-local, out of every sweep), so `packId`/`packVersion`
+ * are absent keys here even though `AnchorRowDto` documents them.
+ */
+export class PromoteResult extends AnchorRowDto {
+  @ApiProperty({
+    description: "`verdict-vector` — the verdict's own stored embedding was reused, so the "
+      + "anchor scores in exactly the space its verdict was scored in. `fresh-embed` — the "
+      + "utterance was embedded through the wiring's encoder (a second embed call you pay "
+      + "for), because the verdict named no encoder or the corpus disagrees with it.",
+    enum: ["verdict-vector", "fresh-embed"],
+    example: "verdict-vector",
+  })
+  source!: "verdict-vector" | "fresh-embed";
+}
+
+/** The verdict subset the preview shows — the fields that decide where an anchor belongs. */
+export class VerdictSummary {
+  @ApiProperty({ description: "The verdict row's identity PK.", type: Number })
+  id!: number;
+
+  @ApiProperty({
+    description: "The EFFECTIVE action — a shadow-rewritten deflection reports its original intent.",
+    enum: ["allow", "redirect", "block"],
+    example: "redirect",
+  })
+  action!: string;
+
+  @ApiProperty({ description: "Which cascade leg produced it.", type: String, example: "embed-text" })
+  leg!: string;
+
+  @ApiProperty({
+    description: "True when the verdict allowed despite a signal that would have deflected — "
+      + "the false-allow this whole loop exists to fix.",
+    type: Boolean,
+  })
+  flagged!: boolean;
+
+  @ApiPropertyOptional({
+    description: "The language the embedding leg stamped — absent when none was recorded.",
+    type: String,
+  })
+  lang?: string;
+}
+
+/** The corpus row the verdict's embedding lands nearest to — the "where should this go" hint. */
+export class AnchorSuggestion {
+  @ApiProperty({ description: "The cluster that row anchors.", type: String, example: "travel:in" })
+  cluster!: string;
+
+  @ApiProperty({
+    description: "That cluster's family, answered by the same map the embed leg scores with.",
+    enum: [...FAMILIES],
+    example: "in",
+  })
+  family!: "in" | "out";
+
+  @ApiProperty({
+    description: "How close the verdict's embedding sits to that row — 1 is a match.",
+    type: Number,
+    example: 0.91,
+  })
+  similarity!: number;
+}
+
+/**
+ * `GET promote-preview`'s reply: what this verdict would become, WITHOUT writing anything.
+ * `suggestion` is an absent key — never null — when there is nothing to suggest (the verdict
+ * carries no stored embedding, or the store cannot search). When there is no suggestion,
+ * `packSnippet` still answers: it carries an empty cluster and the conservative `out` family
+ * as a template to fill in — pick the family from the verdict itself: a redirect/block
+ * verdict belongs to an `out` cluster; an allow that was flagged (`flagged: true`) belongs
+ * to an `in` one.
+ */
+export class PromotePreview {
+  @ApiProperty({ description: "The verdict's deciding fields.", type: VerdictSummary })
+  verdict!: VerdictSummary;
+
+  @ApiProperty({
+    description: "Whether POST promote with this verdictId would reuse the verdict's own "
+      + "vector (true) or pay for a fresh embed (false) — the same gate the promote route "
+      + "applies, answered before you commit.",
+    type: Boolean,
+  })
+  embeddingReusable!: boolean;
+
+  @ApiPropertyOptional({
+    description: "The corpus row this verdict's embedding lands nearest to — the operator's "
+      + "best guess for where the anchor belongs. Absent when the verdict has no stored "
+      + "embedding or the store cannot search.",
+    type: AnchorSuggestion,
+  })
+  @IsOptional()
+  suggestion?: AnchorSuggestion;
+
+  @ApiProperty({
+    description: "A paste-ready JSON fragment for a pack source file — cluster, family, and "
+      + "the utterances to anchor beside. From the suggestion when there is one; an empty "
+      + "template otherwise.",
+    type: String,
+  })
+  packSnippet!: string;
 }

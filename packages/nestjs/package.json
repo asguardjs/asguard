@@ -25,6 +25,7 @@
   "peerDependencies": {
     "@nestjs/common": "^11",
     "@nestjs/swagger": "^11",
+    "@triptip-org/asguard-storage-pg": "*",
     "class-transformer": "^0.5",
     "class-validator": "^0.14",
     "reflect-metadata": ">=0.2"
@@ -35,6 +36,7 @@
     "@nestjs/swagger": "^11",
     "@nestjs/testing": "^11.1.27",
     "@types/node": "^22.20.7",
+    "@triptip-org/asguard-storage-pg": "*",
     "class-transformer": "^0.5",
     "class-validator": "^0.14",
     "reflect-metadata": "^0.2",
