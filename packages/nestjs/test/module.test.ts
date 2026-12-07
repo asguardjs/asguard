@@ -141,8 +141,9 @@ describe("AsguardModule", () => {
     await expect(service.onModuleDestroy()).rejects.toThrow(/more than once/);
     expect(close).toHaveBeenCalledTimes(2); // still exactly one end() per destroy call
 
-    // a `stores` bundle the consumer passed is never the factory's: the wiring does not
-    // re-expose it, so the service's destroy reaches nothing and the caller's lifetime stands.
+    // a `stores` bundle the consumer passed is never the factory's: the wiring re-exposes the
+    // bundle the guard armed with, but an injected one wrapped in a no-op `close` — so the
+    // service's destroy reaches nothing of the caller's and the caller's lifetime stands.
     // Repeated destroys are trivially safe here — there is nothing to reach.
     const injectedClose = vi.fn(async () => {});
     const injected = { ...createMemoryStores(), close: injectedClose } as unknown as Partial<StoresBundle>;

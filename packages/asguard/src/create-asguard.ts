@@ -373,6 +373,27 @@ export interface AsguardWiring {
   /** Log wrapper around the wired verdict sink — every verdict is logged AND sunk. */
   sink: VerdictSink;
   /**
+   * The embedding port the cascade's fast path scores with — the ONLY sanctioned write-path
+   * embed call outside the cascade. The promote flow re-embeds an utterance through it, so
+   * the fresh vector carries the same encoder the corpus was built with.
+   */
+  embedding: EmbeddingPort;
+  /**
+   * cluster → family, the same map the embed leg scores with: packs (benign already folded
+   * to `in` by the composer) and local groups answer as one, and an unknown cluster is
+   * `out` — the leg's own default. The promote-preview suggestion asks it before it asks
+   * the operator.
+   */
+  familyOf(cluster: string): "in" | "out";
+  /**
+   * The composed corpus version `seed()` stamps rows with. A row written outside the seed —
+   * a promoted anchor — MUST carry this stamp, or a consumer-pinned
+   * `anchorFilter.corpusVersion` load filter hides it from the cascade. When the composition
+   * could not compose (the error `seed()` raises), nothing is ever stamped, and the field
+   * carries the pre-pack stamp.
+   */
+  corpusVersion: string;
+  /**
    * Composes packs + `anchors` into one corpus and writes it — incrementally, so a boot
    * whose rows are already in the store embeds nothing, and a pack bump re-embeds only that
    * pack's diff before sweeping its retired rows. createAsguard awaits this for you.
@@ -383,7 +404,10 @@ export interface AsguardWiring {
 
 /**
  * Wiring shared by the public factory and tests: builds the real cascade on
- * in-memory defaults, with the anchors embedded lazily via `seed()`.
+ * in-memory defaults, with the anchors embedded lazily via `seed()`. The return is the
+ * wiring PLUS the effective bundle it armed the guard with — memory defaults merged with
+ * whatever the caller passed — so the front door can hand on the handle without a second
+ * construction site deciding what "the storage behind this guard" is.
  */
 export function createAsguardFromPorts(deps: {
   embedding: EmbeddingPort;
@@ -393,7 +417,7 @@ export function createAsguardFromPorts(deps: {
   mode: "shadow" | "enforce";
   /** Per-field storage override — unset fields fall back to core's reference stores. */
   stores?: Partial<StoresBundle>;
-}): AsguardWiring {
+}): AsguardWiring & { stores: StoresBundle } {
   const { embedding, decisions, logger, opts, mode } = deps;
   const errors: string[] = [];
   const composition = composeOnce(opts);
@@ -496,6 +520,12 @@ export function createAsguardFromPorts(deps: {
     return clusterFamilies.get(cluster) ?? "out";
   }
 
+  // The composed corpus version — what `seed()` stamps pack rows with (local rows keep the
+  // pre-pack stamp, which is exactly what a local-only composition composes to anyway). A
+  // composition that failed to compose parks its error for `seed()` to raise and never
+  // writes a row, so this placeholder is never a stamp anything reads back.
+  const corpusVersion = composition.ok ? composition.result.corpusVersion : LOCAL_CORPUS_VERSION;
+
   let seeded: Promise<void> | undefined;
   const seed = (): Promise<void> => {
     seeded ??= (async () => {
@@ -593,30 +623,46 @@ export function createAsguardFromPorts(deps: {
     },
   };
 
-  return { guard: asguardGuard, config, modeStore: bundle.modeStore, sink, seed, errors };
+  return {
+    guard: asguardGuard,
+    config,
+    modeStore: bundle.modeStore,
+    sink,
+    seed,
+    errors,
+    embedding,
+    familyOf,
+    corpusVersion,
+    stores: bundle,
+  };
 }
 
 /**
- * What the front door builds and (until now) dropped: the guard AND the wiring behind it
- * (the mode store a runtime per-agent flip needs, the effective config, the retryable
- * `seed`, the loud-failure ledger, the decorated sink) and — when `pg` built the bundle —
- * the bundle itself, whose `close()` ends the factory-owned pool. A framework module
- * (a NestJS `onModuleDestroy`, a graceful-shutdown hook) needs exactly those handles.
+ * What the front door builds and hands back: the guard AND the wiring behind it (the mode
+ * store a runtime per-agent flip needs, the effective config, the retryable `seed`, the
+ * loud-failure ledger, the decorated sink, the embedding port, the family map), the bundle
+ * that backs the guard, and — when `pg` built it — the config that did. A framework module
+ * (a NestJS `onModuleDestroy`, an admin controller, a graceful-shutdown hook) needs exactly
+ * those handles.
  */
 export interface AsguardWiringResult {
   /** The armed cascade — the same object `createAsguard` returns. */
   guard: AsguardGuard;
-  /** modeStore, config, seed, errors, sink. */
+  /** modeStore, config, seed, errors, sink, embedding, familyOf, corpusVersion. */
   wiring: AsguardWiring;
   /**
-   * The pg bundle, when `pg` built it — its `close()` is yours: the factory-owned pool ends
-   * only when the caller calls it, so a graceful shutdown reaches for this field. In-memory
-   * boots leave it absent, and a consumer-passed `stores` partial is NOT re-exposed here (the
-   * caller already holds what they passed). Typed as the bundle plus `close` — the one method
-   * the caller is on the hook for — rather than the bare bundle, so the type says there is
-   * something to close when there is.
+   * The bundle THIS guard armed with — always present: the pg bundle when `pg` built it,
+   * the consumer-passed stores merged over the in-memory defaults when `stores` did, the
+   * in-memory defaults alone otherwise. The old rule ("a consumer-passed `stores` partial
+   * is not echoed") bends here deliberately: the admin surface needs the handle no matter
+   * which boot path built the guard, and "which bundle backs THIS guard" is the honest
+   * thing to hand back. `close()` is the caller's to call — the factory-owned pg pool ends
+   * only when they do; in-memory has nothing to close and the method resolves immediately,
+   * so a caller never branches on which boot path ran. Typed as the bundle plus `close` —
+   * the one method the caller is on the hook for — rather than the bare bundle, so the type
+   * says there is something to close.
    */
-  stores?: StoresBundle & { close(): Promise<void> };
+  stores: StoresBundle & { close(): Promise<void> };
   /**
    * The `pg` config that built the bundle, handed straight back — a read-side consumer (the
    * playground's ledger commands, an operator controller) reaches the ledger through it
@@ -659,7 +705,7 @@ export async function createAsguardWiring(opts: AsguardOptions): Promise<Asguard
     pgDeps = opts.pg; // the read surface's inlet — the caller's own config, handed back
     armOpts = { ...opts, storage: bundle.info };
   }
-  const wiring = createAsguardFromPorts({
+  const { stores: armed, ...wiring } = createAsguardFromPorts({
     embedding: createGeminiEmbedding({ apiKey: opts.apiKey }),
     decisions: createGeminiDecisions({ apiKey: opts.apiKey }),
     logger: opts.logger ?? console,
@@ -668,8 +714,11 @@ export async function createAsguardWiring(opts: AsguardOptions): Promise<Asguard
     stores,
   });
   await wiring.seed();
+  // The pg bundle keeps the factory's own `close`; a memory boot hands back the bundle the
+  // guard armed with wrapped in a no-op — nothing to close, but the method stays so a
+  // caller never branches on which boot path built the guard.
   return built === undefined
-    ? { guard: wiring.guard, wiring }
+    ? { guard: wiring.guard, wiring, stores: { ...armed, close: async () => {} } }
     : { guard: wiring.guard, wiring, stores: built, pgDeps };
 }
 

@@ -826,7 +826,7 @@ describe("createAsguardWiring", () => {
     expect(result.pgDeps).toEqual(PG_CONFIG);
   });
 
-  it("no pg and no stores — pgDeps is absent on the in-memory path", async () => {
+  it("no pg and no stores — pgDeps is absent, stores is the in-memory bundle the guard armed with", async () => {
     const result = await createAsguardWiring({
       apiKey: "test-key",
       scope: SCOPE,
@@ -835,9 +835,46 @@ describe("createAsguardWiring", () => {
     });
     expect(result.pgDeps).toBeUndefined();
     expect("pgDeps" in result).toBe(false);
-    expect("stores" in result).toBe(false);
+    // stores is ALWAYS present now: on a memory boot it is the in-memory bundle the guard
+    // armed with (the admin surface needs the handle no matter which boot path built it),
+    // and `close()` resolves — in-memory has nothing to close, so no caller branches.
+    expect(result.stores.anchorStore).toBeDefined();
+    expect(result.stores.modeStore).toBe(result.wiring.modeStore); // the same bundle, not a copy
+    expect(result.stores.driftStore).toBeDefined();
+    expect(result.stores.verdictSink).toBeDefined();
+    await expect(result.stores.close()).resolves.toBeUndefined();
     const verdict = await result.guard.check({ text: "book a trip", identityKey: "u1" });
     expect(verdict.action).toBe("allow");
+  });
+
+  it("a memory boot exposes the admin surface: embedding, familyOf, corpusVersion, stores", async () => {
+    const result = await createAsguardWiring({
+      apiKey: "test-key",
+      scope: SCOPE,
+      anchors: {},
+      packs: [GENERIC_PACK, DOMAIN_PACK], // pack clusters are what familyOf must answer for
+      printConfigOnArm: false,
+    });
+    const wiring = result.wiring;
+    // corpusVersion — the composed version seed() stamps rows with. A promoted anchor MUST
+    // carry it, or a consumer-pinned `anchorFilter.corpusVersion` hides the row from the
+    // cascade; a local-only composition keeps the pre-pack stamp, a pack boot composes.
+    expect(typeof wiring.corpusVersion).toBe("string");
+    expect(wiring.corpusVersion.length).toBeGreaterThan(0);
+    expect(wiring.corpusVersion).toContain("generic@1.0.0"); // composed, not the local stamp
+    // familyOf — the same family map the embed leg scores with: pack clusters included,
+    // unknown clusters defaulting out, exactly like the leg's.
+    expect(wiring.familyOf("generic:greetings")).toBe("in"); // benign folds to `in` at compose
+    expect(wiring.familyOf("travel:poems")).toBe("out");
+    expect(wiring.familyOf("never:heard-of-it")).toBe("out");
+    // embedding — the wiring's own port, the ONLY sanctioned write-path embed call outside
+    // the cascade (the promote flow re-embeds utterances through it).
+    const embedded = await wiring.embedding.embed("hi", { modality: "text" });
+    expect(embedded.vector).toBeInstanceOf(Float32Array);
+    expect(embedded.modelVersion).toBe("mock-embed@1");
+    // stores — present on a memory boot too, with the method a caller never branches on.
+    expect(result.stores.anchorStore).toBeDefined();
+    await expect(result.stores.close()).resolves.toBeUndefined();
   });
 
   it("telemetry/schema absent → createPgStores receives undefined for both", async () => {
@@ -856,20 +893,31 @@ describe("createAsguardWiring", () => {
     expect(Object.keys(second).sort()).toEqual(["logger", "schema", "telemetry"]);
   });
 
-  it("no pg — stores is absent, and a passed `stores` partial is not re-exposed", async () => {
+  it("no pg — stores is the effective bundle: a passed `stores` partial rides in it", async () => {
+    const collector: VerdictSink & { writes: Verdict[] } = {
+      writes: [],
+      write: async (v) => {
+        collector.writes.push(v);
+      },
+    };
     const result = await createAsguardWiring({
       apiKey: "test-key",
       scope: SCOPE,
       anchors: ANCHORS,
-      stores: { verdictSink: { write: async () => {} } },
+      stores: { verdictSink: collector },
+      printConfigOnArm: false,
     });
     expect(createPgStoresMock).not.toHaveBeenCalled();
-    expect("stores" in result).toBe(false);
-    // a ready `stores` bundle means the caller already holds their own config — nothing to hand back
-    expect("pgDeps" in result).toBe(false);
+    // The old rule ("a consumer-passed stores partial is not echoed") bends deliberately:
+    // the admin surface needs the handle no matter which boot path built the guard, and
+    // "which bundle backs THIS guard" is the honest thing to hand back — the consumer's own
+    // field, merged over the in-memory defaults the guard armed with.
+    expect(result.stores.verdictSink).toBe(collector);
+    expect("pgDeps" in result).toBe(false); // pgDeps stays pg-only
+    // and it IS the bundle the guard armed with: a verdict lands in the injected sink
+    await result.guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(collector.writes.length).toBeGreaterThanOrEqual(1);
     await expect(result.wiring.modeStore.resolve("nobody")).resolves.toBe("shadow");
-    const verdict = await result.guard.check({ text: "book a trip", identityKey: "u1" });
-    expect(verdict.action).toBe("allow");
   });
 
   it("the pg one-liner createAsguard still returns just the guard", async () => {
