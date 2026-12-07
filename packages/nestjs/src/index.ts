@@ -14,12 +14,10 @@ export {
   DEFAULT_BLOCK_COPY,
   type AgentStatus,
 } from "./service";
+// The admin surface's DTO classes: bodies the ValidationPipe validates and replies Swagger
+// documents. Classes, not interfaces — they have to exist at runtime for both to read.
+export { CheckBody, CheckResult, SetModeBody } from "./admin-dto";
 // Not registered by AsguardModule — the consumer adds it to their own `controllers` array,
 // behind their own auth.
-export {
-  GuardAdminController,
-  type ModeFlip,
-  type ModeFlipResponse,
-  type SetModeBody,
-} from "./admin-controller";
+export { GuardAdminController, type ModeFlip, type ModeFlipResponse } from "./admin-controller";
 export { AsguardModule, type AsguardModuleOptions } from "./module";
