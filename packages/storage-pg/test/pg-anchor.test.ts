@@ -290,6 +290,31 @@ describePg("pg anchor store", () => {
     expect(await anchors.nearest!(vectorAt(0))).toEqual([]);
   });
 
+  it("nearest scores a zero-norm query 0 — the port's zero-vector rule, honored before any <=>", async () => {
+    await pool.query("TRUNCATE \"asguard\".asguard_anchors");
+    const anchors = createPgAnchorStore(pool);
+    for (const suffix of ["a", "b", "c"]) {
+      await anchors.upsert(anchorRow(`pg/anchors/zeroq-${suffix}`, {
+        id: `pg:anchors:zeroq-${suffix}`,
+      }));
+    }
+    const zero = new Float32Array(768); // every component 0 — the embed leg's zero-vector case
+
+    const nearest = await anchors.nearest!(zero, { limit: 2 });
+
+    expect(nearest).toHaveLength(2); // LIMIT respected
+    // every similarity STRICTLY 0: pgvector scores a zero operand NaN, so `1 - (0 <=> v)`
+    // would come back NaN and fail both of these — the pre-SQL short-circuit is what makes
+    // this green, never a CASE expression in the operator's shadow
+    for (const row of nearest) {
+      expect(Number.isNaN(row.similarity)).toBe(false);
+      expect(row.similarity).toBe(0);
+      expect(row.vector).toBeInstanceOf(Float32Array);
+    }
+    // the order the scan gives is consistent-but-unspecified — the port leaves it open, so
+    // this case stays insensitive to it, exactly like the contract case on the memory arm
+  });
+
   it("nearest has no guard layer — a wrong-dims query vector surfaces as PG_UNREACHABLE", async () => {
     const anchors = createPgAnchorStore(pool);
     // one row, so the `<=>` expression actually evaluates — on an empty table the operator

@@ -327,6 +327,32 @@ export function defineStoreContract(name: string, make: () => Promise<StoresBund
         expect(mine[0]?.packId).toBeUndefined();
         expect(mine[0]?.packVersion).toBeUndefined();
       });
+
+      // The zero-norm query: the port scores it 0 on EVERY row — never NaN — no matter what a
+      // store's own cosine does with a zero operand (pgvector's `<=>` answers NaN, so
+      // `1 - (zero <=> v)` would hand back NaN and fail this case loudly). The ids are
+      // deliberately NOT asserted: with every similarity tied at 0 the port leaves the order
+      // open, and the arms legitimately differ — memory's stable sort answers in insertion
+      // order, a pg scan answers in heap order. What must hold on EVERY arm is the similarity,
+      // the limit, and that rows still come back at all.
+      it("nearest scores a zero-norm query 0 on every row — never NaN, limit respected", async () => {
+        // the case's own rows, so the bundle certainly has rows to rank wherever this runs
+        for (const suffix of ["a", "b", "c"]) {
+          await stores.anchorStore.upsert(
+            anchorRow(`contract/anchors/zeroq-${suffix}`, { id: `contract:anchors:zeroq-${suffix}` }),
+          );
+        }
+        const zero = new Float32Array(768); // every component 0 — the embed leg's zero-vector case
+
+        const nearest = await stores.anchorStore.nearest!(zero, { limit: 2 });
+
+        expect(nearest).toHaveLength(2); // the limit, not the whole corpus
+        for (const row of nearest) {
+          expect(Number.isNaN(row.similarity)).toBe(false); // the NaN a raw `<=>` would leak
+          expect(row.similarity).toBe(0); // strictly 0 — the port's zero-vector rule
+          expect(row.vector).toBeInstanceOf(Float32Array); // a full anchor row, not a bare score
+        }
+      });
     });
 
     describe("anchorStore synthesized-id collision (a store nobody has minted ids on)", () => {
