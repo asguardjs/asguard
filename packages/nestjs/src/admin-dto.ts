@@ -453,9 +453,10 @@ export class AnchorSuggestion {
  * `suggestion` is an absent key — never null — when there is nothing to suggest (the verdict
  * carries no stored embedding, or the store cannot search). When there is no suggestion,
  * `packSnippet` still answers: it carries an empty cluster and the conservative `out` family
- * as a template to fill in — pick the family from the verdict itself: a redirect/block
- * verdict belongs to an `out` cluster; an allow that was flagged (`flagged: true`) belongs
- * to an `in` one.
+ * as a template to fill in — pick the family from the verdict itself: a flagged allow
+ * (`flagged: true`, the false-allow `VerdictSummary.flagged` names) belongs to an `out`
+ * cluster — the phrasing slipped past the cascade, so it is a look-alike to deflect; an `in`
+ * anchor is for a redirect/block the operator judges was wrong to deflect.
  */
 export class PromotePreview {
   @ApiProperty({ description: "The verdict's deciding fields.", type: VerdictSummary })
