@@ -1,5 +1,5 @@
 import { Controller, Get, Inject, Param, Query } from "@nestjs/common";
-import { ApiTags } from "@nestjs/swagger";
+import { ApiOkResponse, ApiParam, ApiQuery, ApiTags } from "@nestjs/swagger";
 // From the umbrella, not core/storage-pg, for `PgDeps` — same rule as service.ts: the emitted
 // .d.ts must reference only this package's declared dependencies (the umbrella re-exports
 // `PgDeps` for exactly this reason, asguard/src/index.ts).
@@ -49,6 +49,18 @@ export class ObservabilityAdminController {
    * already documents).
    */
   @Get("verdicts")
+  @ApiQuery({
+    name: "limit",
+    required: false,
+    description: "How many rows to answer with. Absent leaves the read's own default (10) in "
+      + "charge.",
+    schema: { type: "integer", minimum: 0 },
+  })
+  @ApiOkResponse({
+    description: "The newest verdicts, newest first — the ten ledger fields per row, no raw "
+      + "message text, no embedding.",
+    type: VerdictsResult,
+  })
   async verdicts(@Query("limit") limit?: string): Promise<VerdictsResult> {
     const parsed = assertLimit(limit);
     const rows = await recentVerdicts(
@@ -66,6 +78,17 @@ export class ObservabilityAdminController {
    * type, never on whether a row exists, and the not-found error is the honest reply).
    */
   @Get("verdicts/:id")
+  @ApiParam({
+    name: "id",
+    description: "The verdict row's identity PK. A well-formed id that names no row is a loud "
+      + "not-found error, not an empty reply.",
+    schema: { type: "integer" },
+  })
+  @ApiOkResponse({
+    description: "The whole record — the ten feed fields plus id, hasEmbedding, embedModel, "
+      + "lang and messageId. The stored embedding itself never serializes.",
+    type: VerdictRecordDto,
+  })
   async verdict(@Param("id") id: string): Promise<VerdictRecordDto> {
     const verdictId = assertVerdictIdParam(id);
     const record = await getVerdict(this.requirePg("verdicts/:id"), verdictId);
@@ -80,6 +103,11 @@ export class ObservabilityAdminController {
 
   /** The summary: the three operational buckets and the per-leg split of the same rows. */
   @Get("ledger")
+  @ApiOkResponse({
+    description: "The bucket counts — total, allowed, deflected, and `ambiguous` (a band "
+      + "measure that overlaps the other two) — plus the per-leg split.",
+    type: LedgerSummaryDto,
+  })
   async ledger(): Promise<LedgerSummaryDto> {
     const stats = await ledgerStats(this.requirePg("ledger"));
     const summary: LedgerSummaryDto = {
@@ -105,8 +133,11 @@ export class ObservabilityAdminController {
   }
 }
 
-// ─── module-level helpers (never a class member: a private method's signature is emitted into
-// the package's .d.ts, and these move no state — they are pure row-shaped projections) ───
+// ─── module-level helpers (never a class member: TypeScript emits a private method into the
+// package's .d.ts as a name-only `private x;` — the signature goes nowhere — and a
+// non-exported MODULE-level function is elided from the emit entirely. That elision is what
+// keeps pg-typed helpers out of a .d.ts this package's dependency list has to resolve. These
+// also move no state: pure row-shaped projections.) ───
 
 /**
  * The feed's row: the ten ledger fields written key by key onto the DTO — never a spread, so

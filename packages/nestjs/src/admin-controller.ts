@@ -8,7 +8,7 @@ import {
   UsePipes,
   ValidationPipe,
 } from "@nestjs/common";
-import { ApiCreatedResponse, ApiTags } from "@nestjs/swagger";
+import { ApiCreatedResponse, ApiParam, ApiTags } from "@nestjs/swagger";
 // From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference only
 // this package's declared dependencies (the umbrella plus the peers), so a non-hoisting install
 // still resolves its types.
@@ -63,6 +63,11 @@ export class GuardAdminController {
 
   /** One agent's current mode. */
   @Get("mode/:agent")
+  @ApiParam({
+    name: "agent",
+    description: "The agent whose mode to read — a configured registry name.",
+    schema: { type: "string" },
+  })
   async mode(@Param("agent") agent: string): Promise<{ agent: string; mode: GuardMode }> {
     return { agent, mode: await this.guard.mode(agent) };
   }

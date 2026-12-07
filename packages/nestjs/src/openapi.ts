@@ -13,6 +13,7 @@ import {
   getSchemaPath,
   type OpenAPIObject,
   type OperationObject,
+  type ParameterObject,
   type PathItemObject,
   type RequestBodyObject,
   type ResponsesObject,
@@ -22,6 +23,7 @@ import { GuardAdminController } from "./admin-controller";
 import { AnchorAdminController } from "./anchor-admin-controller";
 import { DriftAdminController } from "./drift-admin-controller";
 import { ObservabilityAdminController } from "./observability-admin-controller";
+import { ASGUARD_NESTJS_VERSION } from "./version";
 
 /**
  * The four operator controllers as ONE bundle — the thing a consumer mounts. `AsguardModule`
@@ -61,6 +63,71 @@ function defaultStatus(verb: HttpVerb): number {
   return verb === "post" ? 201 : 200;
 }
 
+/**
+ * A parameter decorator's scalar `type` → the OpenAPI primitive it names — the same three
+ * mappings swagger's own `SwaggerTypesMapper` applies (`@ApiQuery({ type: Number })`).
+ */
+function scalarType(type: unknown): "string" | "number" | "boolean" | undefined {
+  if (type === String) return "string";
+  if (type === Number) return "number";
+  if (type === Boolean) return "boolean";
+  return undefined;
+}
+
+/**
+ * The OpenAPI schema one parameter decorator describes: an explicit `schema` wins (that is
+ * how `?modality=`'s enum and the integer ids are spelled), then the scalar `type`, then
+ * nothing — a parameter with neither stays a name-and-location row, which is still a
+ * documented parameter.
+ */
+function parameterSchema(
+  entry: { type?: unknown; isArray?: boolean; schema?: SchemaObject },
+): SchemaObject | undefined {
+  if (entry.schema !== undefined) return entry.schema;
+  const primitive = scalarType(entry.type);
+  if (primitive === undefined) return undefined;
+  return entry.isArray
+    ? { type: "array", items: { type: primitive } }
+    : { type: primitive };
+}
+
+/**
+ * The query/path parameters a route documents, from its `@ApiQuery`/`@ApiParam` marks — the
+ * same `DECORATORS.API_PARAMETERS` metadata a bootstrapped `SwaggerModule` reads, so the two
+ * documents cannot disagree. Every route that reads a parameter carries at least one mark
+ * (pinned per route in `openapi.test.ts`, and swept against the controllers' own
+ * `@Query`/`@Param` arguments there); a route with none gets `undefined`, which leaves the
+ * operation without a `parameters` key.
+ */
+function parameters(handler: (this: never) => unknown): ParameterObject[] | undefined {
+  const declared = Reflect.getMetadata(DECORATORS.API_PARAMETERS, handler) as
+    | Array<{
+        name: string;
+        in: ParameterObject["in"];
+        required?: boolean;
+        description?: string;
+        type?: unknown;
+        isArray?: boolean;
+        schema?: SchemaObject;
+      }>
+    | undefined;
+  if (declared === undefined) {
+    return undefined;
+  }
+  return declared.map((entry) => {
+    const schema = parameterSchema(entry);
+    return {
+      name: entry.name,
+      in: entry.in,
+      // swagger's own default (`@ApiQuery`'s `defaultQueryOptions`) — the decorators here
+      // pass it explicitly, so this only covers a mark that didn't
+      required: entry.required ?? true,
+      ...(entry.description === undefined ? {} : { description: entry.description }),
+      ...(schema === undefined ? {} : { schema }),
+    };
+  });
+}
+
 /** `"internal/guard/anchors" + "promote"` → `internal/guard/anchors/promote`, `:id` → `{id}`. */
 function routePath(prefix: string, subpath: string): string {
   const joined = [prefix, subpath]
@@ -78,8 +145,10 @@ function ref(dto: Type<unknown>): { $ref: string } {
 /**
  * The reply a route documents, as an OpenAPI operation's `responses`. Explicit declarations
  * (`@ApiCreatedResponse({ type: ModeFlipResponse })`) are read with their DTO schemas pulled
- * in and registered alongside; a route with none still gets its real default status code, so
- * no operation answers with an empty response bag.
+ * in and registered alongside; a declaration carrying an inline `schema` instead of a DTO
+ * class (the one-key `{ swept: true }`-shaped replies, which earn no DTO of their own) is
+ * passed through verbatim; and a route with neither still gets its real default status code,
+ * so no operation answers with an empty response bag.
  */
 function responses(
   handler: (this: never) => unknown,
@@ -87,7 +156,10 @@ function responses(
   schemas: Record<string, SchemaObject>,
 ): ResponsesObject {
   const declared = Reflect.getMetadata(DECORATORS.API_RESPONSE, handler) as
-    | Record<string, { description?: string; type?: Type<unknown>; isArray?: boolean }>
+    | Record<
+        string,
+        { description?: string; type?: Type<unknown>; isArray?: boolean; schema?: SchemaObject }
+      >
     | undefined;
   if (declared === undefined) {
     return { [defaultStatus(verb)]: { description: "" } };
@@ -98,16 +170,20 @@ function responses(
     if (dto !== undefined) {
       Object.assign(schemas, generateSchema(dto).schemas);
     }
+    const schema = dto === undefined ? reply.schema : undefined;
     resolved[status === "default" ? String(defaultStatus(verb)) : status] = {
       description: reply.description ?? "",
-      ...(dto === undefined
+      ...(dto === undefined && schema === undefined
         ? {}
         : {
             content: {
               "application/json": {
-                schema: reply.isArray
-                  ? { type: "array", items: ref(dto) }
-                  : ref(dto),
+                schema:
+                  dto !== undefined
+                    ? reply.isArray
+                      ? { type: "array", items: ref(dto) }
+                      : ref(dto)
+                    : schema,
               },
             },
           }),
@@ -156,8 +232,9 @@ function requestBody(
  * The asguard admin surface as an OpenAPI 3 document — no running Nest application required.
  * Everything is reflected straight off `GUARD_ADMIN_CONTROLLERS`' decorator metadata: the
  * route paths and verbs from Nest's own `@Controller`/`@Get`/`@Post`/`@Delete` marks, the
- * tag from each controller's `@ApiTags`, the request bodies and declared replies from the
- * routes' argument and response metadata, and every DTO schema through `@nestjs/swagger`'s
+ * tag from each controller's `@ApiTags`, the query/path parameters from the routes'
+ * `@ApiQuery`/`@ApiParam` marks, the request bodies and declared replies from the routes'
+ * argument and response metadata, and every DTO schema through `@nestjs/swagger`'s
  * public `generateSchema` (the same reflection a bootstrapped `SwaggerModule` would drive,
  * minus the boot). The consumer owns the rest: serve it at their own path, replace the
  * bearer placeholder with their real auth, and mount the controllers it documents.
@@ -186,12 +263,14 @@ export function buildAsguardOpenAPIDocument(): OpenAPIObject {
         continue; // constructor, private helpers — nothing here is a route
       }
       const body = requestBody(controller, name, handler, schemas);
+      const params = parameters(handler);
       const operation: OperationObject = {
         operationId: `${controller.name}_${name}`,
         tags:
           (Reflect.getMetadata(DECORATORS.API_TAGS, handler) as string[] | undefined) ??
           controllerTags,
         responses: responses(handler, verb, schemas),
+        ...(params === undefined ? {} : { parameters: params }),
         ...(body === undefined ? {} : { requestBody: body }),
       };
       const path = routePath(
@@ -203,7 +282,8 @@ export function buildAsguardOpenAPIDocument(): OpenAPIObject {
   }
   const base = new DocumentBuilder()
     .setTitle("asguard admin API")
-    .setVersion("0.1.0")
+    // the package's own version, threaded (src/version.ts) so a bump cannot desync the doc
+    .setVersion(ASGUARD_NESTJS_VERSION)
     // One tag per controller — the four operators' surfaces, and nothing else.
     .addTag("modes", "Agent modes: read them, flip them, and run one turn through the cascade.")
     .addTag("anchors", "The anchor corpus: read it, add rows, promote verdicts, sweep packs.")

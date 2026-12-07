@@ -51,3 +51,6 @@ export {
   VerdictsResult,
 } from "./admin-dto";
 export { AsguardModule, type AsguardModuleOptions } from "./module";
+// The package's own version — the number `buildAsguardOpenAPIDocument` stamps as info.version,
+// pinned to package.json by a test (see version.ts).
+export { ASGUARD_NESTJS_VERSION } from "./version";

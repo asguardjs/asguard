@@ -10,7 +10,14 @@ import {
   UsePipes,
   ValidationPipe,
 } from "@nestjs/common";
-import { ApiOperation, ApiTags } from "@nestjs/swagger";
+import {
+  ApiCreatedResponse,
+  ApiOkResponse,
+  ApiOperation,
+  ApiParam,
+  ApiQuery,
+  ApiTags,
+} from "@nestjs/swagger";
 // From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference only
 // this package's declared dependencies (the umbrella plus its peers, and storage-pg, which this
 // file imports DIRECTLY — see the note below).
@@ -96,6 +103,20 @@ export class AnchorAdminController {
 
   /** The corpus view: every stored row for one modality, in insertion order. */
   @Get()
+  // The parameter marks are the document's inlet (openapi.ts reads them the way a booted
+  // SwaggerModule does); the schemas spell what the route actually parses, not what the
+  // query string carries — an integer where the read refuses non-integers, the port's
+  // modality enum where the route refuses anything else.
+  @ApiQuery({
+    name: "modality",
+    required: false,
+    description: "Which corpus to read. Absent means `text` — the corpus today is text-only.",
+    schema: { type: "string", enum: [...MODALITIES] },
+  })
+  @ApiOkResponse({
+    description: "The rows stored for that modality, in insertion order.",
+    type: AnchorListResult,
+  })
   async list(@Query("modality") modality?: string): Promise<AnchorListResult> {
     const rows = await this.admin.stores.anchorStore.load(assertModality(modality));
     return { anchors: rows.map(toAnchorRow) };
@@ -110,6 +131,24 @@ export class AnchorAdminController {
    * every row the store holds, across modalities, `anchorFilter` untouched.
    */
   @Get("near")
+  @ApiQuery({
+    name: "verdictId",
+    required: true,
+    description: "The verdict row to score the corpus against — an integer id from the ledger "
+      + "(GET observability/verdicts lists the live ones).",
+    schema: { type: "integer" },
+  })
+  @ApiQuery({
+    name: "limit",
+    required: false,
+    description: "How many suspects to answer with. Absent leaves the port's own default (5).",
+    schema: { type: "integer", minimum: 0 },
+  })
+  @ApiOkResponse({
+    description: "The nearest rows, similarity descending — every row the store holds, "
+      + "across modalities, `anchorFilter` untouched.",
+    type: SuspectsResult,
+  })
   async near(@Query() query: { verdictId?: string; limit?: string }): Promise<SuspectsResult> {
     const id = assertVerdictIdParam(query.verdictId, "near");
     const verdict = await this.readVerdict(id, "near");
@@ -148,6 +187,10 @@ export class AnchorAdminController {
    */
   @Post()
   @UsePipes(BODY_PIPE)
+  @ApiCreatedResponse({
+    description: "The created row, cut to its seven readable fields — never the vector.",
+    type: AnchorRowDto,
+  })
   async create(@Body() body: CreateAnchorBody): Promise<AnchorRowDto> {
     const row = await this.upsert(body, await this.embedFresh(body.utterance, body.modality));
     return toAnchorRow(row);
@@ -174,6 +217,11 @@ export class AnchorAdminController {
         + "and is live within `modeCacheTtlMs` (~15s); no restart.",
   })
   @UsePipes(BODY_PIPE)
+  @ApiCreatedResponse({
+    description: "The created row plus `source` — where its vector came from (the verdict's "
+      + "own embedding, or a fresh embed through the wiring's encoder).",
+    type: PromoteResult,
+  })
   async promote(@Body() body: PromoteBody): Promise<PromoteResult> {
     // The two paths are kept visibly separate: reuse (a verdict's vector, its stamp) versus
     // fresh (a new embed call, the wiring encoder's stamp). The verdict is read exactly once,
@@ -208,6 +256,18 @@ export class AnchorAdminController {
    * Reads only — nothing is written, so the preview is free to abandon.
    */
   @Get("promote-preview")
+  @ApiQuery({
+    name: "verdictId",
+    required: true,
+    description: "The verdict row to preview — an integer id from the ledger.",
+    schema: { type: "integer" },
+  })
+  @ApiOkResponse({
+    description: "The verdict's deciding fields, whether its vector would be reused, the "
+      + "nearest corpus row, and the pack-source fragment to paste. Reads only — nothing "
+      + "is written.",
+    type: PromotePreview,
+  })
   async promotePreview(@Query("verdictId") verdictId?: string): Promise<PromotePreview> {
     const id = assertVerdictIdParam(verdictId, "promote-preview");
     const verdict = await this.readVerdict(id, "promote-preview");
@@ -254,6 +314,34 @@ export class AnchorAdminController {
 
   /** Sweep one pack's rows — the re-seed step a versioned pack install runs first. */
   @Delete("pack/:packId")
+  @ApiParam({
+    name: "packId",
+    description: "The pack whose rows to sweep — every row stamped with it, whatever its version.",
+    schema: { type: "string" },
+  })
+  @ApiQuery({
+    name: "keepVersion",
+    required: false,
+    description: "Spare exactly one version's rows — the bump's keep-the-old-live-until-the-new-"
+      + "lands step.",
+    schema: { type: "string" },
+  })
+  // The one-key replies carry an inline schema rather than a DTO class: a shape with no
+  // fields beyond a constant boolean earns no exported type, and the document still says
+  // what the wire answers with.
+  @ApiOkResponse({
+    description: "The sweep ran. An unknown pack deletes nothing and answers the same.",
+    schema: {
+      type: "object",
+      required: ["swept"],
+      properties: {
+        swept: {
+          type: "boolean",
+          description: "Always true — the port deletes nothing and throws nothing.",
+        },
+      },
+    },
+  })
   async sweepPack(
     @Param("packId") packId: string,
     @Query("keepVersion") keepVersion?: string,
@@ -270,6 +358,25 @@ export class AnchorAdminController {
   // swallow `pack/travel-pack` — deleting an anchor literally named "pack/travel-pack",
   // i.e. nothing, while the sweep never ran.
   @Delete(":id")
+  @ApiParam({
+    name: "id",
+    description: "The row's id — pg's identity PK, or the memory store's `anchor-N`. An unknown "
+      + "id deletes nothing and answers the same.",
+    schema: { type: "string" },
+  })
+  @ApiOkResponse({
+    description: "The remove ran.",
+    schema: {
+      type: "object",
+      required: ["removed"],
+      properties: {
+        removed: {
+          type: "boolean",
+          description: "Always true — the port deletes nothing and throws nothing.",
+        },
+      },
+    },
+  })
   async remove(@Param("id") id: string): Promise<{ removed: true }> {
     await this.admin.stores.anchorStore.remove(id);
     return { removed: true };
@@ -359,8 +466,11 @@ export class AnchorAdminController {
   }
 }
 
-// ─── module-level helpers (never a class member: a private method's signature is emitted into
-// the package's .d.ts, and these move no state — they are pure row-shaped projections) ───
+// ─── module-level helpers (never a class member: TypeScript emits a private method into the
+// package's .d.ts as a name-only `private x;` — the signature goes nowhere — and a
+// non-exported MODULE-level function is elided from the emit entirely. That elision is what
+// keeps pg-typed helpers out of a .d.ts this package's dependency list has to resolve. These
+// also move no state: pure row-shaped projections.) ───
 
 /** The explicit pick: the corpus's seven readable fields, never the vector, never a spread.
  * The parameter is the DTO shape, not core's `AnchorRow` — the STORE's row satisfies it
