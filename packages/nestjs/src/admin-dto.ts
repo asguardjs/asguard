@@ -261,6 +261,26 @@ export class AnchorRowDto {
   })
   @IsOptional()
   packVersion?: string;
+
+  /**
+   * Write replies only (the create and promote routes). The body's `family` is the caller's
+   * DECLARED intent; what the cascade actually scores the cluster by is `wiring.familyOf`,
+   * which answers `out` for any cluster the consumer's `anchors` config does not list. When
+   * the two disagree, the reply names the runtime's answer here — a row written into a NEW
+   * cluster with `family: "in"` scores `out` (fail-closed) until that config names the
+   * cluster and the consumer redeploys. ABSENT when the declared family already agrees — a
+   * reply that agrees carries exactly the keys it always carried.
+   */
+  @ApiPropertyOptional({
+    description: "Present ONLY when the wiring does not score the named cluster as the family "
+      + "the request declared. `familyOf` answers `out` for any cluster the anchors config "
+      + "does not list, so a row written into a NEW cluster with `family: \"in\"` scores `out` "
+      + "until that config names the cluster — this is the family the corpus actually scores "
+      + "it by. Absent when the declared family already agrees.",
+    enum: [...FAMILIES],
+    example: "out",
+  })
+  effectiveFamily?: "in" | "out";
 }
 
 /** `GET internal/guard/anchors`' reply — the corpus view, filtered by `?modality=`. */

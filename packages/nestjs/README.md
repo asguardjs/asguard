@@ -212,7 +212,10 @@ out again if it misfires:
    every row the verdict resembles, similarity descending.
 4. **Promote** — `POST /internal/guard/anchors/promote` with `{ verdictId, utterance,
    cluster, family }`. The reply's `source` says which vector was used: `verdict-vector`
-   (reused, free) or `fresh-embed` (the wiring's encoder, a call you pay for). The row is
+   (reused, free) or `fresh-embed` (the wiring's encoder, a call you pay for). When the
+   wiring does not score your `cluster` as the `family` you declared, the reply also carries
+   `effectiveFamily` — an unknown cluster scores `out`, so add it to your anchors config and
+   redeploy, or the row sits fail-closed (the create route discloses the same way). The row is
    consumer-local by construction — no pack provenance, so no pack re-seed can sweep it —
    and live within `modeCacheTtlMs` (~15s); no restart.
 5. **Demote** — `DELETE /internal/guard/anchors/:id` when a promoted anchor misfires. The

@@ -254,6 +254,27 @@ describe("AnchorAdminController — CRUD over the real store", () => {
     expect(await ctx.stores.anchorStore.load("text")).toHaveLength(0);
   });
 
+  it("POST discloses effectiveFamily when the cluster is NEW — the wiring scores it 'out' whatever was declared", async () => {
+    const { ctx } = makeCtx();
+    const { controller } = await boot(ctx);
+
+    // "travel:in" is unknown to the wiring's cluster→family map: familyOf answers "out" for
+    // it no matter what the caller declared, so the reply must SAY so rather than leave the
+    // operator believing the row scores in-family.
+    const created = await controller.create({
+      utterance: "cancel my hotel",
+      cluster: "travel:in",
+      family: "in",
+    });
+
+    expect(created.effectiveFamily).toBe("out");
+    // the disclosure rides beside the row's own fields — and the agreeing case's key set is
+    // still pinned byte-for-byte by the test above
+    expect(Object.keys(created).sort()).toEqual(
+      ["cluster", "corpusVersion", "effectiveFamily", "id", "modality", "modelVersion", "utterance"],
+    );
+  });
+
   it("FIREWALL: a created row survives removeByPack for any pack", async () => {
     const { ctx } = makeCtx();
     const { controller } = await boot(ctx);
@@ -507,6 +528,22 @@ describe("POST promote — the verdict→anchor loop", () => {
     expect(await ctx.stores.anchorStore.load("text")).toHaveLength(1);
   });
 
+  it("discloses effectiveFamily when the cluster is NEW — the wiring scores it 'out' whatever was declared", async () => {
+    const { controller } = await promoteOver({
+      verdict: verdictRow(),
+      corpus: [{ model_version: STUB_MODEL }],
+    });
+
+    // same shape as the create case: an unknown cluster with `family: "in"` — the exact
+    // intent inversion the operator cannot see without the reply saying so
+    const result = await controller.promote({ ...BODY, cluster: "travel:in", family: "in" });
+
+    expect(result.effectiveFamily).toBe("out");
+    expect(Object.keys(result).sort()).toEqual(
+      ["cluster", "corpusVersion", "effectiveFamily", "id", "modality", "modelVersion", "source", "utterance"],
+    );
+  });
+
   it("honours an explicit text modality and the wiring's corpusVersion either way", async () => {
     const { controller } = await promoteOver({ verdict: verdictRow(), corpus: [{ model_version: "other-embed@2" }] });
     const result = await controller.promote({ ...BODY, modality: "text" });
@@ -718,8 +755,9 @@ describe("AnchorAdminController route and swagger metadata", () => {
     expect(family.enum).toEqual(["in", "out"]);
 
     const row = generateSchema(AnchorRowDto);
+    // `effectiveFamily` rides the write replies only — documented, optional, never required
     expect(Object.keys(row.schema.properties as Record<string, SchemaObject>).sort()).toEqual(
-      ["cluster", "corpusVersion", "id", "modality", "modelVersion", "packId", "packVersion", "utterance"],
+      ["cluster", "corpusVersion", "effectiveFamily", "id", "modality", "modelVersion", "packId", "packVersion", "utterance"],
     );
     expect(row.schema.required?.sort()).toEqual(
       ["cluster", "corpusVersion", "id", "modality", "modelVersion", "utterance"],

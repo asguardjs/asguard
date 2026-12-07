@@ -184,16 +184,28 @@ export class AnchorAdminController {
    * would hide the row behind a consumer-pinned `anchorFilter`). Pack provenance is the
    * caller's explicit choice: pass `packId` only for a row that genuinely belongs to a pack
    * you ship.
+   *
+   * The body's `family` is the caller's declared intent for the cluster; the cascade scores
+   * by `wiring.familyOf`, which answers `out` for any cluster the anchors config does not
+   * list. When the two disagree the reply discloses the runtime's answer as `effectiveFamily`
+   * — the same silent-intent-inversion disclosure the promote route carries. Agreeing replies
+   * keep their exact previous key set (the field is key-absent, never null).
    */
   @Post()
   @UsePipes(BODY_PIPE)
   @ApiCreatedResponse({
-    description: "The created row, cut to its seven readable fields — never the vector.",
+    description: "The created row, cut to its seven readable fields — never the vector. When "
+      + "the declared `family` disagrees with what the wiring scores the cluster by, the reply "
+      + "also carries `effectiveFamily` — the runtime's answer (an unknown cluster scores "
+      + "`out`).",
     type: AnchorRowDto,
   })
   async create(@Body() body: CreateAnchorBody): Promise<AnchorRowDto> {
     const row = await this.upsert(body, await this.embedFresh(body.utterance, body.modality));
-    return toAnchorRow(row);
+    const reply = toAnchorRow(row);
+    const effectiveFamily = this.admin.wiring.familyOf(body.cluster);
+    if (effectiveFamily !== body.family) reply.effectiveFamily = effectiveFamily;
+    return reply;
   }
 
   /**
@@ -219,7 +231,9 @@ export class AnchorAdminController {
   @UsePipes(BODY_PIPE)
   @ApiCreatedResponse({
     description: "The created row plus `source` — where its vector came from (the verdict's "
-      + "own embedding, or a fresh embed through the wiring's encoder).",
+      + "own embedding, or a fresh embed through the wiring's encoder). When the declared "
+      + "`family` disagrees with what the wiring scores the cluster by, the reply also carries "
+      + "`effectiveFamily` — the runtime's answer (an unknown cluster scores `out`).",
     type: PromoteResult,
   })
   async promote(@Body() body: PromoteBody): Promise<PromoteResult> {
@@ -236,8 +250,13 @@ export class AnchorAdminController {
     // NO packId/packVersion — ever. A promoted anchor is consumer-local by definition: the
     // operator curated it, no pack owns it, and a pack re-seed must not sweep it. The reply
     // picks the row's six readable fields by hand and adds nothing else — no provenance key
-    // can appear here even if the store grows one.
+    // can appear here even if the store grows one. ONE conditional key is allowed past that
+    // rule: `effectiveFamily`, when the declared `family` disagrees with what `wiring.familyOf`
+    // scores the cluster by (an unknown cluster scores `out`, so a promote into a NEW cluster
+    // with `family: "in"` fails closed until the anchors config names it). Key-absent when
+    // they agree — an agreeing reply keeps its exact previous key set.
     const created = await this.upsert(body, embedding);
+    const effectiveFamily = this.admin.wiring.familyOf(body.cluster);
     const result: PromoteResult = {
       id: created.id,
       cluster: created.cluster,
@@ -246,6 +265,7 @@ export class AnchorAdminController {
       modelVersion: created.modelVersion,
       modality: created.modality,
       source,
+      ...(effectiveFamily === body.family ? {} : { effectiveFamily }),
     };
     return result;
   }
