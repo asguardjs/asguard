@@ -69,6 +69,26 @@ class FakeDriftStore implements DriftStore {
     this.blockedUntil.set(identityKey, until);
     return Promise.resolve();
   }
+  // unblock/listBlocked stay plain — the failOn grid covers only the four calls the cascade
+  // makes; these two serve the port's admin surface and own no rejection cases here.
+  unblock(identityKey: string): Promise<void> {
+    this.streaks.delete(identityKey);
+    this.blockedUntil.delete(identityKey);
+    return Promise.resolve();
+  }
+  listBlocked(): Promise<Array<{ identityKey: string; streak: number; blockedUntil?: Date }>> {
+    const rows: Array<{ identityKey: string; streak: number; blockedUntil?: Date }> = [];
+    for (const identityKey of new Set([...this.streaks.keys(), ...this.blockedUntil.keys()])) {
+      const row: { identityKey: string; streak: number; blockedUntil?: Date } = {
+        identityKey,
+        streak: this.streaks.get(identityKey) ?? 0,
+      };
+      const until = this.blockedUntil.get(identityKey);
+      if (until !== undefined) row.blockedUntil = until;
+      rows.push(row);
+    }
+    return Promise.resolve(rows);
+  }
 }
 
 class FakeSink implements VerdictSink {
