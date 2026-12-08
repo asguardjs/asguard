@@ -5,28 +5,14 @@ import { assertSchemaName, DEFAULT_PG_SCHEMA } from "./schema";
 import { assertUnitVector, fromPgVector, toPgVector } from "./serialize";
 
 /**
- * The anchor corpus, on `asguard_anchors` under the configured schema. Two invariants are
- * checked BEFORE any SQL — the embedding pin (768 dims, the `vector(768)` column would
- * reject anything else anyway, but the guard is what turns a provider misconfiguration into
- * a named, actionable error instead of a raw pg message) and unit length (pgvector scores
- * an unnormalized vector wrongly, silently). Semantics mirror core's memory reference:
- * `upsert` dedupes by id and hands back the INPUT row under its id — a caller-minted id is
- * kept as-is, an id-less upsert mints `anchor-N` from a counter that only synthesized mints
- * advance — and `load` narrows by modality plus whatever keys the configured `anchorFilter`
- * sets, applied in SQL so a narrowed store never even reads the rows it must not return.
- * `nearest` is the one read that no filter reaches: the raw cosine search over every row
- * the table holds, the port's look-alike hunt for the demote flow.
- *
- * Pack provenance (`pack_id`/`pack_version`, NULL for a consumer-local row) rides the same
- * statement as everything else: the `DO UPDATE SET` overwrites both columns, so a local
- * upsert landed on a pack id clears the provenance — last write wins — and `removeByPack`
- * sweeps strictly by `pack_id`, so a row without one is structurally out of every sweep.
+ * The anchor corpus on `asguard_anchors`. Two invariants checked before any SQL: 768 dims (a
+ * provider misconfiguration becomes a named error, not a raw pg message) and unit length
+ * (pgvector scores an unnormalized vector wrongly, silently). `nearest` ignores `anchorFilter`.
  */
 
 /** The embedding pin: this store accepts 768-dim vectors only. */
 const ANCHOR_DIMS = 768;
 
-/** `"schema".asguard_anchors` — every statement below is qualified by the store's schema. */
 const TABLE = (schema: string): string => `"${schema}".asguard_anchors`;
 
 const upsertSql = (schema: string): string =>
@@ -36,35 +22,28 @@ ON CONFLICT (id) DO UPDATE SET modality=$2, cluster=$3, utterance=$4, embedding=
 
 const removeSql = (schema: string): string => `DELETE FROM ${TABLE(schema)} WHERE id = $1`;
 
-/** `keepVersion` spares exactly one version, NULL included in the sweep — see `removeByPack`. */
+/** `keepVersion` spares one version; NULL pack_version is NOT spared (`IS DISTINCT FROM`). */
 const removeByPackSql = (schema: string): string =>
   `DELETE FROM ${TABLE(schema)} WHERE pack_id = $1`;
 const removeByPackKeepSql = (schema: string): string =>
   `DELETE FROM ${TABLE(schema)} WHERE pack_id = $1 AND pack_version IS DISTINCT FROM $2`;
 
-/**
- * The anchor columns as every read SELECTs them; `embedding` is read as its text literal so
- * `fromPgVector` can parse it back into a Float32Array. Shared by the three reads (load,
- * nearest, the zero-norm short-circuit) so the mapped row can never drift between them.
- */
+/** Shared by all three reads (with `embedding` as its text literal) so rows cannot drift. */
 const ANCHOR_COLUMNS =
   "id, modality, cluster, utterance, embedding::text AS embedding, corpus_version, model_version, pack_id, pack_version";
 
-/** The raw cosine search: every row, all modalities, no version predicates — see `nearest`. */
+/** The raw cosine search: every row, all modalities, no version predicates. */
 const nearestSql = (schema: string): string =>
   `SELECT ${ANCHOR_COLUMNS}, 1 - (embedding <=> $1::vector) AS similarity
 FROM ${TABLE(schema)} ORDER BY embedding <=> $1::vector LIMIT $2`;
 
 /**
- * The zero-norm query's read: the SAME rows under a plain LIMIT, no `<=>` anywhere — pgvector
- * scores a zero operand NaN, and the port pins 0, so the similarity is attached client-side
- * (see `nearest`). Order is the scan's heap order: consistent for a static table, unspecified
- * by the port.
+ * The zero-norm query's read: the same rows under a plain LIMIT, no `<=>` — pgvector scores
+ * a zero operand NaN where the port pins 0, so similarity is attached client-side.
  */
 const zeroQuerySql = (schema: string): string =>
   `SELECT ${ANCHOR_COLUMNS} FROM ${TABLE(schema)} LIMIT $1`;
 
-/** The anchor columns as pg hands them back; `embedding` is read as its text literal. */
 interface AnchorRecord {
   id: string;
   modality: string;
@@ -77,14 +56,12 @@ interface AnchorRecord {
   pack_version: string | null;
 }
 
-/** A `nearest` row is an anchor row plus the similarity pg scored it at. */
 type NearestRecord = AnchorRecord & { similarity: number };
 
 /**
- * The zero-norm probe for the QUERY side of `nearest`: a sum of squares of exactly 0, i.e.
- * every component 0. (`assertUnitVector` would REJECT such a vector; `nearest` has no guard
- * layer — it scores it, at the port's 0.) A non-finite component sums to NaN, which is not
- * `=== 0`, so those still reach the server and its dimension/operand complaint.
+ * The QUERY-side zero probe (`nearest` has no guard layer — it scores zero at the port's 0,
+ * where `upsert`'s unit guard would reject it). A NaN sum is not `=== 0`, so non-finite
+ * components still reach the server's own complaint.
  */
 function isZeroVector(vector: Float32Array): boolean {
   let sumOfSquares = 0;
@@ -106,18 +83,13 @@ function toAnchorRow(record: AnchorRecord): AnchorRow {
     corpusVersion: record.corpus_version,
     modelVersion: record.model_version,
     modality: record.modality as Modality,
-    // NULL provenance loads back as an absent field — the consumer-local shape
+    // NULL provenance loads back absent — consumer-local rows stay out of pack sweeps
     packId: record.pack_id ?? undefined,
     packVersion: record.pack_version ?? undefined,
   };
 }
 
-/**
- * The load statement, built once per store from the configured filter: modality is always
- * the first predicate (and `$1`), and each filter key the caller set becomes one more
- * parameterized clause. Filter VALUES ride as parameters like everything else — nothing a
- * caller configured is ever interpolated into the statement text.
- */
+/** Filter VALUES ride as parameters — nothing a caller configured reaches the statement text. */
 function buildLoad(
   schema: string,
   filter?: AnchorFilter,
@@ -139,13 +111,7 @@ FROM ${TABLE(schema)} WHERE ${predicates.join(" AND ")}`,
   };
 }
 
-/**
- * Store-path pool errors arrive as one thing: `PG_UNREACHABLE`, the original message, the
- * original error preserved as `cause`. A constraint violation is not a transport failure,
- * but it is not a new code either — the five-code taxonomy stays closed, and the real pg
- * error rides in `cause`. The constructor takes no options bag, so `cause` is attached by
- * hand — the `AsguardPgError` class stays 15 duplicated lines by design.
- */
+/** Store-path pool errors → `PG_UNREACHABLE`, original message, original error as `cause`. */
 function wrapPgError(err: unknown): AsguardPgError {
   const failure = new AsguardPgError(
     "PG_UNREACHABLE",
@@ -155,7 +121,6 @@ function wrapPgError(err: unknown): AsguardPgError {
   return failure;
 }
 
-/** Options for the pg anchor store. Absent `anchorFilter` → every modality row loads. */
 export interface PgAnchorStoreOpts {
   /** Narrows every `load` to the corpus/model versions the consumer's legs expect. */
   anchorFilter?: AnchorFilter;
@@ -163,14 +128,11 @@ export interface PgAnchorStoreOpts {
   schema?: string;
 }
 
-/**
- * The pg `AnchorStore`: sync to build (the pool arrives pre-provisioned — the factory and
- * the test harness run the DDL), async to use. Parameterized queries only, every statement.
- */
+/** Sync to build (the pool arrives pre-provisioned), async to use. Parameterized queries only. */
 export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): AnchorStore {
   const schema = opts.schema ?? DEFAULT_PG_SCHEMA;
   assertSchemaName(schema);
-  let mints = 0; // synthesized-id counter: per store instance, only id-less upserts advance it
+  let mints = 0; // per-instance counter; only id-less upserts advance it
   const { sql: LOAD_SQL, filterParams } = buildLoad(schema, opts.anchorFilter);
   const UPSERT_SQL = upsertSql(schema);
   const REMOVE_SQL = removeSql(schema);
@@ -190,8 +152,7 @@ export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): A
     },
 
     async upsert(row: Omit<AnchorRow, "id"> & { id?: string }): Promise<AnchorRow> {
-      // Guards first — both throw before the pool is touched, so a misconfigured vector is
-      // never a pg error and never a half-written row.
+      // Both guards throw before the pool is touched — a bad vector is a named error, not a pg error.
       if (row.vector.length !== ANCHOR_DIMS) {
         throw new AsguardPgError(
           "DIMENSION_MISMATCH",
@@ -211,16 +172,14 @@ export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): A
           toPgVector(row.vector),
           row.corpusVersion,
           row.modelVersion,
-          // undefined provenance stores as NULL, and the DO UPDATE SET above writes these
-          // two columns too — a local upsert landed on a pack id clears the stamp
+          // DO UPDATE SET writes these too — a local upsert landed on a pack id clears the stamp
           row.packId ?? null,
           row.packVersion ?? null,
         ]);
       } catch (err) {
         throw wrapPgError(err);
       }
-      // The INPUT row under its id — never a DB-minted value — so an in-flight consumer
-      // keeps exactly what it asked to store, id included (reference parity with memory).
+      // The INPUT row under its id — never a DB-minted value — so the caller keeps what it stored.
       return { ...row, id };
     },
 
@@ -233,29 +192,9 @@ export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): A
     },
 
     /**
-     * The suspect search behind the demote flow, in one statement: pgvector's own cosine
-     * operator — `<=>` is cosine DISTANCE, so `1 - distance` is the similarity the port
-     * promises — ordered nearest-first and truncated by `LIMIT`. The search is RAW, exactly
-     * like the memory reference: no modality predicate and none of the `anchorFilter`'s
-     * version clauses, because the filter narrows `load` to the corpus the embed leg scores
-     * against while the operator here is hunting look-alikes of ONE verdict's embedding — a
-     * predicate on the search would hide the very look-alikes it exists to find. No ANN index
-     * sits under it either: the corpus is hundreds of rows, so a sequential scan is both
-     * correct and cheap, and an `ivfflat` index is the lever if a corpus ever outgrows that.
-     *
-     * The port's zero-vector rule is honored on the QUERY side — the only side that can be
-     * zero, since `upsert`'s unit guard keeps zero rows out of the table. pgvector scores a
-     * zero operand NaN, where the port pins 0 (never NaN), so a zero-norm query short-circuits
-     * BEFORE any `<=>`: the same rows under a plain LIMIT, `similarity: 0` attached
-     * client-side. The order that comes back is consistent-but-unspecified (heap order), as
-     * open as the memory reference's all-tied stable sort.
-     *
-     * `limit` is a non-negative row count (default 5, the port's); ties carry no defined
-     * order. pgvector stores float4, so a similarity arrives within float tolerance of the
-     * memory reference's float64 cosine — the contract suite pins the parity at 5 decimals.
-     * A wrong-dims query vector skips the guard layer and surfaces as the server's dimension
-     * complaint wrapped as `PG_UNREACHABLE` (original error as `cause`), the same way every
-     * statement-level failure here does.
+     * The demote flow's raw look-alike hunt (`<=>` is cosine distance, `1 - d` the port's
+     * similarity): no modality or `anchorFilter` predicate — either would hide the
+     * look-alikes — and a zero-norm query short-circuits pre-SQL to a plain LIMIT at 0.
      */
     async nearest(
       vector: Float32Array,
@@ -275,11 +214,9 @@ export function createPgAnchorStore(pool: Pool, opts: PgAnchorStoreOpts = {}): A
     },
 
     /**
-     * The pack sweep, in one statement: `pack_id = $1` reaches only rows that name the
-     * pack, so a consumer-local row (NULL `pack_id`) is unreachable by construction. With
-     * `keepVersion` the spare is `pack_version IS DISTINCT FROM $2` — NULL is never equal
-     * to a kept version, so the pack's version-less rows go with its older ones and a
-     * versioned re-seed leaves no strays behind.
+     * `pack_id = $1` never reaches a NULL pack_id, so consumer-local rows are structurally
+     * out of every sweep; `IS DISTINCT FROM` spares only the named version, so version-less
+     * rows go with the old ones and a versioned re-seed leaves no strays.
      */
     async removeByPack(packId: string, opts?: { keepVersion?: string }): Promise<void> {
       const keepVersion = opts?.keepVersion;

@@ -23,9 +23,6 @@ import {
   type AsguardModuleOptions,
 } from "../src/index";
 
-// ─── offline arm: the umbrella's vendor adapters + its lazy pg stack are mocked ───
-// (same arm as test/module.test.ts — the controller is built over a real, armed service)
-
 const { createPgStoresMock, embedState } = vi.hoisted(() => ({
   createPgStoresMock: vi.fn(),
   embedState: { fail: false },
@@ -54,12 +51,9 @@ const ANCHORS = {
 /** Options every test boots with: in-memory storage, quiet arm-time print. */
 const BASE = { apiKey: "test-key", scope: SCOPE, anchors: ANCHORS, printConfigOnArm: false };
 
-/**
- * Boots a real module (cascade armed over the in-memory reference stores) and builds the
- * controller DIRECTLY from the resolved service + options — no HTTP platform, no route
- * registration. The decorators carry compile-level metadata; what a test can exercise is the
- * methods, and instantiating by hand is what pins the constructor's DI surface.
- */
+// Boots the real module (cascade armed over the in-memory reference stores), then builds the
+// controller directly off the resolved service + options — no HTTP platform; hand-instantiation
+// pins the constructor's DI surface.
 async function boot(options: AsguardModuleOptions) {
   const moduleRef = await Test.createTestingModule({ imports: [AsguardModule.forRoot(options)] }).compile();
   const controller = new GuardAdminController(
@@ -69,11 +63,8 @@ async function boot(options: AsguardModuleOptions) {
   return { moduleRef, service: moduleRef.get(TopicGuardService), controller };
 }
 
-/**
- * The /check tests stub the SERVICE, not the verdict: the route's own contract is the
- * verdict→CheckResult mapping and the pipe, so those are tested against a scripted verdict.
- * Options are a plain literal — no module boot, nothing armed.
- */
+// The /check tests stub the SERVICE, not the verdict: the route's contract is the
+// verdict→CheckResult mapping, tested against a scripted verdict with a plain options literal.
 async function bootOverStub(guard: { check: (input: unknown) => Promise<Verdict> }) {
   const controller = new GuardAdminController(
     guard as unknown as TopicGuardService,
@@ -90,9 +81,8 @@ describe("GuardAdminController", () => {
 
   it("GET status lists the registry agents with their modes", async () => {
     const { controller, service } = await boot({ ...BASE, agents: ["abigail"], mode: "shadow" });
-    // an absent row reports the config's defaultMode — the service's registry-based status
+    // an absent row reports the config's defaultMode
     await expect(controller.status()).resolves.toEqual([{ agent: "abigail", mode: "shadow" }]);
-    // and it is the live view: a flip shows up on the next read
     await service.setMode("abigail", "enforce");
     await expect(controller.status()).resolves.toEqual([{ agent: "abigail", mode: "enforce" }]);
   });
@@ -112,7 +102,6 @@ describe("GuardAdminController", () => {
     expect(results[0].previous).toBe("shadow");
     expect(results[0].current).toBe("enforce");
     expect(results[0].appliedAt).toBeInstanceOf(Date);
-    // the flip actually landed
     await expect(service.mode("abigail")).resolves.toBe("enforce");
   });
 
@@ -123,7 +112,6 @@ describe("GuardAdminController", () => {
       mode: "shadow",
     });
     const { results } = await controller.setMode({ agent: "all", mode: "enforce" });
-    // registry order, one entry each — and each carries its own before/after
     expect(results.map((r) => r.agent)).toEqual(["abigail", "zoe"]);
     for (const flip of results) {
       expect(flip.previous).toBe("shadow");
@@ -182,7 +170,6 @@ describe("POST check (the /check route)", () => {
 
     const result = await controller.check({ agent: "abigail", message: "hi", identityKey: "u1" });
 
-    // the service got the body's fields, in the service's own input shape
     expect(guard.check).toHaveBeenCalledWith({ text: "hi", identityKey: "u1", agent: "abigail" });
     // the three band fields are FLATTENED — CheckResult has no nested `bands` object
     expect(result).toEqual({
@@ -194,8 +181,6 @@ describe("POST check (the /check route)", () => {
       simOut: 0.02,
       embedBand: "block",
     });
-    // exact key set: nothing internal leaks — no confidence/modality/latency/signals, no
-    // decisionsP/decisionsBand, no `bands` wrapper
     expect(Object.keys(result).sort())
       .toEqual(["action", "embedBand", "flagged", "leg", "reason", "simIn", "simOut"]);
   });
@@ -217,7 +202,7 @@ describe("POST check (the /check route)", () => {
     for (const absent of ["reason", "simIn", "simOut", "embedBand"]) {
       expect(absent in result).toBe(false);
     }
-    // an absent identityKey reaches the service as the empty key — the anonymous turn
+    // an absent identityKey reaches the service as the empty key
     expect(guard.check).toHaveBeenCalledWith({ text: "hi", identityKey: "", agent: "abigail" });
   });
 
@@ -225,8 +210,6 @@ describe("POST check (the /check route)", () => {
     const { controller, service } = await boot({ ...BASE, agents: ["abigail"], mode: "shadow" });
     const result = await controller.check({ agent: "abigail", message: "book a trip" });
     expect(result.action).toBe("allow");
-    // the whitelist rule over a real verdict: every key is one of CheckResult's own, and none
-    // of the verdict's internal fields (confidence/modality/latency/bands/signals) survive
     const DECLARED = ["action", "leg", "flagged", "reason", "simIn", "simOut", "embedBand"];
     for (const key of Object.keys(result)) expect(DECLARED).toContain(key);
     for (const internal of ["confidence", "modality", "latencyMs", "bands", "signals"]) {
@@ -237,11 +220,8 @@ describe("POST check (the /check route)", () => {
 });
 
 describe("the bodies' pipe (the ValidationPipe the POST routes actually carry)", () => {
-  /**
-   * The pipe under test is the one READ OFF THE ROUTE HANDLER, not a lookalike built here —
-   * that keeps the rejection rules pinned to what the route really applies. Invoked directly:
-   * the tests run with no HTTP platform, and the pipe is the unit that owns the rejections.
-   */
+  // The pipe under test is read off the route handler, not a lookalike — the rejection rules
+  // stay pinned to what the route really applies. Invoked directly: no HTTP platform here.
   const handlerPipe = (method: string): ValidationPipe => {
     const proto = GuardAdminController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
     return (Reflect.getMetadata(PIPES_METADATA, proto[method]) as ValidationPipe[])[0];
@@ -250,8 +230,7 @@ describe("the bodies' pipe (the ValidationPipe the POST routes actually carry)",
   const bodyMeta = (metatype: Type<unknown>): ArgumentMetadata => ({ type: "body", metatype, data: "" });
 
   it("rejects an unknown field on both bodies — forbidNonWhitelisted, naming the field", async () => {
-    // The pipe's default factory throws a BadRequestException whose `message` is generic — the
-    // offending field is named in the RESPONSE body, so that is what the assertion reads.
+    // The pipe's message is generic — the offending field is named in the RESPONSE body.
     const namesField = async (body: unknown, metatype: Type<unknown>): Promise<string> => {
       try {
         await pipe.transform(body, bodyMeta(metatype));
@@ -296,13 +275,9 @@ describe("the bodies' pipe (the ValidationPipe the POST routes actually carry)",
 });
 
 describe("the DTOs are classes Swagger's reflection can document", () => {
-  /**
-   * Proof via @nestjs/swagger's own runtime introspection: `generateSchema` runs the real
-   * SchemaObjectFactory over the class — the same code path that documents a `@Body()` in the
-   * served document — reading the metadata @ApiProperty wrote. An interface leaves nothing at
-   * runtime to read (a blank schema, no properties); a decorated class yields properties,
-   * required and the descriptions the UI renders.
-   */
+  // Proof via @nestjs/swagger's own introspection: `generateSchema` runs the real
+  // SchemaObjectFactory — the code path that documents a `@Body()` in the served document.
+  // An interface leaves nothing at runtime; a decorated class yields properties and required.
   it("CheckBody: three properties, agent+message required, the message bound documented", () => {
     const { schema } = generateSchema(CheckBody);
     expect(Object.keys(schema.properties as Record<string, SchemaObject>).sort())
@@ -336,17 +311,13 @@ describe("the DTOs are classes Swagger's reflection can document", () => {
 });
 
 describe("GuardAdminController route metadata", () => {
-  /**
-   * The direct-instantiation style above can't see decorators, and a controller without route
-   * metadata registers as a silent no-route class — every endpoint 404s. So the decorator
-   * surface is pinned here, the way Nest itself discovers routes: PATH_METADATA / METHOD_METADATA
-   * on the class (the prefix) and on each prototype method (path + verb).
-   */
+  // Direct instantiation can't see decorators, and a controller without route metadata is a
+  // silent no-route class — every endpoint 404s. So the decorator surface is pinned here.
   it("declares the routes a consumer's controllers array discovers", () => {
     expect(Reflect.getMetadata(PATH_METADATA, GuardAdminController)).toBe("internal/guard");
 
-    // Nest stores route metadata on the handler function itself (`descriptor.value`), not on the
-    // `(target, key)` pair — the same lookup its own router does to discover routes.
+    // Nest stores route metadata on the handler function itself (`descriptor.value`), not the
+    // `(target, key)` pair — the same lookup its own router does.
     const proto = GuardAdminController.prototype as unknown as Record<
       string,
       (...args: unknown[]) => unknown
@@ -364,14 +335,12 @@ describe("GuardAdminController route metadata", () => {
   it("carries its validation pipe PER-ROUTE — on the POST handlers, never controller-wide", () => {
     const proto = GuardAdminController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
     const pipes = (method: string) => (Reflect.getMetadata(PIPES_METADATA, proto[method]) ?? []) as unknown[];
-    // both POST bodies are validated, by an actual ValidationPipe
     for (const method of ["setMode", "check"]) {
       const [pipe, ...rest] = pipes(method);
       expect(rest).toEqual([]); // exactly one
       expect(pipe).toBeInstanceOf(ValidationPipe);
     }
-    // and the reads carry none — validation is the writes'/console's business, not a controller
-    // (let alone a host) wide rule this module imposes on the consumer
+    // reads carry none — validation is not a module-wide rule this module imposes on the consumer
     for (const method of ["status", "mode"]) expect(pipes(method)).toEqual([]);
   });
 });

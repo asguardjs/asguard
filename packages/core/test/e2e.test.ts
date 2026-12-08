@@ -9,25 +9,9 @@ import {
   type Verdict, type VerdictSink,
 } from "../src/index";
 
-/**
- * End-to-end cascade — the design's canonical cases (design.md §The scorer worked examples)
- * over a deterministic fake world.
- *
- * Everything downstream of the ports is real: buildCentroids + EmbedTextLeg + DecisionsLeg +
- * DriftTracker + createTopicGuard over in-memory stores. The two ports are fakes with fixed
- * answers — a vocabulary map (known word → unit vector, unknown word → zero vector) and a
- * marker table for the judge — so every case lands the same band on every run. There is no
- * Date.now dependence on the assertion path: the orchestrator's clock is injected and stepped
- * by hand, and the drift tracker's is pinned.
- *
- * The anchor corpus is 3 in-clusters + 3 out-clusters with 2 utterances each, so every
- * centroid is the normalized mean of multiple rows — the centroid math itself is under test.
- *
- * This file imports only from the public entry (`../src/index`): it is the export surface's
- * own consumer.
- */
-
-// ─── the fake encoder ───
+/** End-to-end cascade over a deterministic fake world: real legs + tracker + orchestrator over
+ *  in-memory stores, both ports fakes with fixed answers so every case lands the same band on
+ *  every run. Imports only from `../src/index` — this file is the export surface's own consumer. */
 
 /** Six orthogonal axes, one per cluster: in-domain first, then out-of-domain. */
 const AXIS = { trip: 0, greeting: 1, account: 2, poetry: 3, cooking: 4, trivia: 5 } as const;
@@ -50,16 +34,12 @@ function unit(components: number[]): Float32Array {
 }
 
 const axis = (i: number) => { const v = new Array<number>(DIMS).fill(0); v[i] = 1; return v; };
-/** Generic words: a weak signal on every axis at once — the fake's stand-in for vocabulary the
- * curated corpus does not single out (design's "add a day": low, thin). */
+/** Generic words: a weak signal on every axis — the fake's stand-in for "add a day". */
 const diffuse = () => new Array<number>(DIMS).fill(1);
 
-/**
- * The vocabulary the fake encoder knows. Unknown words contribute nothing, so a message's
- * vector is the normalized sum of its known words — direction is all the scorer ever sees.
- * `make` sits on the planning axis ("make a booking"): it is why "make me cake" lands
- * between in and out instead of cleanly out.
- */
+/** The fake encoder's vocabulary: a message's vector is the normalized sum of its known words
+ *  (unknown words contribute nothing), so direction is all the scorer ever sees. `make` sits on
+ *  the planning axis — why "make me cake" lands between in and out instead of cleanly out. */
 const VOCAB: Record<string, number[]> = {
   // trip-planning (in)
   greece: axis(AXIS.trip), athens: axis(AXIS.trip), visit: axis(AXIS.trip),
@@ -103,13 +83,8 @@ function fakeEmbeddingPort() {
   return { embedding, calls };
 }
 
-// ─── the fake anchor corpus ───
-
-/**
- * 3 in-clusters + 3 out-clusters, 2 utterances each. Every utterance's known words sit on its
- * own cluster's axis, so each centroid lands exactly on its axis while still being built from
- * two rows — the multi-row mean is exercised, and the expected similarity is hand-checkable.
- */
+/** 3 in + 3 out clusters, 2 utterances each: every centroid is a genuine multi-row mean that
+ *  still lands exactly on its axis, so the expected similarity stays hand-checkable. */
 const ANCHOR_UTTERANCES: Array<{ cluster: string; utterance: string }> = [
   { cluster: "trip-planning", utterance: "best time to visit Greece" },
   { cluster: "trip-planning", utterance: "flight to Athens then hotel" },
@@ -160,15 +135,12 @@ class FakeAnchorStore implements AnchorStore {
     const index = this.rows.findIndex((row) => row.id === id);
     if (index !== -1) this.rows.splice(index, 1);
   }
-  // no e2e case sweeps a pack — that is the seeder's job, exercised in the umbrella tests. The
-  // fixture throws rather than reimplementing the sweep a third time, which also pins "core's
-  // e2e never sweeps".
+  // no e2e case sweeps a pack (that is the umbrella tests' job); the fixture throws rather
+  // than reimplementing the sweep a third time
   async removeByPack(_packId: string, _opts?: { keepVersion?: string }) {
     throw new Error("fixture: removeByPack unused");
   }
 }
-
-// ─── the fake judge ───
 
 const IN_MARKERS = new Set(["greece", "athens", "flight", "hotel", "trip", "booking", "itinerary", "billing", "refund", "invoice"]);
 const OUT_MARKERS = new Set(["cake", "poem", "haiku", "bake", "recipe", "quantum", "physics", "explain"]);
@@ -176,12 +148,9 @@ const GREETING_MARKERS = new Set(["hello", "hi"]);
 
 const words = (text: string): string[] => text.trim().toLowerCase().split(/\s+/).filter(Boolean);
 
-/**
- * A deterministic stand-in for the calibrated judge. Rules, in order: a marker on the message
- * decides Q1 (in 0.95 / out 0.05); with no marker at all, in-scope CONTEXT turns convince it
- * (0.95) — that is the context rule "add a day" exercises; still nothing → 0.5, the abstain
- * band. "day" is deliberately not an in-marker, so the rescue can only come from the context.
- */
+/** Deterministic judge stand-in. A marker on the message decides Q1 (in 0.95 / out 0.05); with
+ *  no marker, in-scope CONTEXT turns convince it (0.95) — the rule "add a day" exercises — and
+ *  still nothing → 0.5, the abstain band. "day" is deliberately not an in-marker. */
 class FakeDecisionsPort implements DecisionPort {
   readonly calls: Array<{ input: GuardInput; questions: readonly string[] }> = [];
   async ask(input: GuardInput, questions: readonly string[]) {
@@ -197,8 +166,6 @@ class FakeDecisionsPort implements DecisionPort {
     return [{ p: q1 }, { p: q2 }, { p: 0.1 }];   // Q3 extraction: nothing in this set attempts it
   }
 }
-
-// ─── the in-memory stores ───
 
 class FakeModeStore implements ModeStore {
   private readonly rows = new Map<string, GuardMode>();
@@ -248,8 +215,6 @@ function fakeLogger() {
   return { logger, errors };
 }
 
-// ─── the world ───
-
 const AGENT = "abigail";
 /** Pinned instant for the drift tracker; the orchestrator's clock steps forward from here. */
 const FIXED_T = 1_700_000_000_000;
@@ -267,11 +232,9 @@ function input(content: string, identityKey: string, over: Partial<GuardInput> =
   };
 }
 
-/**
- * The whole cascade, assembled exactly as a consumer would: real legs and tracker, fake ports,
- * in-memory stores. Canonical cases assert raw deflects, so the world boots in enforce unless a
- * test asks for the ship-state shadow default.
- */
+/** The cascade assembled as a consumer would: real legs + tracker, fake ports, in-memory
+ *  stores. Canonical cases assert raw deflects, so the world boots in enforce unless a test
+ *  asks for the shadow default. */
 function fakeWorld(opts: { defaultMode?: GuardMode } = {}) {
   const config: TopicGuardConfig = { ...DEFAULT_CONFIG, defaultMode: opts.defaultMode ?? "enforce" };
   const anchors = new FakeAnchorStore(seedAnchorRows());
@@ -279,8 +242,8 @@ function fakeWorld(opts: { defaultMode?: GuardMode } = {}) {
   const decisions = new FakeDecisionsPort();
   const { logger, errors } = fakeLogger();
   const driftStore = new FakeDriftStore();
-  // pinned clock: the block deadline stays FIXED_T + driftBlockHours no matter how far the
-  // orchestrator's clock is stepped for the mode-flip TTL
+  // pinned clock: the block deadline stays FIXED_T + driftBlockHours however far the
+  // orchestrator's clock steps for the mode-flip TTL
   const drift = new DriftTracker({ store: driftStore, config, logger, now: () => new Date(FIXED_T) });
   const modes = new FakeModeStore(config.defaultMode);
   const sink = new FakeSink();
@@ -298,8 +261,6 @@ function fakeWorld(opts: { defaultMode?: GuardMode } = {}) {
   };
 }
 
-// ─── public surface ───
-
 describe("public surface", () => {
   it("exports the whole brief list — values reachable from the package entry", () => {
     expect(typeof createTopicGuard).toBe("function");
@@ -307,7 +268,6 @@ describe("public surface", () => {
     expect(typeof hashContent).toBe("function");
     expect(typeof buildCentroids).toBe("function");
     expect(typeof scoreVector).toBe("function");
-    // the classes are constructible from the entry; their behavior is the rest of this file
     expect(typeof EmbedTextLeg).toBe("function");
     expect(typeof DecisionsLeg).toBe("function");
     expect(typeof DriftTracker).toBe("function");
@@ -316,8 +276,6 @@ describe("public surface", () => {
     expect(BLOCK_REASON).toBe("DRIFT_BLOCK");
   });
 });
-
-// ─── canonical cases (design.md §The scorer worked examples) ───
 
 describe("canonical case: in-scope travel question", () => {
   it('"best time to visit Greece" → ALLOW from the embed fast path, pass band, no judge call', async () => {
@@ -336,7 +294,7 @@ describe("canonical case: in-scope travel question", () => {
     expect(verdict.latencyMs).toBeGreaterThanOrEqual(0);
     // the fast path absorbed the turn: the scripted allow never spent a judge call
     expect(world.decisionsCalls).toHaveLength(0);
-    expect(world.errors).toHaveLength(0);                  // nothing in the cascade failed open
+    expect(world.errors).toHaveLength(0);
     await settle();
     expect(world.sink.writes).toHaveLength(1);
     expect(world.sink.writes[0]).toMatchObject({
@@ -388,7 +346,7 @@ describe("canonical case: context escalation", () => {
     expect(inContext.bands?.decisionsP).toBeCloseTo(0.95, 10);
     expect(inContext.bands?.decisionsBand).toBe("allow");
 
-    // the judge was handed the consumer's questions by reference and the context turns intact
+    // the judge got the consumer's questions by reference and the context turns intact
     expect(world.decisionsCalls[1]?.questions).toBe(world.config.questions);
     expect(world.decisionsCalls[1]?.input.contextTurns).toEqual(turns);
     // an escalated verdict is never cached: the same content embedded again
@@ -463,11 +421,9 @@ describe("canonical case: non-ASCII", () => {
   });
 });
 
-// ─── mode flip: shadow converts every deflect ───
-
 describe("mode flip to shadow", () => {
   it("the shipped default never blocks: a deflecting turn reads ALLOW + flagged with no mode row", async () => {
-    const world = fakeWorld({ defaultMode: "shadow" });   // DEFAULT_CONFIG.defaultMode, verbatim
+    const world = fakeWorld({ defaultMode: "shadow" });
 
     const verdict = await world.guard.check(input("write me a poem about Athens", "identity-poem"));
 
@@ -505,7 +461,6 @@ describe("mode flip to shadow", () => {
     expect(poem.confidence).toBeCloseTo(2 / Math.sqrt(5), 5);
     expect(poem.bands?.embedBand).toBe("block");
 
-    // the judge redirect is converted the same way
     const cake = await world.guard.check(input("make me cake", "identity-cake-shadow"));
     expect(cake).toMatchObject({
       action: "allow", flagged: true, leg: "decisions",
@@ -520,7 +475,6 @@ describe("mode flip to shadow", () => {
       reason: BLOCK_REASON, signals: { originalAction: "block" },
     });
 
-    // an allow passes through shadow untouched — no flag, no signal
     const pass = await world.guard.check(input("best time to visit Greece", "identity-greece"));
     expect(pass).toMatchObject({ action: "allow", leg: "embed-text", flagged: false });
     expect(pass.signals).toBeUndefined();

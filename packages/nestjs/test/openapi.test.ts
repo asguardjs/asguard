@@ -13,7 +13,7 @@ import {
   ObservabilityAdminController,
 } from "../src/index";
 
-/** The verbs the four controllers answer with — `openapi.ts`'s own rule, re-stated for the pins. */
+/** The verbs the four controllers answer with. */
 type Verb = "get" | "post" | "delete";
 
 /** RequestMethod → the operation key, for the coverage walk below (GET/POST/DELETE only here). */
@@ -23,12 +23,8 @@ const VERBS: Partial<Record<number, Verb>> = {
   [RequestMethod.DELETE]: "delete",
 };
 
-/**
- * The document, built ONCE for the whole file — the builder is pure (it reflects the four
- * controllers' decorator metadata, no Nest application, no stores, no boot), so every
- * assertion below reads the same real reflection. Nothing here is a mock: a `$ref` is
- * followed to the schema it names, and a path's verb is the decorator's own mapping.
- */
+// Built ONCE for the whole file — the builder is pure (reflects decorator metadata; no Nest
+// app, no stores, no boot), so every assertion reads the same real reflection. Nothing is mocked.
 const doc = buildAsguardOpenAPIDocument();
 
 /** The `$ref` a request body / response object points at, as a plain string. */
@@ -56,11 +52,9 @@ describe("buildAsguardOpenAPIDocument", () => {
   });
 
   it("stamps info.version with the package's own version — a bump cannot desync the document", () => {
-    // The package.json the build ships from, read live: `info.version` is threaded from the
-    // same number (src/version.ts, re-exported at the root), so the two can only disagree by
-    // failing this assertion — the version bump has to update both or the suite goes red.
-    // The suite runs per-package (`npm test --workspaces`), so cwd is this package's root;
-    // the name check turns a different cwd into a named failure, not a version mismatch.
+    // Read live from the package.json the build ships from; `info.version` is threaded from the
+    // same number (src/version.ts), so a bump must update both or this fails. The name check
+    // turns a wrong cwd into a named failure, not a version mismatch.
     const pkg = JSON.parse(readFileSync("package.json", "utf8")) as {
       name: string;
       version: string;
@@ -105,12 +99,10 @@ describe("buildAsguardOpenAPIDocument", () => {
     const schemas = doc.components?.schemas ?? {};
     expect(schemas["ModeFlipResponse"]).toBeDefined();
     expect(schemas["ModeFlip"]).toBeDefined();
-    // POST mode answers 201 (Nest's default for a POST with no @HttpCode), and its schema
-    // ref resolves to the registered ModeFlipResponse — not just a name in the schemas bag.
+    // POST mode answers 201 — Nest's default for a POST with no @HttpCode
     const replies = doc.paths["/internal/guard/mode"]?.post?.responses as Record<string, unknown>;
     expect(Object.keys(replies)).toEqual(["201"]);
     expect(refOf(replies["201"])).toBe("#/components/schemas/ModeFlipResponse");
-    // and the flip itself carries the four fields the operator page renders
     const flip = schemas["ModeFlip"] as { properties?: Record<string, unknown> };
     expect(Object.keys(flip?.properties ?? {})).toEqual([
       "agent",
@@ -131,9 +123,8 @@ function paramsOf(path: string, verb: Verb): Array<[string, string, boolean]> {
 
 describe("route parameters", () => {
   it("documents every path and query parameter the routes read", () => {
-    // Order is the decorators' call order — TypeScript applies method decorators bottom-up,
-    // so a route's LAST mark is answered with FIRST. Not semantically meaningful; pinned
-    // anyway, because a re-ordered document should be a deliberate diff, not a drift.
+    // Order is the decorators' call order (method decorators apply bottom-up). Not semantically
+    // meaningful; pinned so a re-ordered document is a deliberate diff, not drift.
     const pinned: Array<[string, Verb, Array<[string, string, boolean]>]> = [
       ["/internal/guard/mode/{agent}", "get", [["agent", "path", true]]],
       ["/internal/guard/anchors", "get", [["modality", "query", false]]],
@@ -155,8 +146,7 @@ describe("route parameters", () => {
   });
 
   it("types the parameters the way the routes parse them — integers for ids, the modality enum", () => {
-    // A verdict id reaches the read as an integer (non-integers are refused in-process), so
-    // the schema says integer even though the query string carries a string.
+    // ids are integers even though the query string carries a string (non-integers refused in-process)
     const schemaOf = (path: string, verb: Verb, name: string): Record<string, unknown> => {
       const parameters = doc.paths[path]?.[verb]?.parameters as
         | Array<{ name: string; schema?: Record<string, unknown> }>
@@ -176,7 +166,6 @@ describe("route parameters", () => {
       type: "string",
       enum: ["text", "image", "pdf", "audio", "video"],
     });
-    // and every parameter carries the description the console renders
     const parameters = doc.paths["/internal/guard/anchors/near"]?.get?.parameters as
       | Array<{ description?: string }>
       | undefined;
@@ -200,10 +189,9 @@ describe("route parameters", () => {
   });
 
   it("covers every @Query/@Param argument the controllers declare — none left undocumented", () => {
-    // Derived straight off Nest's argument metadata: any `@Query("name")` / `@Param("name")`
-    // with an explicit name must appear in the operation's parameters. (The one unnamed
-    // whole-object `@Query()` — `near`'s `{ verdictId, limit }` bag — derives no name here;
-    // its two parameters are pinned explicitly above.)
+    // Any @Query/@Param with an explicit name must appear in the operation's parameters.
+    // (`near`'s unnamed whole-object @Query derives no name here; its two parameters are
+    // pinned explicitly above.)
     const join = (prefix: string, subpath: string): string =>
       `/${[prefix, subpath]
         .map((part) => part?.replace(/^\/+|\/+$/g, "") ?? "")
@@ -251,10 +239,9 @@ describe("documented replies", () => {
     expectReplyRef("/internal/guard/anchors", "get", "200", "AnchorListResult");
     expectReplyRef("/internal/guard/anchors/near", "get", "200", "SuspectsResult");
     expectReplyRef("/internal/guard/anchors/promote-preview", "get", "200", "PromotePreview");
-    // the two writes: 201 — Nest's default for a POST with no @HttpCode, the mode routes' rule
+    // 201 — Nest's default for a POST with no @HttpCode
     expectReplyRef("/internal/guard/anchors", "post", "201", "AnchorRowDto");
     expectReplyRef("/internal/guard/anchors/promote", "post", "201", "PromoteResult");
-    // the preview's nested shapes are registered alongside it, so every $ref in the reply resolves
     expect(doc.components?.schemas?.["VerdictSummary"]).toBeDefined();
     expect(doc.components?.schemas?.["AnchorSuggestion"]).toBeDefined();
   });
@@ -294,13 +281,11 @@ describe("documented replies", () => {
     expectReplyRef("/internal/guard/observability/verdicts", "get", "200", "VerdictsResult");
     expectReplyRef("/internal/guard/observability/verdicts/{id}", "get", "200", "VerdictRecordDto");
     expectReplyRef("/internal/guard/observability/ledger", "get", "200", "LedgerSummaryDto");
-    // the feed's row schema is registered alongside the two replies that carry it
     expect(doc.components?.schemas?.["LedgerRowDto"]).toBeDefined();
   });
 
   it("registers the inherited reply DTOs with their parents' fields", () => {
-    // generateSchema walks the prototype chain: a child DTO's schema carries the parent's
-    // properties too, or the document would describe a reply missing half its keys.
+    // generateSchema walks the prototype chain: a child DTO's schema carries the parent's properties
     const properties = (dto: string): string[] =>
       Object.keys(
         (doc.components?.schemas?.[dto] as { properties?: Record<string, unknown> })?.properties ??

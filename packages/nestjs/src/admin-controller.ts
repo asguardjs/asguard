@@ -9,9 +9,8 @@ import {
   ValidationPipe,
 } from "@nestjs/common";
 import { ApiCreatedResponse, ApiParam, ApiTags } from "@nestjs/swagger";
-// From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference only
-// this package's declared dependencies (the umbrella plus the peers), so a non-hoisting install
-// still resolves its types.
+// From the umbrella, not core: the emitted .d.ts must reference only this package's declared
+// dependencies, so a non-hoisting install still resolves its types.
 import type { GuardMode, Verdict } from "@triptip-org/asguard";
 import {
   CheckBody,
@@ -24,29 +23,16 @@ import type { AsguardModuleOptions } from "./module";
 import { TopicGuardService, type AgentStatus } from "./service";
 import { ASGUARD_OPTIONS } from "./tokens";
 
-/**
- * The pipe the two POST routes carry. PER-ROUTE on purpose — never `useGlobalPipes`: the host's
- * global pipe is the host's, and an asguard module that installs one would overrule whatever
- * validation (and transformation) the consumer already runs on every route they own.
- */
+/** Per-route, never `useGlobalPipes`: the host's global pipe is the host's. */
 const BODY_PIPE = new ValidationPipe({
   whitelist: true, // strip what no DTO property asked for — the response-shape rule, on the way in
   forbidNonWhitelisted: true, // and reject rather than silently drop: a typo'd field is a bug
   transform: true, // the handler sees the DTO class instance, not a bare body object
 });
 
-/**
- * The operator surfaces as an OPT-IN controller. This module ships no routes of its own —
- * `forRoot`/`forRootAsync` register nothing — so the consumer imports this class into their own
- * module's `controllers` array, behind THEIR auth (design.md routes it through the same
- * internal-route guard family as every other `/internal/*` endpoint; asguard ships no auth).
- *
- * The one rule the controller owns over the service: the registry. `'all'` is a controller-level
- * fan-out over `options.agents` — the service takes concrete agents only — and a concrete agent
- * must be one of the configured ones, so a typo'd agent name is a loud rejection rather than a
- * silently-created mode row. No registry → no fan-out is possible (rejected) but any concrete
- * agent is accepted, matching `check`'s rule.
- */
+/** Opt-in: the consumer adds this to their own module's `controllers` array, behind their auth
+ * (asguard ships no auth). Its one rule over the service is the registry: `'all'` fans out over
+ * `options.agents`, and a concrete agent must be configured — a typo is a loud rejection. */
 @Controller("internal/guard")
 @ApiTags("modes")
 export class GuardAdminController {
@@ -72,17 +58,12 @@ export class GuardAdminController {
     return { agent, mode: await this.guard.mode(agent) };
   }
 
-  /**
-   * Flip one agent, or every configured one. Sequential on purpose: each flip reads before and
-   * after, so the reply's `previous`/`current` are that store's real transitions, not a snapshot
-   * taken before an unordered batch.
-   */
+  /** Flip one agent, or every configured one. Sequential so each entry's `previous`/`current`
+   * are that store's real transitions, not a snapshot of an unordered batch. */
   @Post("mode")
   @UsePipes(BODY_PIPE)
-  // The reply is declared, not inferred: this package builds its OpenAPI document by
-  // reflection, without the CLI plugin that would read `Promise<ModeFlipResponse>` off the
-  // signature — so without `@ApiCreatedResponse` the route would document a bodyless reply.
-  // `Created`, not `Ok`: Nest's default for a POST with no `@HttpCode` is 201.
+  // Declared, not inferred: this package builds its OpenAPI document by reflection, without the
+  // CLI plugin that would read the reply type off the signature. POST with no @HttpCode is 201.
   @ApiCreatedResponse({
     description: "One entry per flipped agent, in the order they were flipped.",
     type: ModeFlipResponse,
@@ -103,11 +84,8 @@ export class GuardAdminController {
     return { results };
   }
 
-  /**
-   * The Swagger console's live endpoint: one turn through the REAL cascade, with the reply cut
-   * down to `CheckResult`'s seven fields. A `GET` would have been the wrong verb — the call
-   * evaluates content, feeds drift's ledger, and writes a verdict row, so it is a POST.
-   */
+  /** The Swagger console's live endpoint: one turn through the real cascade. A POST — the call
+   * writes a verdict row and feeds drift's ledger. */
   @Post("check")
   @UsePipes(BODY_PIPE)
   @ApiCreatedResponse({
@@ -117,27 +95,19 @@ export class GuardAdminController {
   async check(@Body() body: CheckBody): Promise<CheckResult> {
     const verdict = await this.guard.check({
       text: body.message,
-      // the console caller may have no identity: core itself starts from the empty key when a
-      // turn arrives without one, so an omitted identityKey is that same anonymous turn
+      // the console caller may have no identity: an omitted key is core's anonymous turn
       identityKey: body.identityKey ?? "",
       agent: body.agent,
     });
     return this.toResult(verdict);
   }
 
-  /**
-   * The verdict → `CheckResult` cut. EXPLICIT picks only, never a spread: a verdict carries
-   * fields the operator page has no business reading (confidence, modality, latencyMs, the raw
-   * `bands` bag with the decisions leg's internals, the sink's `signals`), and a spread would
-   * leak whichever of those the cascade adds next. Every field the verdict has no answer for
-   * stays absent — `undefined` is not serialized, so the reply carries no nulls.
-   */
+  /** The verdict → `CheckResult` cut. Explicit picks, never a spread: a verdict carries internal
+   * fields (confidence, the raw bands bag, the sink's signals) a spread would leak. Unanswered
+   * fields stay absent — the reply carries no nulls. */
   private toResult(verdict: Verdict): CheckResult {
-    // A literal, not `new CheckResult()` + assignment: the DTO's declared fields are defined on
-    // every instance (ES2022 class fields), so an instance carries all seven keys even where the
-    // verdict had no answer — the reply would serialize clean but READ as seven nulls to any
-    // caller walking the object. `CheckResult` here is the type the handler returns and Swagger
-    // documents; the value is plain, and only what the verdict actually said is on it.
+    // A literal, not `new CheckResult()` + assignment: ES2022 class fields would put all seven
+    // keys on the instance, so the reply would READ as seven nulls to a caller walking the object.
     const result: CheckResult = { action: verdict.action, leg: verdict.leg, flagged: verdict.flagged };
     if (verdict.reason !== undefined) result.reason = verdict.reason;
     if (verdict.bands?.simIn !== undefined) result.simIn = verdict.bands.simIn;
@@ -146,10 +116,7 @@ export class GuardAdminController {
     return result;
   }
 
-  /**
-   * The fan-out list. An absent or empty registry means there is nothing to fan out over —
-   * returning `{results: []}` would read as success while flipping nothing, so it is loud.
-   */
+  /** No registry → nothing to fan out over, and `{results: []}` would read as success. Loud. */
   private registry(): string[] {
     const agents = this.options.agents;
     if (agents === undefined || agents.length === 0) {

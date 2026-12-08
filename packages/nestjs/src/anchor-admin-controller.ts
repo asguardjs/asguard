@@ -19,13 +19,10 @@ import {
   ApiTags,
 } from "@nestjs/swagger";
 // From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference only
-// this package's declared dependencies (the umbrella plus its peers, and storage-pg, which this
-// file imports DIRECTLY — see the note below).
+// this package's declared dependencies.
 import type { PgDeps } from "@triptip-org/asguard";
-// The ledger's two promote-side reads, imported from storage-pg rather than from the umbrella:
-// the umbrella root is deliberately pg-stack-free, and a root re-export of these functions
-// would drag `pg` into every import of it. The consequence here is narrower and honest: this
-// controller needs pg's read surface, so it declares the dependency itself.
+// These two read functions come from storage-pg, not the umbrella: the umbrella root is
+// deliberately pg-stack-free, and a root re-export would drag `pg` into every import of it.
 import { corpusModelVersions, getVerdict, type VerdictRecord } from "@triptip-org/asguard-storage-pg";
 import {
   AnchorListResult,
@@ -42,60 +39,26 @@ import {
 import { AdminRequiresPgError, type AsguardAdminContext } from "./admin-context";
 import { ASGUARD_ADMIN } from "./tokens";
 
-/**
- * The pipe the two POST routes carry. PER-ROUTE on purpose — never `useGlobalPipes`: the host's
- * global pipe is the host's, and an asguard module that installs one would overrule whatever
- * validation (and transformation) the consumer already runs on every route they own. Identical
- * to `admin-controller.ts`'s — the same three options are the same contract on both controllers.
- */
+/** Per-route, never `useGlobalPipes` — identical to `admin-controller.ts`'s pipe. */
 const BODY_PIPE = new ValidationPipe({
   whitelist: true, // strip what no DTO property asked for — the response-shape rule, on the way in
   forbidNonWhitelisted: true, // and reject rather than silently drop: a typo'd field is a bug
   transform: true, // the handler sees the DTO class instance, not a bare body object
 });
 
-/**
- * Where a promoted anchor's vector came from — the one field that separates the cheap promote
- * from the one that pays for an embed call.
- */
+/** Where a promoted anchor's vector came from. */
 type PromoteSource = "verdict-vector" | "fresh-embed";
 
-/**
- * The verdict a promote may seed from, as far as the gate reads it: the stored vector, and
- * whether anything NAMED the encoder that produced it.
- */
+/** The verdict a promote may seed from: the stored vector, plus the encoder that produced it. */
 interface ReusableEmbedding {
   vector: Float32Array;
   /** The verdict's own `embed_model` stamp — what the created row carries as `modelVersion`. */
   modelVersion: string;
 }
 
-/**
- * The anchor-corpus operator surface: the CRUD the design's phase-2 workflow names, the
- * suspect search behind it, and the two-route verdict→anchor loop. Everything runs on ONE
- * injected thing — the `ASGUARD_ADMIN` context — so this controller is a pure projection of
- * the armed boot: no options are read, no pool is built, nothing is closed (teardown stays
- * `TopicGuardService.onModuleDestroy`'s one job).
- *
- * Not registered by `AsguardModule` — the consumer adds this class to their own module's
- * `controllers` array, behind THEIR auth (asguard ships no auth, and these routes write the
- * corpus every live cascade scores against).
- *
- * Three rules the routes hold over the raw store:
- *
- *  1. **Writes are text-only.** Every created row's vector comes from
- *     `wiring.embedding.embed(utterance)` or from a verdict's stored embedding — no route
- *     accepts a vector, so no route can write a row the corpus's encoder did not produce.
- *
- *  2. **Provenance is opt-in.** The generic create route stamps `packId`/`packVersion` only
- *     when the caller passes them, and the promote route stamps neither — consumer-local rows
- *     are structurally out of every `removeByPack` sweep, so promoting a verdict can never
- *     hand your anchor to a pack's next re-seed.
- *
- *  3. **Storage questions are loud.** A boot with no `pgDeps` cannot answer "what did this
- *     verdict store" or "what encoders does the corpus carry" — those routes throw
- *     `AdminRequiresPgError` rather than replying from nothing.
- */
+/** The anchor-corpus operator surface: CRUD, the suspect search, and the verdict→anchor loop.
+ * Not registered by `AsguardModule` — the consumer mounts it behind their own auth. Writes are
+ * text-only, provenance is opt-in, and pg-less boots throw rather than answer. */
 @Controller("internal/guard/anchors")
 @ApiTags("anchors")
 export class AnchorAdminController {
@@ -103,10 +66,8 @@ export class AnchorAdminController {
 
   /** The corpus view: every stored row for one modality, in insertion order. */
   @Get()
-  // The parameter marks are the document's inlet (openapi.ts reads them the way a booted
-  // SwaggerModule does); the schemas spell what the route actually parses, not what the
-  // query string carries — an integer where the read refuses non-integers, the port's
-  // modality enum where the route refuses anything else.
+  // The marks are openapi.ts's document inlet; the schemas spell what the route parses, not
+  // what the query string carries.
   @ApiQuery({
     name: "modality",
     required: false,
@@ -122,14 +83,8 @@ export class AnchorAdminController {
     return { anchors: rows.map(toAnchorRow) };
   }
 
-  /**
-   * The suspect search: which of MY anchors does this verdict's embedding look like? The
-   * operator's first question before promoting — if the verdict already sits next to an
-   * `out` row, that row's cluster is where the anchor belongs, and if it sits next to an
-   * `in` row at 0.95, the anchor would launder an off-topic phrasing into the in-family.
-   * The read is pg-only (it needs the verdict's stored embedding), and the search is raw:
-   * every row the store holds, across modalities, `anchorFilter` untouched.
-   */
+  /** The suspect search: which of MY anchors does this verdict's embedding look like? pg-only,
+   * raw across modalities, `anchorFilter` untouched. */
   @Get("near")
   @ApiQuery({
     name: "verdictId",
@@ -158,8 +113,7 @@ export class AnchorAdminController {
           + `corpus against (a pre-plan-9 row, or an embedding leg that never ran)`,
       );
     }
-    // Unsupported `nearest` is LOUD here, unlike the preview: this route exists to search, so
-    // an empty reply would read as "no suspects" — silence on a storage question is a lie.
+    // Unsupported `nearest` is LOUD here, unlike the preview: this route exists to search.
     const store = this.admin.stores.anchorStore;
     const search = store.nearest;
     if (search === undefined) {
@@ -168,29 +122,17 @@ export class AnchorAdminController {
           + `suspect search needs a store that ranks rows by cosine`,
       );
     }
-    // `.call(store, …)`, not bare `search(...)`: a method pulled off its object loses its
-    // receiver, and every store's search reads its rows through `this` — an unbound call is a
-    // TypeError about `undefined`, not an answer.
+    // `.call(store, …)`: a method pulled off its object loses its receiver, and every store's
+    // search reads its rows through `this`.
     const suspects = await search.call(store, verdict.embedding.vector, {
       limit: assertLimit(query.limit),
     });
     return { verdictId: verdict.id, anchors: suspects.map(toSuspect) };
   }
 
-  /**
-   * Add one hand-curated anchor. The text is embedded FRESH through the wiring's encoder —
-   * the only sanctioned write-path embed outside the cascade — so the row carries the encoder
-   * the corpus scores with and the corpus version the wiring composes to (a different stamp
-   * would hide the row behind a consumer-pinned `anchorFilter`). Pack provenance is the
-   * caller's explicit choice: pass `packId` only for a row that genuinely belongs to a pack
-   * you ship.
-   *
-   * The body's `family` is the caller's declared intent for the cluster; the cascade scores
-   * by `wiring.familyOf`, which answers `out` for any cluster the anchors config does not
-   * list. When the two disagree the reply discloses the runtime's answer as `effectiveFamily`
-   * — the same silent-intent-inversion disclosure the promote route carries. Agreeing replies
-   * keep their exact previous key set (the field is key-absent, never null).
-   */
+  /** Add one hand-curated anchor. Embedded FRESH through the wiring's encoder — the only
+   * sanctioned write-path embed outside the cascade — so the row carries the corpus's encoder
+   * and the wiring's live corpus version. */
   @Post()
   @UsePipes(BODY_PIPE)
   @ApiCreatedResponse({
@@ -208,16 +150,9 @@ export class AnchorAdminController {
     return reply;
   }
 
-  /**
-   * Turn one verdict into one anchor — the loop the whole surface exists for. With a
-   * `verdictId`, the reuse gate decides where the vector comes from; without one, the
-   * utterance is embedded fresh (a boot with no pg can still promote, it just cannot seed
-   * from a verdict).
-   *
-   * The write is live within `modeCacheTtlMs` (~15s); no restart — the cascade's anchors are
-   * TTL-cached runtime state, so a promoted anchor reaches every instance inside the window
-   * the config already runs, and centroids are recomputed on each refresh.
-   */
+  /** Turn one verdict into one anchor — the loop the whole surface exists for. With a
+   * `verdictId` the reuse gate decides where the vector comes from; live within
+   * `modeCacheTtlMs` (~15s), no restart. */
   @Post("promote")
   @ApiOperation({
     description:
@@ -237,9 +172,6 @@ export class AnchorAdminController {
     type: PromoteResult,
   })
   async promote(@Body() body: PromoteBody): Promise<PromoteResult> {
-    // The two paths are kept visibly separate: reuse (a verdict's vector, its stamp) versus
-    // fresh (a new embed call, the wiring encoder's stamp). The verdict is read exactly once,
-    // then handed to the gate.
     const reused =
       body.verdictId === undefined
         ? undefined
@@ -247,14 +179,9 @@ export class AnchorAdminController {
     const embedding: ReusableEmbedding =
       reused ?? (await this.embedFresh(body.utterance, body.modality));
     const source: PromoteSource = reused === undefined ? "fresh-embed" : "verdict-vector";
-    // NO packId/packVersion — ever. A promoted anchor is consumer-local by definition: the
-    // operator curated it, no pack owns it, and a pack re-seed must not sweep it. The reply
-    // picks the row's six readable fields by hand and adds nothing else — no provenance key
-    // can appear here even if the store grows one. ONE conditional key is allowed past that
-    // rule: `effectiveFamily`, when the declared `family` disagrees with what `wiring.familyOf`
-    // scores the cluster by (an unknown cluster scores `out`, so a promote into a NEW cluster
-    // with `family: "in"` fails closed until the anchors config names it). Key-absent when
-    // they agree — an agreeing reply keeps its exact previous key set.
+    // NO packId/packVersion — a promoted anchor is consumer-local, out of every re-seed sweep.
+    // The one conditional key allowed past that rule is `effectiveFamily`, when the declared
+    // `family` disagrees with what `wiring.familyOf` scores; key-absent when they agree.
     const created = await this.upsert(body, embedding);
     const effectiveFamily = this.admin.wiring.familyOf(body.cluster);
     const result: PromoteResult = {
@@ -270,11 +197,8 @@ export class AnchorAdminController {
     return result;
   }
 
-  /**
-   * The dry run for the route above: the verdict's deciding fields, whether its vector would
-   * be reused, the corpus row it lands nearest to, and the pack-source fragment to paste.
-   * Reads only — nothing is written, so the preview is free to abandon.
-   */
+  /** The dry run for `promote`: the verdict's fields, whether its vector would be reused, the
+   * nearest corpus row, and the pack-source fragment to paste. Reads only. */
   @Get("promote-preview")
   @ApiQuery({
     name: "verdictId",
@@ -297,11 +221,8 @@ export class AnchorAdminController {
       embeddingReusable: reused !== undefined,
       packSnippet: "",
     };
-    // The suggestion is best-effort by design: no stored embedding, or a store that cannot
-    // search, simply means there is nothing to suggest — the preview still answers with the
-    // gate's verdict and an empty template. (Only `near`, whose whole job is the search,
-    // treats a missing search as an error.) The receiver rides the call for the same reason
-    // `near` binds it: a pulled-off method is not the store's search anymore.
+    // Best-effort by design: no stored embedding, or a store that cannot search, just means
+    // there is nothing to suggest — only `near` treats a missing search as an error.
     const store = this.admin.stores.anchorStore;
     const search = store.nearest;
     const suggestion =
@@ -316,17 +237,15 @@ export class AnchorAdminController {
       };
     }
     preview.packSnippet = JSON.stringify({
-      // No suggestion → an empty template: the operator fills the cluster from the verdict's
-      // own context, and `out` is the conservative default (a wrong `out` row adds a
-      // look-alike; a wrong `in` row launders a deflection into the in-family).
+      // No suggestion → an empty template; `out` is the conservative default (a wrong `in` row
+      // launders a deflection into the in-family).
       cluster: suggestion?.cluster ?? "",
       family:
         suggestion === undefined
           ? ("out" as const)
           : this.admin.wiring.familyOf(suggestion.cluster),
-      // The nearest row's own utterance — the example this cluster already answers to.
-      // Replace it with the verdict's phrasing when you paste: the ledger carries no raw
-      // text, so the preview cannot quote the verdict itself.
+      // The nearest row's utterance — the ledger carries no raw text, so the preview cannot
+      // quote the verdict itself; replace this when you paste.
       utterances: suggestion === undefined ? [] : [suggestion.utterance],
     });
     return preview;
@@ -346,9 +265,7 @@ export class AnchorAdminController {
       + "lands step.",
     schema: { type: "string" },
   })
-  // The one-key replies carry an inline schema rather than a DTO class: a shape with no
-  // fields beyond a constant boolean earns no exported type, and the document still says
-  // what the wire answers with.
+  // Inline schema, not a DTO: a shape with no fields beyond a constant boolean earns no type.
   @ApiOkResponse({
     description: "The sweep ran. An unknown pack deletes nothing and answers the same.",
     schema: {
@@ -374,9 +291,8 @@ export class AnchorAdminController {
   }
 
   /** Remove one row. An unknown id deletes nothing and throws nothing (the port's own rule). */
-  // DECLARED BEFORE `remove`: Nest matches routes in registration order, and `:id` would
-  // swallow `pack/travel-pack` — deleting an anchor literally named "pack/travel-pack",
-  // i.e. nothing, while the sweep never ran.
+  // Declared BEFORE `remove`: Nest matches routes in registration order, and `:id` would
+  // swallow `pack/travel-pack`.
   @Delete(":id")
   @ApiParam({
     name: "id",
@@ -402,12 +318,7 @@ export class AnchorAdminController {
     return { removed: true };
   }
 
-  // ─── internals ───────────────────────────────────────────────────────────────
-
-  /**
-   * The store's upsert, fed the two things every write route stamps the same way: the
-   * wiring's live corpus version, and the vector+stamp the route above resolved.
-   */
+  /** The store's upsert, stamped with the wiring's live corpus version on every write route. */
   private upsert(
     body: Pick<CreateAnchorBody, "utterance" | "cluster" | "modality" | "packId" | "packVersion">,
     embedding: ReusableEmbedding,
@@ -419,8 +330,7 @@ export class AnchorAdminController {
       vector: embedding.vector,
       corpusVersion: this.admin.wiring.corpusVersion,
       modelVersion: embedding.modelVersion,
-      // provenance rides ONLY on what the caller explicitly declared — the promote route's
-      // PromoteBody has no pack fields at all, so nothing to pass there
+      // provenance rides only on what the caller explicitly declared
       ...(body.packId === undefined ? {} : { packId: body.packId }),
       ...(body.packVersion === undefined ? {} : { packVersion: body.packVersion }),
     });
@@ -434,14 +344,9 @@ export class AnchorAdminController {
     return { vector: embedded.vector, modelVersion: embedded.modelVersion };
   }
 
-  /**
-   * The verdict record for a route that names one — the pg read, plus the not-found ruling:
-   * `getVerdict` answers `undefined` for a miss (an id is a lookup, not a filter), but an
-   * operator route cannot render "nothing" as a verdict, so it becomes a loud error naming
-   * the id. Negative ids reach the read (they simply name no row); non-integers never get
-   * this far (`assertVerdictIdParam` refused them in the query string, the pipe refused them
-   * in the body).
-   */
+  /** The verdict record for a route that names one: `getVerdict` answers `undefined` for a
+   * miss (an id is a lookup, not a filter), and an operator route turns that into a loud
+   * error naming the id — "nothing" is not a verdict. */
   private async readVerdict(id: number, surface: string): Promise<VerdictRecord> {
     const verdict = await getVerdict(this.requirePg(surface), id);
     if (verdict === undefined) {
@@ -453,15 +358,9 @@ export class AnchorAdminController {
     return verdict;
   }
 
-  /**
-   * **The reuse gate.** The verdict's stored vector may seed the anchor only when the row
-   * names its encoder — `embedModel` non-null is THE provenance authority (`embedding` can be
-   * present with a NULL stamp: the pre-plan-9 row, or a version-less embed — and a vector
-   * nobody will name must not be written into a corpus that pins one) — AND the corpus is
-   * either empty (nothing to mismatch against) or single-stamped with exactly that encoder
-   * (one embedding space, so the reused vector scores against its own kind). Anything else,
-   * re-embed: a second embed call is cheaper than a corpus that silently mixes two spaces.
-   */
+  /** The reuse gate: the stored vector may seed the anchor only when the row names its encoder
+   * (`embedModel` non-null is THE provenance authority) and the corpus is empty or single-stamped
+   * with exactly that encoder — one embedding space. Anything else, re-embed. */
   private async reusable(
     verdict: VerdictRecord,
     surface: string,
@@ -475,27 +374,19 @@ export class AnchorAdminController {
     return singleStamped ? { vector: verdict.embedding.vector, modelVersion: stamp } : undefined;
   }
 
-  /**
-   * The pg/no-pg ruling at the route boundary: `pgDeps` is key-absent on a memory boot, and a
-   * surface that cannot answer without it says so loudly — never an empty reply that reads as
-   * "no such verdict" or "no suspects".
-   */
+  /** The pg/no-pg ruling at the route boundary — loud, never an empty reply. */
   private requirePg(surface: string): PgDeps {
     if (this.admin.pgDeps === undefined) throw new AdminRequiresPgError(surface);
     return this.admin.pgDeps;
   }
 }
 
-// ─── module-level helpers (never a class member: TypeScript emits a private method into the
-// package's .d.ts as a name-only `private x;` — the signature goes nowhere — and a
-// non-exported MODULE-level function is elided from the emit entirely. That elision is what
-// keeps pg-typed helpers out of a .d.ts this package's dependency list has to resolve. These
-// also move no state: pure row-shaped projections.) ───
+// Module-level helpers, never class members: TypeScript emits a private method into the .d.ts
+// as a name-only `private x;`, and a non-exported module-level function is elided from the
+// emit — which is what keeps pg-typed helpers out of a .d.ts this package has to resolve.
 
-/** The explicit pick: the corpus's seven readable fields, never the vector, never a spread.
- * The parameter is the DTO shape, not core's `AnchorRow` — the STORE's row satisfies it
- * structurally (it carries every key named here, plus the `vector` this pick deliberately
- * drops), and core is a package this one does not depend on, so its type is not imported. */
+/** The explicit pick: the readable fields, never the vector, never a spread. The parameter is
+ * the DTO shape, which the store's row satisfies structurally — core's type is not imported. */
 function toAnchorRow(row: AnchorRowDto): AnchorRowDto {
   const dto: AnchorRowDto = {
     id: row.id,
@@ -510,12 +401,8 @@ function toAnchorRow(row: AnchorRowDto): AnchorRowDto {
   return dto;
 }
 
-/**
- * The suspect's reply: the row's readable fields written key by key onto `SuspectAnchorDto`,
- * plus the one field the search adds. Same no-spread rule as every reply above — a spread of
- * the store row would carry the vector, and a spread of the DTO would leave the reply's key
- * set at the mercy of whatever `AnchorRowDto` grows next.
- */
+/** The suspect's reply: the row's readable fields key by key, plus `similarity` — same
+ * no-spread rule as every reply above. */
 function toSuspect(row: AnchorRowDto & { similarity: number }): SuspectAnchorDto {
   const suspect: SuspectAnchorDto = {
     id: row.id,
@@ -543,11 +430,8 @@ function toVerdictSummary(verdict: VerdictRecord): VerdictSummary {
   return summary;
 }
 
-/**
- * The list route's modality filter. Absent is today's corpus (`text`); present-but-unknown is
- * a caller bug refused here rather than a silently empty list — `load` would filter by a
- * modality nothing was ever written under, and the operator would read that as "no rows".
- */
+/** Absent means today's corpus (`text`); unknown is a caller bug, refused rather than returned
+ * as a silently empty list. */
 function assertModality(raw: string | undefined): (typeof MODALITIES)[number] {
   if (raw === undefined) return "text";
   if (!(MODALITIES as readonly string[]).includes(raw)) {
@@ -558,11 +442,8 @@ function assertModality(raw: string | undefined): (typeof MODALITIES)[number] {
   return raw as (typeof MODALITIES)[number];
 }
 
-/**
- * The suspect search's verdict id, parsed from the query string. Everything that cannot be a
- * row id is refused in this process with a message that names the parameter — a value that
- * would die inside pg must not arrive mislabeled as a pg failure.
- */
+/** The query-string verdict id; a value that would die inside pg must not arrive mislabeled
+ * as a pg failure. */
 function assertVerdictIdParam(raw: string | undefined, surface: string): number {
   if (raw === undefined || raw === "") {
     throw new Error(`asguard: ${surface} needs a ?verdictId= — the verdict row to read`);
@@ -574,11 +455,7 @@ function assertVerdictIdParam(raw: string | undefined, surface: string): number 
   return id;
 }
 
-/**
- * The suspect search's truncation. Absent leaves the PORT's own default (5) in charge — the
- * route does not restate a default the port already documents. Present-but-not-a-count is a
- * caller bug, refused here for the same reason the id is.
- */
+/** Absent leaves the port's own default (5); a non-count is a caller bug, refused here. */
 function assertLimit(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
   const limit = Number(raw);

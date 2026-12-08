@@ -1,25 +1,6 @@
-// The ledger read surface: `ledgerStats` (the three operational buckets + byLeg),
-// `recentVerdicts` (the newest-first feed), `getVerdict` (one full row by id — the promote
-// flow's SOURCE), and `corpusModelVersions` (the anchor corpus's distinct encoder stamps —
-// its VALIDATION target). All are PURE READS over the frozen tables — no DDL, no write
-// path — and all carry the read-side privacy rule: the SELECT column lists and the returned
-// shapes name no raw text.
-//
-// Rows enter through the real Task 8 sink, so every case exercises the write path a
-// consumer actually has — the same discipline as the retention suite. Isolation is the
-// sink suite's discipline too: TRUNCATE per case, agents namespaced under ledger-read/*
-// so nothing depends on vitest's execution order.
-//
-// The load-bearing case is the first one: a shadow session's ledger holds rows whose
-// LITERAL action is always `allow` (shadow never writes a deflection), so a literal-action
-// bucketing reads `allowed: 3, deflected: 0` on that seed. The buckets are therefore pinned
-// on the effective action — `COALESCE(original_action, action)`, ruling 3 — and the seed is
-// built so a wrong implementation fails loudly rather than coincidentally passing.
-//
-// The argument-validation cases live in a plain `describe`, deliberately outside
-// `describePg`: the schema and limit guards must throw before the pool is touched, so these
-// need no database at all — and keeping them un-gated means the guards hold even in a suite
-// run with no pg configured.
+// The ledger read surface. Rows enter through the real sink, TRUNCATEd per case; the first
+// case pins the buckets on the EFFECTIVE action — `COALESCE(original_action, action)` — since
+// a shadow ledger is literally all `allow`. Validation guards run un-gated, no database needed.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import type { PgDeps } from "../src/create-pg-stores";
@@ -56,11 +37,9 @@ function pause(ms: number): Promise<void> {
 }
 
 /**
- * The verdict-embedding fixture: 768 dims (the `vector(768)` column's pin), with components
- * chosen to survive the column's float4 storage tightly — 1 and 0.5 are exactly
- * representable, and 0.123456 stores as its nearest float32 whose shortest round-trippable
- * text parses back within float32 epsilon. The column pins dimension, not unit length (the
- * unit pin belongs to the anchors corpus), so this vector need not be normalized.
+ * 768 dims; components chosen to survive float4 storage tightly — 1 and 0.5 are exact,
+ * 0.123456 parses back within float32 epsilon. The column pins dimension, not unit length
+ * (the unit pin belongs to the anchors corpus), so this vector need not be normalized.
  */
 function verdictVector(): Float32Array {
   const vector = new Float32Array(768);
@@ -77,20 +56,15 @@ function unitVector768(): Float32Array {
   return vector;
 }
 
-/**
- * The exact key set of a `VerdictRecord` — the ten `LedgerRow` fields plus the five extras
- * the row alone knows. Pinned in both shapes (full and hole-ridden) because the record must
- * never grow a key the row did not earn, nor lose one for a row with NULLs.
- */
+/** The exact key set of a `VerdictRecord` — ten `LedgerRow` fields plus five row-only extras. */
 const RECORD_KEYS = [
   "action", "agent", "decisionsP", "embedBand", "embedModel", "embedding", "flagged",
   "id", "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "ts",
 ].sort();
 
 /**
- * The id pg minted for a seeded row. The sink resolves without returning it, so the lookup
- * goes through a bare SELECT — and surfaces the fact the mapping relies on: node-postgres
- * hands a bigint column back as text, and the read is what widens it to a JS number.
+ * The id pg minted for a seeded row, via a bare SELECT — which surfaces what the mapping
+ * relies on: node-postgres returns bigint as text, and the read widens it to a number.
  */
 async function idByAgent(pool: Pool, agent: string, schema?: string): Promise<number> {
   const table = schema ? `"${schema}".asguard_verdicts` : `"asguard".asguard_verdicts`;
@@ -101,9 +75,8 @@ async function idByAgent(pool: Pool, agent: string, schema?: string): Promise<nu
 }
 
 /**
- * Seed one anchor through the REAL store — `corpusModelVersions` reads a table only the
- * anchor store writes, so the stamps it returns are stamps a caller actually upserted.
- * Explicit ids keep the rows distinct without leaning on the store's mint counter.
+ * Seed one anchor through the REAL store, so the stamps `corpusModelVersions` returns are
+ * ones a caller actually upserted; explicit ids keep rows off the mint counter.
  */
 async function seedAnchor(
   pool: Pool,
@@ -143,8 +116,6 @@ describePg("ledger read surface", () => {
     pool = new Pool({ connectionString: PG_URL as string, statement_timeout: 5000 });
     const status = await provisionVerdicts(pool);
     if (!status.ok) throw new Error(`provisioning failed: ${status.error}`);
-    // The corpus read joins the suite, so the anchors table is provisioned alongside the
-    // ledger — both schemas, idempotently, the same discipline as the verdicts above.
     const anchors = await provisionAnchors(pool);
     if (!anchors.ok) throw new Error(`anchors provisioning failed: ${anchors.error}`);
     const custom = await provisionVerdicts(pool, CUSTOM_SCHEMA);
@@ -156,16 +127,12 @@ describePg("ledger read surface", () => {
   });
 
   afterAll(async () => {
-    // The custom schema belongs to this suite and this suite only — it is provisioned in
-    // beforeAll and dropped here, so the shared test database never keeps a second copy of
-    // the ledger lying around between runs.
+    // The custom schema belongs to this suite — provisioned in beforeAll, dropped here.
     await pool.query(`DROP SCHEMA IF EXISTS "${CUSTOM_SCHEMA}" CASCADE`).catch(() => {});
     await pool.end();
   });
 
-  // Fresh state per case, in BOTH schemas the suite reads — the custom-schema case writes to
-  // its own tables, and a case that counts must never inherit another case's rows. The
-  // anchors corpus joins the truncate now that a read counts its stamps.
+  // Fresh state per case, in BOTH schemas — a case that counts must never inherit rows.
   beforeEach(async () => {
     await pool.query(
       `TRUNCATE "asguard".asguard_verdicts, "${CUSTOM_SCHEMA}".asguard_verdicts,` +
@@ -174,10 +141,8 @@ describePg("ledger read surface", () => {
   });
 
   it("a shadow session reads shadow-correct buckets — total 3, allowed 2, deflected 1, ambiguous 1", async () => {
-    // Every row below carries literal action `allow`: that is what shadow actually writes
-    // (the deflection survives only as original_action). The one would-have-redirect carries
-    // embed_band `ambiguous`. If the buckets read the literal column, this seed reports
-    // allowed 3 / deflected 0 — which is exactly the lie ruling 3 forbids.
+    // Every row carries literal action `allow` — what shadow actually writes; the deflection
+    // survives only as original_action. Literal bucketing would read allowed 3 / deflected 0.
     await seed(pool, {
       leg: "embed-text",
       flagged: true,
@@ -200,9 +165,7 @@ describePg("ledger read surface", () => {
   });
 
   it("literal deflections bucket under redirect, and block counts as deflected too", async () => {
-    // The enforce-posture rows the shadow case deliberately leaves out: a redirect and a
-    // block that were never rewritten (original_action NULL — the column is the shadow
-    // artifact), plus the same shadow shape for comparison.
+    // Enforce-posture rows: never rewritten (original_action NULL), plus one shadow shape.
     await seed(pool, { action: "allow", leg: "orchestrator", agent: "ledger-read/literal-allow" });
     await seed(pool, {
       action: "redirect",
@@ -283,15 +246,13 @@ describePg("ledger read surface", () => {
 
     const rows = await recentVerdicts({ pool });
 
-    // Newest first, no argument: the only order the feed promises.
     expect(rows.map((row) => row.agent)).toEqual([
       "ledger-read/newest",
       "ledger-read/middle",
       "ledger-read/oldest",
     ]);
 
-    // The shadow row buckets (and reports) its ORIGINAL intent, and carries the artifact column
-    // alongside it; the literal rows carry a null original.
+    // The shadow row reports its original intent; the literal rows carry a null original.
     const newest = rows[0]!;
     expect(newest.action).toBe("redirect"); // effective — the literal column said allow
     expect(newest.originalAction).toBe("redirect");
@@ -313,10 +274,8 @@ describePg("ledger read surface", () => {
     expect(oldest.embedBand).toBeNull();
     expect(oldest.decisionsP).toBeNull();
 
-    // The privacy pin, by shape: every returned row carries EXACTLY these ten fields and
-    // nothing else — a `content`/`text`/`utterance`/`message` key (or any other stowaway)
-    // fails this list, because the ledger has nowhere for a user's words and the read
-    // surface must not invent one.
+    // Privacy pin, by shape: exactly these ten fields — any stowaway key (`content`,
+    // `utterance`, …) fails, because the ledger has nowhere for a user's words.
     const expectedKeys = [
       "action", "agent", "decisionsP", "embedBand", "flagged",
       "identityKey", "latencyMs", "leg", "originalAction", "ts",
@@ -357,8 +316,7 @@ describePg("ledger read surface", () => {
     const record = await getVerdict({ pool }, await idByAgent(pool, "ledger-read/by-id-embedded"));
     expect(record).toBeDefined();
 
-    // The ten LedgerRow fields, carrying the SAME semantics the feed promises — the shadow
-    // row reports its original intent as the effective action, exactly as recentVerdicts does.
+    // The ten `LedgerRow` fields, carrying the same semantics the feed promises.
     expect(record!.ts).toBeInstanceOf(Date);
     expect(record!.agent).toBe("ledger-read/by-id-embedded");
     expect(record!.identityKey).toBe("ledger-read/identity");
@@ -370,13 +328,12 @@ describePg("ledger read surface", () => {
     expect(record!.decisionsP).toBeCloseTo(0.63, 5);
     expect(record!.latencyMs).toBe(12);
 
-    // The id pg minted, and the extras only the row knows.
     expect(record!.id).toBeGreaterThan(0);
-    expect(record!.embedModel).toBe("ledger-read-m1"); // the stamp, round-tripped beside its vector
+    expect(record!.embedModel).toBe("ledger-read-m1");
     expect(record!.lang).toBe("en");
     expect(record!.messageId).toBe("m-9");
 
-    // The vector, round-tripped: pgvector stores float4, so the comparison is within tolerance.
+    // pgvector stores float4 — compared within tolerance.
     expect(record!.embedding).toBeDefined();
     expect(record!.embedding!.vector).toBeInstanceOf(Float32Array);
     expect(record!.embedding!.vector).toHaveLength(768);
@@ -385,8 +342,7 @@ describePg("ledger read surface", () => {
     expect(record!.embedding!.vector[767]).toBeCloseTo(0.5, 6);
     expect(record!.embedding!.modelVersion).toBe("ledger-read-m1");
 
-    // The shape pin, at record granularity: exactly the ten feed fields plus the five extras,
-    // nothing else leaking out of the row (the privacy rule's shape half, extended).
+    // The shape pin: exactly the ten feed fields plus the five extras.
     expect(Object.keys(record!).sort()).toEqual(RECORD_KEYS);
   });
 
@@ -401,8 +357,7 @@ describePg("ledger read surface", () => {
     expect(record!.messageId).toBeNull();
     expect(record!.originalAction).toBeNull();
 
-    // The shape never grows or shrinks with a row's contents: a hole-ridden record has the
-    // exact key set of the full one, so a consumer can read any field off any record.
+    // The key set never grows or shrinks with a row's contents.
     expect(Object.keys(record!).sort()).toEqual(RECORD_KEYS);
   });
 
@@ -416,10 +371,8 @@ describePg("ledger read surface", () => {
   });
 
   it("a NULL embed_model beside a non-NULL vector — the pre-plan-9 row — keeps its embedding but carries no stamp", async () => {
-    // The sink's own fail-safe is the in-band way to reach the column state the additive
-    // ALTER leaves behind: `modelVersion ?? null` on the with-embedding shape stamps NULL
-    // when the input names no encoder. The column state is IDENTICAL to a pre-plan-9 row's,
-    // and the read cannot (and must not) tell the two origins apart.
+    // The sink's fail-safe reaches the column state the additive ALTER leaves: a version-less
+    // input stamps NULL — the column state of a pre-plan-9 row, indistinguishable to the read.
     await createPgVerdictSink(pool).write(
       minimalVerdict({
         embedding: { vector: verdictVector(), modelVersion: undefined as unknown as string },
@@ -429,12 +382,9 @@ describePg("ledger read surface", () => {
 
     const record = await getVerdict({ pool }, await idByAgent(pool, "ledger-read/by-id-unstamped"));
 
-    // DOCUMENTED CHOICE: `embedding` is present IFF the vector column is non-NULL — the
-    // pre-plan-9 vector is real stored data and stays readable (the suspect search still
-    // runs on it) — but `modelVersion` is ABSENT inside it, because an unnamed encoder is
-    // not a name and inventing one would forge provenance. `embedModel` stays null on the
-    // record, and THAT field is what the promote gate reads: provenance unknown → refuse
-    // reuse, regardless of a vector being present.
+    // DOCUMENTED CHOICE: `embedding` is present iff the vector is non-NULL (the suspect
+    // search still runs on it), but `modelVersion` is absent — inventing an encoder would
+    // forge provenance. `embedModel` stays null, and THAT is what the promote gate reads.
     expect(record).toBeDefined();
     expect(record!.embedModel).toBeNull();
     expect(record!.embedding).toBeDefined();
@@ -444,8 +394,7 @@ describePg("ledger read surface", () => {
   });
 
   it("corpusModelVersions reads the anchors' DISTINCT stamps — deduped, and empty when the corpus is", async () => {
-    // The truncated corpus first: an empty store is the gate's safe half — reuse is allowed
-    // onto an empty corpus whatever the verdict's stamp — and the read's answer to it is [].
+    // An empty corpus is the gate's safe half — reuse needs no match — and reads [].
     expect(await corpusModelVersions({ pool })).toEqual([]);
 
     await seedAnchor(pool, { id: "ledger-read/anchor/a1", modelVersion: "ledger-read-cm/m2" });
@@ -453,9 +402,8 @@ describePg("ledger read surface", () => {
     await seedAnchor(pool, { id: "ledger-read/anchor/a3", modelVersion: "ledger-read-cm/m2" });
 
     const versions = await corpusModelVersions({ pool });
-    // Three rows, two distinct stamps — deduped by the statement, not by the caller. Compared
-    // SORTED because the read deliberately promises no order (no ORDER BY: promising one
-    // would be promising pg's whim).
+    // Three rows, two stamps — deduped by the statement. Compared SORTED: the read promises
+    // no order (no ORDER BY — promising one would be promising pg's whim).
     expect([...versions].sort()).toEqual(["ledger-read-cm/m1", "ledger-read-cm/m2"]);
   });
 
@@ -476,8 +424,7 @@ describePg("ledger read surface", () => {
       "ledger-read/custom-1",
     ]);
 
-    // The default ledger was truncated for this case and this case wrote nothing to it: the
-    // numbers above came from the custom schema, not from a table that happens to share a name.
+    // The default ledger is empty here: the numbers came from the custom schema.
     expect((await ledgerStats({ pool })).total).toBe(0);
   });
 
@@ -510,8 +457,7 @@ describePg("ledger read surface", () => {
     expect(await corpusModelVersions({ pool }, { schema: CUSTOM_SCHEMA })).toEqual([
       "ledger-read-cm/custom",
     ]);
-    // Both custom answers came from the custom schema: the default tables were truncated for
-    // this case and this case wrote nothing to them.
+    // The default tables are empty here: both answers came from the custom schema.
     expect(await corpusModelVersions({ pool })).toEqual([]);
   });
 
@@ -538,8 +484,7 @@ describePg("ledger read surface", () => {
   });
 
   it("a pool that cannot answer rejects PG_UNREACHABLE with the original error as cause", async () => {
-    // Nothing listens here, so all four reads fail at connect time — the store-path error
-    // contract, same as every other path in this package.
+    // Nothing listens here: all four reads fail at connect time.
     const dead = new Pool({
       connectionString: "postgres://postgres:asguard@127.0.0.1:5999/postgres",
       connectionTimeoutMillis: 1000,
@@ -563,11 +508,9 @@ describePg("ledger read surface", () => {
 });
 
 /**
- * The caller-config guards, un-gated: every read must refuse a bad schema (and a bad limit,
- * a bad verdict id) BEFORE the pool is touched — no connection is opened, nothing is
- * queried — and refuse it as a plain `Error`, never an `AsguardPgError` (the five-code
- * taxonomy describes transport failures, and these never reached Postgres). The poisoned
- * pool fails the case loudly if a guard ever grows a connection attempt.
+ * The caller-config guards, un-gated: they must refuse before the pool is touched, as a
+ * plain `Error` — the five-code taxonomy describes transport failures, and these never
+ * reached Postgres. The poisoned pool fails the case if a guard grows a connection attempt.
  */
 describe("ledger read argument validation", () => {
   it("a non-identifier schema throws before any pool access — on all four reads", async () => {
@@ -604,9 +547,8 @@ describe("ledger read argument validation", () => {
   });
 
   it("a negative verdict id is NOT a guard refusal — it names no row and reads undefined", async () => {
-    // The guard is on the value's TYPE, never on whether a row exists (the same ruling as
-    // limit 0): -1 is a legal integer that simply matches nothing, so it passes the guard and
-    // rides to pg — one round trip from the poisoned pool is the proof it was not refused.
+    // The guard is on the value's TYPE, not on whether a row exists (same ruling as limit 0):
+    // -1 rides to pg — one round trip is the proof it was not refused.
     const { deps, attempts } = poisonedPool();
     await getVerdict(deps, -1).catch(() => "the poisoned pool rejects the query");
     expect(attempts()).toBe(1);
@@ -628,8 +570,7 @@ describe("ledger read argument validation", () => {
 
   it("limit 0 is a legal argument — a guard on the value, not on emptiness", async () => {
     const { deps, attempts } = poisonedPool();
-    // The guard admits 0 (an empty feed is a coherent answer); the poisoned pool still proves
-    // no connection was opened here — this case is about admission, not about rows.
+    // The guard admits 0 — an empty feed is a coherent answer; this case is about admission.
     await recentVerdicts(deps, { limit: 0 }).catch(() => "the poisoned pool rejects the query");
     expect(attempts()).toBe(1);
   });

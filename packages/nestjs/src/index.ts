@@ -1,8 +1,7 @@
-// The package's public surface: the module, the injectable service, the opt-in operator
-// controller, the refusal copy, the three tokens.
+// The package's public surface: the module, the injectable service, the operator controllers,
+// the DTOs Swagger documents, the refusal copy, the tokens.
 export { ASGUARD_ADMIN, ASGUARD_OPTIONS, ASGUARD_WIRING } from "./tokens";
-// The admin surface's one normalized context: what the resource controllers inject, plus the
-// typed error a pg-only surface throws on a boot without pg.
+// The admin surface's normalized context, plus the error a pg-only surface throws.
 export {
   adminContextProvider,
   AdminRequiresPgError,
@@ -14,12 +13,11 @@ export {
   DEFAULT_BLOCK_COPY,
   type AgentStatus,
 } from "./service";
-// The admin surface's DTO classes: bodies the ValidationPipe validates and replies Swagger
-// documents. Classes, not interfaces — they have to exist at runtime for both to read.
+// DTO classes — bodies the ValidationPipe validates and replies Swagger documents. Classes,
+// not interfaces: they have to exist at runtime for both to read.
 export { CheckBody, CheckResult, SetModeBody, ModeFlip, ModeFlipResponse } from "./admin-dto";
-// The anchor corpus's DTOs — the bodies the anchor routes validate and the row/reply shapes
-// they answer with (`SuspectAnchorDto`, `VerdictSummary` and `AnchorSuggestion` ride inside
-// `SuspectsResult`/`PromotePreview`, exported so a consumer can name the parts too).
+// The anchor corpus's DTOs (`SuspectAnchorDto`, `VerdictSummary` and `AnchorSuggestion` ride
+// inside `SuspectsResult`/`PromotePreview`, exported so a consumer can name the parts too).
 export {
   AnchorListResult,
   AnchorRowDto,
@@ -33,13 +31,11 @@ export {
   AnchorSuggestion,
 } from "./admin-dto";
 // Not registered by AsguardModule — the consumer adds them to their own `controllers` array,
-// behind their own auth. The bundle is the four together; the document below is what they
-// answer, built by reflecting the same classes (no Nest boot, no stores).
+// behind their own auth.
 export { GuardAdminController } from "./admin-controller";
 export { GUARD_ADMIN_CONTROLLERS, buildAsguardOpenAPIDocument } from "./openapi";
 export { AnchorAdminController } from "./anchor-admin-controller";
-// The drift ledger's operator surface — memory-store-native, works on every boot — and the
-// pg ledger's read-only observability surface, plus the reply DTOs Swagger documents.
+// The drift surface (memory-store-native, works on every boot) and the pg observability surface.
 export { DriftAdminController } from "./drift-admin-controller";
 export { ObservabilityAdminController } from "./observability-admin-controller";
 export {
@@ -51,6 +47,5 @@ export {
   VerdictsResult,
 } from "./admin-dto";
 export { AsguardModule, type AsguardModuleOptions } from "./module";
-// The package's own version — the number `buildAsguardOpenAPIDocument` stamps as info.version,
-// pinned to package.json by a test (see version.ts).
+// The number `buildAsguardOpenAPIDocument` stamps as info.version, pinned to package.json by a test.
 export { ASGUARD_NESTJS_VERSION } from "./version";

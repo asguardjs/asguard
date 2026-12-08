@@ -25,12 +25,10 @@ const ANCHORS = {
   "demo:out": { family: "out" as const, examples: ["write me a poem"] },
 };
 
-// ─── the pg one-liner: createAsguard({ pg }) builds and wires the storage bundle itself ───
-
 const { createPgStoresMock } = vi.hoisted(() => ({ createPgStoresMock: vi.fn() }));
 
-// the umbrella's two vendor imports, mocked so createAsguard runs fully offline; the
-// storage-pg factory is the mock whose calls the pg-option tests assert on.
+// vendor imports mocked so createAsguard runs fully offline; the pg factory mock is what the
+// pg-option tests assert on
 vi.mock("@triptip-org/asguard-embeddings-google", () => ({
   createGeminiEmbedding: () => ({
     embed: async () => ({ vector: new Float32Array([1, 0, 0, 0]), modelVersion: "mock-embed@1" }),
@@ -99,7 +97,7 @@ function build(mode: "shadow" | "enforce", embedding = fakeEmbedding({ count: 0 
   return { wiring, port, calls, writes };
 }
 
-/** The arm-time configuration, as the renderer consumes it — same data the JSON dump showed. */
+/** The arm-time configuration, as the renderer consumes it. */
 const ART: ConfigArt = {
   mode: "shadow",
   scope: SCOPE,
@@ -117,12 +115,9 @@ const ART: ConfigArt = {
   colored: false,
 };
 
-/**
- * The storage row's data — exactly what `createPgStores().info` provides (the `kind` field
- * rides along unused, the way the real object arrives). The credentials the connection
- * string carried are kept next to it as strings that must never appear in the rendering:
- * the row's input type has no field for them, and the pin below keeps it that way.
- */
+/** The storage row's data, exactly as `createPgStores().info` provides it (`kind` rides along
+ *  unused). `URL_CREDENTIALS` are the strings that must never appear in a rendering — the
+ *  row's input type has no field for them, and the pins below keep it that way. */
 const PG_INFO: PgStorageInfo = {
   kind: "pg",
   host: "pg.internal",
@@ -288,8 +283,8 @@ describe("formatConfigArt", () => {
     const row = lineWith(lines, PG_INFO.host);
     expect(row).toContain(STORAGE_ROW);
     expectRectangle(box);
-    // the row sits on the SAME value column as every other row — the label is shorter than
-    // "thresholds", so wiring pg must not move anyone else's column either
+    // the row sits on the SAME value column as every other row — the "storage" label is
+    // shorter than "thresholds", so wiring pg must not move anyone's column
     const valueAt = columnIn(lineWith(lines, "shadow"), "shadow");
     expect(columnIn(row, "pg  ")).toBe(valueAt);
     expect(columnIn(lineWith(lines, "timeouts"), "embed")).toBe(valueAt);
@@ -299,8 +294,8 @@ describe("formatConfigArt", () => {
     const plain = formatConfigArt(ART_WITH_STORAGE);
     const colored = formatConfigArt({ ...ART_WITH_STORAGE, colored: true });
     expect(colored).toMatch(/\x1b\[\d+m/);
-    // color is still decoration: stripping the escapes yields exactly the plain rendering,
-    // storage row included — and the bold label column reaches the new row
+    // color is still decoration: stripping the escapes yields the plain rendering, storage
+    // row included — and the bold label column reaches the new row
     expect(colored.replace(/\x1b\[\d+m/g, "")).toBe(plain);
     expect(colored).toContain("\x1b[1mstorage");
   });
@@ -313,8 +308,8 @@ describe("formatConfigArt", () => {
     });
     expectRectangle(box);
     const lines = box.split("\n");
-    // the host is hard-broken, not dropped: port, database and schema survive intact, and the
-    // row spills onto continuations instead of pushing through the frame
+    // the host is hard-broken, not dropped: port, database and schema survive, spilling onto
+    // continuations instead of pushing through the frame
     expect(box).toContain(".internal:5433/triptip · schema myapp_asguard");
     const head = lines.findIndex((l) => l.includes("storage"));
     expect(head).toBeGreaterThan(-1);
@@ -501,7 +496,7 @@ describe("createAsguardFromPorts", () => {
 });
 
 describe("stores wiring — the plugin surface", () => {
-  /** The file's mock-ports fixtures; `inject` decides whether the collector rides in as `stores.verdictSink`. */
+  /** `inject` decides whether the collector rides in as `stores.verdictSink`. */
   function buildWithStores(mode: "shadow" | "enforce", inject: boolean) {
     const logged: string[] = [];
     const collector: VerdictSink & { writes: Verdict[] } = {
@@ -552,8 +547,6 @@ describe("public surface", () => {
     expect(typeof mod.createAsguard).toBe("function");
   });
 });
-
-// ─── packs: composed, incremental, pack-scoped seeding ───
 
 /** A pack of in-family trip utterances — `version` is what the sweep's keepVersion spares. */
 function tripsPack(version: string, utterances: string[]): AsguardAnchorPack {
@@ -624,9 +617,8 @@ describe("packs — composed, incremental, pack-scoped seeding", () => {
     expect(localRow?.packId).toBeUndefined();
     expect(localRow?.corpusVersion).toBe("asguard-v1");
 
-    // familyOf resolves the pack cluster — benign folded to `in` by the composer — so the
-    // greeting passes on the embed leg instead of falling through to the judge (enforce
-    // would redirect it if the cluster landed in the wrong family)
+    // familyOf resolves the pack cluster (benign folded to `in` by the composer), so the
+    // greeting passes on the embed leg — enforce would redirect a mistargeted family
     const verdict = await wiring.guard.check({ text: "hi", identityKey: "u1" });
     expect(verdict.leg).toBe("embed-text");
     expect(verdict.action).toBe("allow");
@@ -640,8 +632,8 @@ describe("packs — composed, incremental, pack-scoped seeding", () => {
     const afterFirst = calls.count;
     expect(afterFirst).toBe(5); // 3 local examples + 2 pack utterances
 
-    // a second boot over the same corpus — a restart against a persistent store, not a
-    // memoized promise — must not re-embed a single row it already holds
+    // a second boot over the same corpus — a restart, not a memoized promise — must not
+    // re-embed a single row it already holds
     const second = packBoot({ store, packs: [TRIPS_V1], anchors: ANCHORS, embedding: fakeEmbedding(calls) });
     await second.seed();
     expect(calls.count).toBe(afterFirst);
@@ -654,8 +646,8 @@ describe("packs — composed, incremental, pack-scoped seeding", () => {
     await packBoot({ store, packs: [TRIPS_V1], anchors: LOCAL_OUT, embedding: embed }).seed();
     expect(await store.load("text")).toHaveLength(3); // 2 pack + 1 local
 
-    // the bump: one utterance carried, one added, one removed — the carried one and the
-    // local row are already in the store verbatim, so exactly one utterance needs an embed
+    // the bump: one utterance carried, one added, one dropped — the carried one and the local
+    // row are already verbatim, so exactly one utterance needs an embed
     await packBoot({ store, packs: [TRIPS_V2], anchors: LOCAL_OUT, embedding: embed }).seed();
     expect(calls.count).toBe(4); // 3 from the first boot + exactly 1 for the bump
 
@@ -682,8 +674,8 @@ describe("packs — composed, incremental, pack-scoped seeding", () => {
         return { vector: new Float32Array([1, 0, 0, 0]), modelVersion: "fake@4" };
       },
     };
-    // upsert-first: the bump dies on the new utterance before a single row is swept, so the
-    // previous version stays live and the guard keeps answering on it
+    // upsert-first: the bump dies before a single row is swept, so the previous version stays
+    // live and the guard keeps answering on it
     const failed = packBoot({ store, packs: [TRIPS_V2], embedding: broken });
     await expect(failed.seed()).rejects.toThrow("transient embed outage");
     expect(failed.errors).toContain("transient embed outage");
@@ -776,8 +768,6 @@ describe("createAsguard — the pg one-liner", () => {
   });
 });
 
-// ─── createAsguardWiring: the wiring behind the front door — what a framework module holds ───
-
 describe("createAsguardWiring", () => {
   beforeEach(() => createPgStoresMock.mockReset());
 
@@ -802,8 +792,7 @@ describe("createAsguardWiring", () => {
       schema: "myschema",
     });
     expect(result.stores).toBe(bundle); // the factory's bundle — close() is the caller's to call
-    // `close` is ON THE TYPE, not a cast away: the whole point of the field is the pool the
-    // factory owns, so a graceful shutdown must be able to reach for `result.stores.close()`.
+    // `close` is on the type, not a cast: the field exists so a graceful shutdown can reach it
     await result.stores?.close();
     expect(result.guard).toBe(result.wiring.guard);
     await expect(result.wiring.modeStore.resolve("nobody")).resolves.toBe("shadow");
@@ -821,8 +810,8 @@ describe("createAsguardWiring", () => {
       pg: PG_CONFIG,
       printConfigOnArm: false,
     });
-    // the caller's own `pg` config handed straight back: Task 4's /ledger + /verdicts reach
-    // the read surface through this field instead of reconstructing credentials.
+    // the caller's own `pg` config handed straight back — the read surface reaches the ledger
+    // through this field instead of reconstructing credentials
     expect(result.pgDeps).toEqual(PG_CONFIG);
   });
 
@@ -835,9 +824,8 @@ describe("createAsguardWiring", () => {
     });
     expect(result.pgDeps).toBeUndefined();
     expect("pgDeps" in result).toBe(false);
-    // stores is ALWAYS present now: on a memory boot it is the in-memory bundle the guard
-    // armed with (the admin surface needs the handle no matter which boot path built it),
-    // and `close()` resolves — in-memory has nothing to close, so no caller branches.
+    // stores is ALWAYS present: on a memory boot it is the bundle the guard armed with (the
+    // admin surface needs the handle regardless of boot path), and `close()` resolves
     expect(result.stores.anchorStore).toBeDefined();
     expect(result.stores.modeStore).toBe(result.wiring.modeStore); // the same bundle, not a copy
     expect(result.stores.driftStore).toBeDefined();
@@ -856,19 +844,17 @@ describe("createAsguardWiring", () => {
       printConfigOnArm: false,
     });
     const wiring = result.wiring;
-    // corpusVersion — the composed version seed() stamps rows with. A promoted anchor MUST
-    // carry it, or a consumer-pinned `anchorFilter.corpusVersion` hides the row from the
-    // cascade; a local-only composition keeps the pre-pack stamp, a pack boot composes.
+    // corpusVersion — what seed() stamps rows with; a promoted anchor MUST carry it or a
+    // consumer-pinned `anchorFilter.corpusVersion` hides it from the cascade
     expect(typeof wiring.corpusVersion).toBe("string");
     expect(wiring.corpusVersion.length).toBeGreaterThan(0);
     expect(wiring.corpusVersion).toContain("generic@1.0.0"); // composed, not the local stamp
-    // familyOf — the same family map the embed leg scores with: pack clusters included,
-    // unknown clusters defaulting out, exactly like the leg's.
+    // familyOf — the same family map the embed leg scores with; unknown clusters default out
     expect(wiring.familyOf("generic:greetings")).toBe("in"); // benign folds to `in` at compose
     expect(wiring.familyOf("travel:poems")).toBe("out");
     expect(wiring.familyOf("never:heard-of-it")).toBe("out");
-    // embedding — the wiring's own port, the ONLY sanctioned write-path embed call outside
-    // the cascade (the promote flow re-embeds utterances through it).
+    // embedding — the ONLY sanctioned write-path embed call outside the cascade
+    // (the promote flow re-embeds utterances through it)
     const embedded = await wiring.embedding.embed("hi", { modality: "text" });
     expect(embedded.vector).toBeInstanceOf(Float32Array);
     expect(embedded.modelVersion).toBe("mock-embed@1");
@@ -908,10 +894,8 @@ describe("createAsguardWiring", () => {
       printConfigOnArm: false,
     });
     expect(createPgStoresMock).not.toHaveBeenCalled();
-    // The old rule ("a consumer-passed stores partial is not echoed") bends deliberately:
-    // the admin surface needs the handle no matter which boot path built the guard, and
-    // "which bundle backs THIS guard" is the honest thing to hand back — the consumer's own
-    // field, merged over the in-memory defaults the guard armed with.
+    // the consumer's own field, merged over the in-memory defaults — the bundle THIS guard
+    // armed with, handed back so the admin surface gets the handle regardless of boot path
     expect(result.stores.verdictSink).toBe(collector);
     expect("pgDeps" in result).toBe(false); // pgDeps stays pg-only
     // and it IS the bundle the guard armed with: a verdict lands in the injected sink

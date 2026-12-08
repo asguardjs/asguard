@@ -13,22 +13,17 @@ import {
   type AsguardAdminContext,
 } from "../src/index";
 
-// ─── the harness ───────────────────────────────────────────────────────────────
 // Drift is the one admin surface that is memory-store-native: no pgDeps, no embedding, no
-// config read — just `stores.driftStore`. So the tests stub the ASGUARD_ADMIN context around
-// REAL memory stores from `createMemoryStores` and seed rows through the store's own API
-// (`setStreak`/`block`), the way the cascade writes them. Every assertion below is a read of
-// a real row, not a mock's memory — and the pgDeps key stays ABSENT, pinning that the surface
-// works on a plain memory boot.
+// config read — just `stores.driftStore`. Tests stub the ASGUARD_ADMIN context around REAL
+// memory stores and seed rows through the store's own API; pgDeps stays key-ABSENT.
 
 /** An hour out — a live window reads blocked:true for the whole test's lifetime. */
 const LIVE_UNTIL = Date.now() + 3_600_000;
 
 function makeCtx(): { ctx: AsguardAdminContext; stores: StoresBundle } {
   const stores = createMemoryStores();
-  // The drift controller reads exactly one field off the context — `stores` — so the stub is
-  // partial on purpose and the cast says so (`as unknown as`, the intentional-conversion
-  // form), the same shape T10's harness uses for its narrower context.
+  // The controller reads exactly one field off the context — `stores` — so the stub is partial
+  // on purpose and the cast says so (`as unknown as`, the intentional-conversion form).
   const ctx: AsguardAdminContext = {
     guard: {} as AsguardAdminContext["guard"],
     wiring: {} as unknown as AsguardAdminContext["wiring"],
@@ -50,8 +45,6 @@ async function boot(ctx: AsguardAdminContext) {
 function sorted(entries: DriftEntryDto[]): DriftEntryDto[] {
   return [...entries].sort((a, b) => (a.identityKey < b.identityKey ? -1 : 1));
 }
-
-// ─── GET internal/guard/drift ──────────────────────────────────────────────────
 
 describe("DriftAdminController — GET (the drift ledger, over the real store)", () => {
   it("lists every stored row over real memory stores — streak-only rows included", async () => {
@@ -91,14 +84,12 @@ describe("DriftAdminController — GET (the drift ledger, over the real store)",
     expect(entry.blocked).toBe(true);
     expect(entry.blockedUntil).toBe(new Date(LIVE_UNTIL).toISOString());
     expect(Object.keys(entry).sort()).toEqual(["blocked", "blockedUntil", "identityKey", "streak"]);
-    // and the store's own gate agrees — the DTO's flag is the same fact the cascade reads
     expect(await stores.driftStore.isBlocked("u1")).toBe(true);
   });
 
   it("keeps an expired window visible while blocked reads false — blocking is computed at read time", async () => {
-    // The whole point of computing `blocked` here instead of echoing the store's isBlocked:
-    // the operator must still SEE the expired row (its blockedUntil, its streak) to know the
-    // identity was blocked and can be lifted — expiry must not silently unsee it.
+    // computing `blocked` at read time keeps the expired row visible: the operator needs its
+    // blockedUntil/streak to know the block can be lifted — expiry must not silently unsee it
     const { ctx, stores } = makeCtx();
     await stores.driftStore.setStreak("u9", 4);
     await stores.driftStore.block("u9", new Date(Date.now() - 1_000));
@@ -113,8 +104,7 @@ describe("DriftAdminController — GET (the drift ledger, over the real store)",
   });
 
   it("shows the degenerate window-without-streak row as streak 0, blocked true", async () => {
-    // `block` alone can land a window with no streak (the state T4's contract suite pins):
-    // the entry must still render — streak 0, never undefined.
+    // `block` alone can land a window with no streak; the entry must still render, streak 0
     const { ctx, stores } = makeCtx();
     await stores.driftStore.block("w1", new Date(LIVE_UNTIL));
     const { controller } = await boot(ctx);
@@ -127,8 +117,6 @@ describe("DriftAdminController — GET (the drift ledger, over the real store)",
   });
 });
 
-// ─── DELETE internal/guard/drift/:identityKey ──────────────────────────────────
-
 describe("DriftAdminController — DELETE :identityKey (the reset)", () => {
   it("deletes the identity's WHOLE row — window and streak — and answers exactly { unblocked: true }", async () => {
     const { ctx, stores } = makeCtx();
@@ -140,8 +128,7 @@ describe("DriftAdminController — DELETE :identityKey (the reset)", () => {
     expect(result).toEqual({ unblocked: true });
     expect(Object.keys(result)).toEqual(["unblocked"]);
 
-    // the reset reads as never-blocked, not merely unblocked: the persisted streak is gone
-    // with the window, so the next redirect starts the count over (the port's own rule)
+    // the reset reads as never-blocked, not merely unblocked: streak is gone with the window
     expect(await stores.driftStore.listBlocked()).toEqual([]);
     expect(await stores.driftStore.getStreak("u1")).toBe(0);
     expect(await stores.driftStore.isBlocked("u1")).toBe(false);
@@ -173,8 +160,6 @@ function toEntries(rows: Array<{ identityKey: string; streak: number; blockedUnt
   });
 }
 
-// ─── route + swagger metadata ──────────────────────────────────────────────────
-
 describe("DriftAdminController route and swagger metadata", () => {
   const proto = DriftAdminController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
   const route = (method: string) => ({
@@ -184,8 +169,7 @@ describe("DriftAdminController route and swagger metadata", () => {
 
   it("declares the two routes under internal/guard/drift", () => {
     expect(Reflect.getMetadata(PATH_METADATA, DriftAdminController)).toBe("internal/guard/drift");
-    // `@Get()` with no argument is the collection root — Nest normalizes the empty path to
-    // "/" in the metadata, which mounts the same URL as the brief's `GET ""`.
+    // `@Get()` with no argument: Nest normalizes the empty path to "/" — same URL as the brief's `GET ""`
     expect(route("list")).toEqual({ path: "/", verb: RequestMethod.GET });
     expect(route("unblock")).toEqual({ path: ":identityKey", verb: RequestMethod.DELETE });
   });

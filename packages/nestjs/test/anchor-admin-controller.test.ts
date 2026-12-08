@@ -26,15 +26,11 @@ import {
   type AsguardAdminContext,
 } from "../src/index";
 
-// ─── the harness ───────────────────────────────────────────────────────────────
-// The controller reads ONE thing: the ASGUARD_ADMIN context. So the tests stub that context —
-// with REAL in-memory stores from `createMemoryStores` (every store assertion below is a real
-// read of a real row, not a mock's memory), a stub embedding port with deterministic unit
-// vectors (first-seen text → basis vector 0, next new text → 1, …), and a fake PgDeps whose
-// `pool.query` answers the two ledger reads with rows shaped exactly as node-postgres hands
-// them back (snake_case columns, bigint id as TEXT, the embedding as its pgvector text
-// literal). The REAL `getVerdict`/`corpusModelVersions` from storage-pg run over that fake
-// pool — the gate logic is exercised through its actual mapping, not through a mocked module.
+// The controller reads ONE thing: the ASGUARD_ADMIN context — stubbed with REAL in-memory
+// stores, a stub embedding port (deterministic unit vectors), and a fake PgDeps whose
+// `pool.query` answers the two ledger reads in node-postgres shape (snake_case columns, bigint
+// id as TEXT, the embedding as its pgvector text literal). The REAL `getVerdict`/
+// `corpusModelVersions` from storage-pg run over that fake pool.
 
 const CORPUS_VERSION = "corp-1";
 const STUB_MODEL = "stub-embed@1";
@@ -65,12 +61,8 @@ function stubEmbedding() {
   return { port: { embed }, calls };
 }
 
-/**
- * A verdict row as node-postgres returns it: snake_case columns, the bigint id as TEXT, the
- * `vector` column as its pgvector text literal. The real `getVerdict` maps this — nothing here
- * pre-empts that mapping, so a shape drift in storage-pg would fail these tests, which is the
- * point of faking at the pool boundary.
- */
+// A verdict row as node-postgres returns it; the REAL `getVerdict` maps this, so a shape drift
+// in storage-pg fails here — the point of faking at the pool boundary.
 function verdictRow(over: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     id: "7",
@@ -92,11 +84,8 @@ function verdictRow(over: Record<string, unknown> = {}): Record<string, unknown>
   };
 }
 
-/**
- * The fake pool: `getVerdict` asks `asguard_verdicts`, `corpusModelVersions` asks
- * `asguard_anchors`. Each test states what those two reads find; every query is recorded so a
- * test can pin that the controller passed the PARSED integer id through, not the raw string.
- */
+// The fake pool: `getVerdict` asks `asguard_verdicts`, `corpusModelVersions` asks
+// `asguard_anchors`; queries are recorded so a test can pin the PARSED integer id was passed.
 function fakePg(opts: { verdict?: Record<string, unknown>; corpus?: Array<{ model_version: string }> } = {}) {
   const query = vi.fn(async (sql: string) =>
     sql.includes("asguard_anchors")
@@ -118,10 +107,8 @@ function makeCtx(
     ...(opts.anchorStore === undefined ? {} : { anchorStore: opts.anchorStore }),
   };
   const embed = stubEmbedding();
-  // The controller reads exactly three fields off the wiring; the rest of `AsguardWiring`
-  // (the armed guard, the config, the sink) is not this surface's business, so the stub is
-  // partial on purpose and the cast says so — `as unknown as`, the intentional-conversion
-  // form, rather than a structural lie that would break the moment the interface grows.
+  // The controller reads exactly three fields off the wiring; the rest of `AsguardWiring` is
+  // not this surface's business, so the stub is partial on purpose (`as unknown as`).
   const ctx: AsguardAdminContext = {
     guard: {} as AsguardAdminContext["guard"],
     wiring: {
@@ -130,8 +117,7 @@ function makeCtx(
       corpusVersion: CORPUS_VERSION,
     } as unknown as AsguardAdminContext["wiring"],
     stores,
-    // key-ABSENT when no pg — the same convention the real provider holds, so
-    // `"pgDeps" in ctx` and `pgDeps === undefined` agree in tests too
+    // key-ABSENT when no pg — the convention the real provider holds
     ...(opts.pg === undefined ? {} : { pgDeps: opts.pg }),
   };
   return { ctx, stores, embed };
@@ -161,8 +147,6 @@ beforeEach(() => {
   vi.clearAllMocks();
 });
 
-// ─── CRUD ──────────────────────────────────────────────────────────────────────
-
 describe("AnchorAdminController — CRUD over the real store", () => {
   it("GET lists the corpus by explicit pick — seven fields, never the vector", async () => {
     const { ctx } = makeCtx();
@@ -183,8 +167,7 @@ describe("AnchorAdminController — CRUD over the real store", () => {
     expect(Object.keys(result.anchors[0]).sort()).toEqual(
       ["cluster", "corpusVersion", "id", "modality", "modelVersion", "utterance"],
     );
-    // the vector never rides a response — it is the store's internal, and echoing it would
-    // hand every caller a float array they cannot use
+    // the vector never rides a response — the store's internal, useless to a caller
     expect(Object.keys(result.anchors[0])).not.toContain("vector");
   });
 
@@ -198,7 +181,6 @@ describe("AnchorAdminController — CRUD over the real store", () => {
     });
     const { controller } = await boot(ctx);
 
-    // text is the default corpus view — the image row is a future modality, not today's
     expect((await controller.list()).anchors.map((a) => a.cluster)).toEqual(["demo:in"]);
     expect((await controller.list("image")).anchors.map((a) => a.cluster)).toEqual(["demo:out"]);
   });
@@ -226,7 +208,6 @@ describe("AnchorAdminController — CRUD over the real store", () => {
     expect(Object.keys(created).sort()).toEqual(
       ["cluster", "corpusVersion", "id", "modality", "modelVersion", "utterance"],
     );
-    // the row landed in the REAL store, and it landed pack-less: no provenance key at all
     const stored = await ctx.stores.anchorStore.load("text");
     expect(stored).toHaveLength(1);
     expect("packId" in stored[0]).toBe(false);
@@ -258,9 +239,8 @@ describe("AnchorAdminController — CRUD over the real store", () => {
     const { ctx } = makeCtx();
     const { controller } = await boot(ctx);
 
-    // "travel:in" is unknown to the wiring's cluster→family map: familyOf answers "out" for
-    // it no matter what the caller declared, so the reply must SAY so rather than leave the
-    // operator believing the row scores in-family.
+    // "travel:in" is unknown to the wiring's cluster→family map: familyOf answers "out" whatever
+    // the caller declared, so the reply must SAY so rather than let the operator misread it
     const created = await controller.create({
       utterance: "cancel my hotel",
       cluster: "travel:in",
@@ -268,8 +248,6 @@ describe("AnchorAdminController — CRUD over the real store", () => {
     });
 
     expect(created.effectiveFamily).toBe("out");
-    // the disclosure rides beside the row's own fields — and the agreeing case's key set is
-    // still pinned byte-for-byte by the test above
     expect(Object.keys(created).sort()).toEqual(
       ["cluster", "corpusVersion", "effectiveFamily", "id", "modality", "modelVersion", "utterance"],
     );
@@ -309,12 +287,9 @@ describe("AnchorAdminController — CRUD over the real store", () => {
     expect(Object.keys(result)).toEqual(["swept"]);
 
     const survivors = await ctx.stores.anchorStore.load("text");
-    // the kept version survives, the pack's other version goes, the pack-less row is untouched
     expect(survivors.map((row) => row.utterance).sort()).toEqual(["mine", "v2"]);
   });
 });
-
-// ─── the suspect search ────────────────────────────────────────────────────────
 
 describe("GET near — suspects for one verdict's embedding", () => {
   /** Boots with the three-row corpus seeded and a verdict whose embedding IS basis vector 0. */
@@ -340,11 +315,11 @@ describe("GET near — suspects for one verdict's embedding", () => {
     expect(result.anchors[0].utterance).toBe("book a trip");
     expect(result.anchors[0].similarity).toBeCloseTo(1, 5);
     expect(result.anchors[1].similarity).toBe(0);
-    // every suspect is the row DTO plus similarity — and the vector still never leaks
+    // every suspect is the row DTO plus similarity
     expect(Object.keys(result.anchors[0]).sort()).toEqual(
       ["cluster", "corpusVersion", "id", "modality", "modelVersion", "similarity", "utterance"],
     );
-    // the controller passed the PARSED integer, not the raw query string
+    // the PARSED integer was passed, not the raw query string
     expect(pg.query).toHaveBeenCalledWith(expect.stringContaining("asguard_verdicts"), [7]);
   });
 
@@ -380,8 +355,8 @@ describe("GET near — suspects for one verdict's embedding", () => {
   });
 
   it("is loud when the store implements no nearest — an empty reply would read as 'no suspects'", async () => {
-    // The preview treats a searchless store as "nothing to suggest"; `near` CANNOT, because
-    // silence here is a storage answer to a route whose only job is the search.
+    // the preview may treat a searchless store as "nothing to suggest"; `near` CANNOT —
+    // silence is a storage answer on a route whose only job is the search
     const memory = createMemoryStores();
     const pg = fakePg({ verdict: verdictRow() });
     const { ctx } = makeCtx({
@@ -397,8 +372,6 @@ describe("GET near — suspects for one verdict's embedding", () => {
     await expect(controller.near({ verdictId: "7" })).rejects.toThrow(/nearest/);
   });
 });
-
-// ─── the promote loop ──────────────────────────────────────────────────────────
 
 describe("POST promote — the verdict→anchor loop", () => {
   /** Boots with a pg fake whose verdict/corpus reads are the test's to script. */
@@ -421,14 +394,12 @@ describe("POST promote — the verdict→anchor loop", () => {
     const result: PromoteResult = await controller.promote({ ...BODY });
 
     expect(result.source).toBe("verdict-vector");
-    // the embedding port was NOT called — no money spent, and no second vector minted
+    // the port was NOT called — no money spent, no second vector minted
     expect(embed.calls).toEqual([]);
-    // the reply carries the verdict's stamp over the wiring's corpusVersion
     expect(result.corpusVersion).toBe(CORPUS_VERSION);
     expect(result.modelVersion).toBe(STUB_MODEL);
-    // and the STORED row carries the verdict's own vector — [1,0,0,0], verbatim, not a
-    // re-embed of the utterance (which would also be basis vector 0, so the reply's `source`
-    // is the assertion that actually distinguishes the two paths)
+    // the stored vector is the verdict's own [1,0,0,0], verbatim — a re-embed of the utterance
+    // would also be basis vector 0, so `source` is the assertion that tells the paths apart
     const stored = await ctx.stores.anchorStore.load("text");
     expect(stored).toHaveLength(1);
     expect(Array.from(stored[0].vector)).toEqual([1, 0, 0, 0]);
@@ -463,8 +434,7 @@ describe("POST promote — the verdict→anchor loop", () => {
   });
 
   it("re-embeds when embed_model is NULL — provenance unknown refuses reuse even with a vector", async () => {
-    // the pre-plan-9 row: a real stored vector beside a NULL stamp. The vector is real data,
-    // but nothing names its encoder, so the gate refuses — `embedModel` is THE authority.
+    // a real stored vector beside a NULL stamp: nothing names its encoder, so `embedModel` is the authority
     const { controller, embed } = await promoteOver({
       verdict: verdictRow({ embed_model: null }),
       corpus: [{ model_version: STUB_MODEL }],
@@ -475,10 +445,8 @@ describe("POST promote — the verdict→anchor loop", () => {
   });
 
   it("refuses a NULL stamp onto an EMPTY corpus too — the fail-safe is its own branch", async () => {
-    // This is the case ONLY the `stamp === null` guard answers: an empty corpus passes the
-    // gate's permissive half outright, and nothing else in the comparison (`corpus[0] ===
-    // stamp`) can reject a NULL — so a NULL-stamp vector beside an empty corpus must still
-    // never be reused, because nothing names what produced it.
+    // the empty-corpus arm is the only observable pin of the `stamp === null` branch: an empty
+    // corpus passes the gate's permissive half, and `corpus[0] === stamp` can never reject NULL
     const { controller, embed } = await promoteOver({
       verdict: verdictRow({ embed_model: null }),
       corpus: [],
@@ -523,7 +491,6 @@ describe("POST promote — the verdict→anchor loop", () => {
     expect(stored).toHaveLength(1);
     expect("packId" in stored[0]).toBe(false);
     expect("packVersion" in stored[0]).toBe(false);
-    // ...and it survives a sweep aimed at anything
     await ctx.stores.anchorStore.removeByPack("any_pack");
     expect(await ctx.stores.anchorStore.load("text")).toHaveLength(1);
   });
@@ -534,8 +501,6 @@ describe("POST promote — the verdict→anchor loop", () => {
       corpus: [{ model_version: STUB_MODEL }],
     });
 
-    // same shape as the create case: an unknown cluster with `family: "in"` — the exact
-    // intent inversion the operator cannot see without the reply saying so
     const result = await controller.promote({ ...BODY, cluster: "travel:in", family: "in" });
 
     expect(result.effectiveFamily).toBe("out");
@@ -551,8 +516,6 @@ describe("POST promote — the verdict→anchor loop", () => {
     expect(result.corpusVersion).toBe(CORPUS_VERSION);
   });
 });
-
-// ─── the promote preview ───────────────────────────────────────────────────────
 
 describe("GET promote-preview — what this verdict would become", () => {
   async function previewOver(opts: { verdict?: Record<string, unknown>; corpus?: Array<{ model_version: string }> } = {}) {
@@ -577,8 +540,7 @@ describe("GET promote-preview — what this verdict would become", () => {
     expect(Object.keys(result.verdict).sort()).toEqual(["action", "flagged", "id", "lang", "leg"]);
     // the verdict's embedding IS basis vector 0, and "book a trip" is the unit(0) row
     expect(result.suggestion).toEqual({ cluster: "demo:in", family: "in", similarity: 1 });
-    // `suggestion` is optional on the DTO — the toEqual above proved it present here, so the
-    // key-set pin reads through NonNullable instead of narrowing by hand
+    // the toEqual above proved it present, so the key-set pin reads through NonNullable
     expect(Object.keys(result.suggestion as NonNullable<typeof result.suggestion>).sort()).toEqual(
       ["cluster", "family", "similarity"],
     );
@@ -607,7 +569,6 @@ describe("GET promote-preview — what this verdict would become", () => {
     const result = await controller.promotePreview("7");
     expect("suggestion" in result).toBe(false);
     expect(result.packSnippet.length).toBeGreaterThan(0);
-    // and the snippet is still parseable — an empty template for the operator to fill
     const snippet = JSON.parse(result.packSnippet) as { cluster: string; family: string; utterances: string[] };
     expect(snippet.cluster).toBe("");
     expect(snippet.utterances).toEqual([]);
@@ -618,7 +579,6 @@ describe("GET promote-preview — what this verdict would become", () => {
     const pg = fakePg({ verdict: verdictRow() });
     const { ctx } = makeCtx({
       pg: pg.deps,
-      // the optional `nearest` is simply not implemented on this store
       anchorStore: {
         load: (m) => memory.anchorStore.load(m),
         upsert: (row) => memory.anchorStore.upsert(row),
@@ -643,8 +603,6 @@ describe("GET promote-preview — what this verdict would become", () => {
     await expect(pgController.promotePreview("999")).rejects.toThrow(/999/);
   });
 });
-
-// ─── the bodies' pipe ──────────────────────────────────────────────────────────
 
 describe("the anchors bodies' pipe (read off the handlers, not a lookalike)", () => {
   const proto = AnchorAdminController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
@@ -701,8 +659,6 @@ describe("the anchors bodies' pipe (read off the handlers, not a lookalike)", ()
   });
 });
 
-// ─── route + swagger metadata ──────────────────────────────────────────────────
-
 describe("AnchorAdminController route and swagger metadata", () => {
   const proto = AnchorAdminController.prototype as unknown as Record<string, (...args: unknown[]) => unknown>;
   const route = (method: string) => ({
@@ -712,8 +668,7 @@ describe("AnchorAdminController route and swagger metadata", () => {
 
   it("declares the six routes under internal/guard/anchors", () => {
     expect(Reflect.getMetadata(PATH_METADATA, AnchorAdminController)).toBe("internal/guard/anchors");
-    // `@Get()` with no argument is the collection root — Nest normalizes the empty path to "/"
-    // in the metadata, which mounts the same URL as the brief's `GET ""`.
+    // `@Get()` with no argument: Nest normalizes the empty path to "/" — same URL as the brief's `GET ""`
     expect(route("list")).toEqual({ path: "/", verb: RequestMethod.GET });
     expect(route("near")).toEqual({ path: "near", verb: RequestMethod.GET });
     expect(route("promotePreview")).toEqual({ path: "promote-preview", verb: RequestMethod.GET });
@@ -724,8 +679,7 @@ describe("AnchorAdminController route and swagger metadata", () => {
   });
 
   it("declares pack/:packId BEFORE :id — the wildcard must not swallow the pack route", () => {
-    // Nest matches routes in declaration order: a DELETE to pack/travel-pack would match a
-    // ":id" handler declared first and delete an anchor named "pack/travel-pack" — nothing.
+    // Nest matches in declaration order: a ":id" declared first would swallow pack/travel-pack
     const order = Object.getOwnPropertyNames(AnchorAdminController.prototype);
     expect(order.indexOf("sweepPack")).toBeLessThan(order.indexOf("remove"));
   });
@@ -755,7 +709,6 @@ describe("AnchorAdminController route and swagger metadata", () => {
     expect(family.enum).toEqual(["in", "out"]);
 
     const row = generateSchema(AnchorRowDto);
-    // `effectiveFamily` rides the write replies only — documented, optional, never required
     expect(Object.keys(row.schema.properties as Record<string, SchemaObject>).sort()).toEqual(
       ["cluster", "corpusVersion", "effectiveFamily", "id", "modality", "modelVersion", "packId", "packVersion", "utterance"],
     );

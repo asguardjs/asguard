@@ -5,8 +5,6 @@ import {
   type DriftStore, type LoggerPort, type TopicGuardConfig,
 } from "../src/types";
 
-// ─── fixtures ───
-
 /** Pinned instant — never ticks, so the block deadline is assertable exactly. */
 const FIXED_NOW = new Date(1_700_000_000_000);
 const now = () => FIXED_NOW;
@@ -40,8 +38,7 @@ class FakeDriftStore implements DriftStore {
     this.blockCalls.push({ identityKey, until });
     return Promise.resolve();
   }
-  // unblock/listBlocked stay plain — the failOn grid covers only the four calls the cascade
-  // makes; these two serve the port's admin surface and own no rejection cases here.
+  // unblock/listBlocked stay plain: the failOn grid covers only the four calls the cascade makes
   unblock(identityKey: string): Promise<void> {
     this.streaks.delete(identityKey);
     this.blockedUntil.delete(identityKey);
@@ -132,7 +129,7 @@ describe("DriftTracker", () => {
     await tracker.record("id", "redirect");                     // 3/3 → blocked
     expect(store.blockedUntil.has("id")).toBe(true);
 
-    // design letter: "streak resets on any ALLOW" — no blocked-state exception
+    // "streak resets on any ALLOW" — no blocked-state exception
     expect(await tracker.record("id", "allow")).toEqual({ blocked: false });
     expect(store.streaks.get("id")).toBe(0);
     expect(await tracker.isBlocked("id")).toBe(true);           // isBlocked stays the sole gate
@@ -158,7 +155,7 @@ describe("DriftTracker", () => {
     expect(store.blockCalls[0].until.getTime()).toBeGreaterThan(Date.now());
   });
 
-  // ─── fail-open: any store failure resolves {blocked:false} and logs — never breaks the turn ───
+  // fail-open: any store failure resolves {blocked:false} + logs — never breaks the turn
 
   for (const method of ["getStreak", "setStreak", "block", "isBlocked"] as const) {
     it(`redirect + store.${method} rejecting → {blocked:false} + logger.error`, async () => {

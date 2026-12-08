@@ -4,12 +4,8 @@ import {
   type AnchorRow, type Verdict,
 } from "../src/index";
 
-/**
- * createMemoryStores is the canonical in-memory reference for core's four storage ports, so the
- * tests pin the exact semantics later packages must match: id handling (caller-minted vs
- * synthesized), dedupe-by-id, the load filters, the mode fallback, the drift windows, and the
- * quiet sink.
- */
+/** createMemoryStores is the canonical in-memory reference: these tests pin the exact
+ *  semantics later packages must match. */
 
 // A minimal valid anchor row; each test overrides only the field it is pinning.
 const row = (overrides: Partial<Omit<AnchorRow, "id">> = {}): Omit<AnchorRow, "id"> => ({
@@ -60,7 +56,7 @@ describe("createMemoryStores", () => {
     });
 
     it("anchorFilter narrows load", async () => {
-      // modelVersion: two rows that differ only there — only the m1 one survives
+      // two rows differing only in modelVersion — only the m1 one survives
       const byModel = createMemoryStores({ anchorFilter: { modelVersion: "m1" } });
       await byModel.anchorStore.upsert(row({ modelVersion: "m1" }));
       await byModel.anchorStore.upsert(row({ modelVersion: "m2" }));
@@ -68,7 +64,7 @@ describe("createMemoryStores", () => {
       expect(m1Only).toHaveLength(1);
       expect(m1Only[0].modelVersion).toBe("m1");
 
-      // corpusVersion: same shape, one key over
+      // two rows differing only in corpusVersion
       const byCorpus = createMemoryStores({ anchorFilter: { corpusVersion: "c1" } });
       await byCorpus.anchorStore.upsert(row({ corpusVersion: "c1" }));
       await byCorpus.anchorStore.upsert(row({ corpusVersion: "c2" }));
@@ -168,8 +164,7 @@ describe("createMemoryStores", () => {
 
     it("nearest respects limit, and defaults to 5 rows without it", async () => {
       const { anchorStore } = createMemoryStores();
-      // [k, 1, 0] against query [1, 0, 0] scores k/√(k²+1) — strictly larger as k grows, so the
-      // ids alone pin the ranking
+      // [k,1,0] vs [1,0,0] scores k/√(k²+1), strictly larger as k grows — ids alone pin the ranking
       for (let k = 0; k < 7; k++) {
         await anchorStore.upsert({ ...row(), id: `k${k}`, vector: new Float32Array([k, 1, 0]) });
       }

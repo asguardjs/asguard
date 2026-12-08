@@ -1,14 +1,10 @@
 import { Controller, Get, Inject, Param, Query } from "@nestjs/common";
 import { ApiOkResponse, ApiParam, ApiQuery, ApiTags } from "@nestjs/swagger";
-// From the umbrella, not core/storage-pg, for `PgDeps` — same rule as service.ts: the emitted
-// .d.ts must reference only this package's declared dependencies (the umbrella re-exports
-// `PgDeps` for exactly this reason, asguard/src/index.ts).
+// From the umbrella, not core/storage-pg — same rule as service.ts: the emitted .d.ts must
+// reference only this package's declared dependencies.
 import type { PgDeps } from "@triptip-org/asguard";
-// The ledger's three reads, imported DIRECTLY from storage-pg rather than from the umbrella —
-// the same ruling anchor-admin-controller.ts already applies: the umbrella root is
-// deliberately pg-stack-free, and a root re-export of these functions would drag `pg` into
-// every import of it. This controller's whole job is reading the pg ledger, so it declares
-// the dependency itself (peer + dev in this package's package.json).
+// These read functions come from storage-pg, not the umbrella: the umbrella root is
+// deliberately pg-stack-free, and a root re-export would drag `pg` into every import of it.
 import {
   getVerdict,
   ledgerStats,
@@ -20,34 +16,15 @@ import { LedgerRowDto, LedgerSummaryDto, VerdictRecordDto, VerdictsResult } from
 import { AdminRequiresPgError, type AsguardAdminContext } from "./admin-context";
 import { ASGUARD_ADMIN } from "./tokens";
 
-/**
- * The ledger's read-only operator surface: the newest verdicts, one whole record, and the
- * bucket summary — the look-back a consumer needs to calibrate thresholds or investigate a
- * false allow. Everything runs on ONE injected thing — the `ASGUARD_ADMIN` context — and
- * every route reads through storage-pg's read functions over the boot's own `pgDeps`, so a
- * boot without pg cannot answer and says so loudly (`AdminRequiresPgError`) rather than
- * replying from nothing: an empty feed that reads as "nothing happened" is a lie, not a
- * degradation.
- *
- * Not registered by `AsguardModule` — the consumer adds this class to their own module's
- * `controllers` array, behind THEIR auth (asguard ships no auth, and the ledger is the
- * product's behavioral record).
- *
- * One rule every reply holds: **the stored embedding never serializes.** The record route
- * narrows it to `hasEmbedding` + `embedModel` — 768 floats of noise to an operator, and a
- * payload bomb on the route an operator opens first. The feed and the summary carry no
- * embedding-shaped field at all.
- */
+/** The ledger's read-only operator surface: the feed, one whole record, the bucket summary.
+ * Not registered by `AsguardModule` — the consumer mounts it behind their own auth. pg-only,
+ * and the stored embedding never serializes. */
 @Controller("internal/guard/observability")
 @ApiTags("observability")
 export class ObservabilityAdminController {
   constructor(@Inject(ASGUARD_ADMIN) private readonly admin: AsguardAdminContext) {}
 
-  /**
-   * The feed: newest verdicts first, truncated to `?limit=` (the read's own default of 10
-   * when the parameter is absent — the route does not restate a default the ledger read
-   * already documents).
-   */
+  /** The feed: newest verdicts first, truncated to `?limit=` (absent → the read's default 10). */
   @Get("verdicts")
   @ApiQuery({
     name: "limit",
@@ -70,13 +47,8 @@ export class ObservabilityAdminController {
     return { verdicts: rows.map(toLedgerRow) };
   }
 
-  /**
-   * One verdict, whole — the record a promote decision would be made FROM. `undefined` is
-   * the read's contract for "no such id" (an id is a lookup, not a filter), but an operator
-   * route cannot render "nothing" as a verdict, so it becomes a loud error naming the id.
-   * Negative ids reach the read (they simply name no row — storage's guard is on the value's
-   * type, never on whether a row exists, and the not-found error is the honest reply).
-   */
+  /** One verdict, whole — the record a promote decision would be made FROM. A miss becomes a
+   * loud error naming the id: an operator route cannot render "nothing" as a verdict. */
   @Get("verdicts/:id")
   @ApiParam({
     name: "id",
@@ -115,36 +87,24 @@ export class ObservabilityAdminController {
       allowed: stats.allowed,
       deflected: stats.deflected,
       ambiguous: stats.ambiguous,
-      // the per-leg record rides as-is: it is ledgerStats's own freshly built object, and its
-      // keys are the legs — exactly the set this reply is supposed to carry
+      // ledgerStats's own freshly built object — its keys are exactly the set this reply carries
       byLeg: stats.byLeg,
     };
     return summary;
   }
 
-  /**
-   * The pg/no-pg ruling at the route boundary: `pgDeps` is key-absent on a memory boot, and
-   * a surface that cannot answer without it says so loudly — never an empty reply that reads
-   * as "no verdicts yet" or "a quiet ledger".
-   */
+  /** The pg/no-pg ruling at the route boundary — loud, never an empty reply. */
   private requirePg(surface: string): PgDeps {
     if (this.admin.pgDeps === undefined) throw new AdminRequiresPgError(surface);
     return this.admin.pgDeps;
   }
 }
 
-// ─── module-level helpers (never a class member: TypeScript emits a private method into the
-// package's .d.ts as a name-only `private x;` — the signature goes nowhere — and a
-// non-exported MODULE-level function is elided from the emit entirely. That elision is what
-// keeps pg-typed helpers out of a .d.ts this package's dependency list has to resolve. These
-// also move no state: pure row-shaped projections.) ───
+// Module-level helpers, never class members: TypeScript emits a private method into the .d.ts
+// as a name-only `private x;`, and a non-exported module-level function is elided from the
+// emit — which is what keeps pg-typed helpers out of a .d.ts this package has to resolve.
 
-/**
- * The feed's row: the ten ledger fields written key by key onto the DTO — never a spread, so
- * the reply's key set is fixed no matter what `LedgerRow` grows — with `ts` widened to the
- * ISO string the JSON wire actually carries. NULL columns stay null: the feed's key set is
- * fixed at ten fields, full row or hole-ridden.
- */
+/** The feed's row: the ten ledger fields key by key, never a spread, with `ts` widened to ISO. */
 function toLedgerRow(row: LedgerRow): LedgerRowDto {
   const dto: LedgerRowDto = {
     ts: row.ts.toISOString(),
@@ -161,14 +121,9 @@ function toLedgerRow(row: LedgerRow): LedgerRowDto {
   return dto;
 }
 
-/**
- * The record route's reply: the same ten-field pick the feed uses (so a field means the same
- * thing in the feed and in the record, the rule the ledger read itself holds), then the
- * record's four extras — with the stored embedding REPLACED by its presence. The vector is
- * never copied, not even conditionally: a present vector with a NULL stamp (the pre-plan-9
- * row) reads `hasEmbedding: true` beside `embedModel: null`, and both facts must survive,
- * because promote reads the stamp as THE provenance authority.
- */
+/** The record route's reply: the feed's ten-field pick plus the four extras, with the stored
+ * embedding REPLACED by its presence — a present vector with a NULL stamp reads `hasEmbedding:
+ * true` beside `embedModel: null`, and both facts survive (promote reads the stamp as provenance). */
 function toVerdictRecord(record: VerdictRecord): VerdictRecordDto {
   const dto: VerdictRecordDto = {
     ts: record.ts.toISOString(),
@@ -190,12 +145,7 @@ function toVerdictRecord(record: VerdictRecord): VerdictRecordDto {
   return dto;
 }
 
-/**
- * The feed's truncation. Absent leaves the READ's own default (10) in charge — the route does
- * not restate a default the ledger read already documents. Present-but-not-a-count is a caller
- * bug refused here, for the same reason storage-pg refuses it: a value that would die inside
- * the read's own guard must not arrive mislabeled as a pg failure.
- */
+/** Absent leaves the read's own default (10); a non-count is a caller bug, refused here. */
 function assertLimit(raw: string | undefined): number | undefined {
   if (raw === undefined) return undefined;
   const limit = Number(raw);
@@ -205,12 +155,8 @@ function assertLimit(raw: string | undefined): number | undefined {
   return limit;
 }
 
-/**
- * The record route's id, parsed from the path. Everything that cannot be a row id is refused
- * in this process with a message that names the parameter — a value that would die inside pg
- * must not arrive mislabeled as a pg failure. A NEGATIVE integer is NOT refused: it is a
- * well-formed id that simply names no row, and the route's not-found error answers it.
- */
+/** The path id. A NEGATIVE integer is NOT refused: it names no row, and the route's not-found
+ * error answers it. */
 function assertVerdictIdParam(raw: string): number {
   const id = Number(raw);
   if (!Number.isInteger(id)) {
