@@ -105,12 +105,13 @@ export class TopicGuardService implements OnModuleDestroy {
 
   /**
    * The one lifetime this package owns: the pool the WIRING factory built (the `pg` path)
-   * ends here. A `stores` bundle the consumer passed is never re-exposed by
-   * `createAsguardWiring`, so this resolves without touching it — injected storage keeps the
+   * ends here. `stores` is always present (plan 9 made the wiring echo the bundle it armed
+   * with on every boot path) and an injected bundle comes back wrapped in a no-op `close`, so
+   * this resolves without touching the caller's storage and injected storage keeps the
    * caller's lifetime.
    */
   async onModuleDestroy(): Promise<void> {
-    await this.armed.stores?.close();
+    await this.armed.stores.close();
   }
 
   private assertRegistered(agent: string | undefined): void {

@@ -84,6 +84,81 @@ describePg("pg mode + drift stores", () => {
     expect(await modes.peek!("pg/agent/never-peeked")).toBeUndefined();
   });
 
+  it("unblock deletes the row outright — isBlocked false, streak gone, no row left", async () => {
+    const drift = createPgDriftStore(pool);
+    await drift.setStreak("pg/drift/unblock", 2);
+    await drift.block("pg/drift/unblock", new Date(Date.now() + 60_000));
+    expect(await drift.isBlocked("pg/drift/unblock")).toBe(true);
+
+    await drift.unblock("pg/drift/unblock");
+
+    expect(await drift.isBlocked("pg/drift/unblock")).toBe(false);
+    expect(await drift.getStreak("pg/drift/unblock")).toBe(0);
+    // the storage-level proof the port only implies: DELETE, not an UPDATE that nulls the
+    // window — the row itself is gone
+    const left = await pool.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM "asguard".asguard_drift WHERE identity_key = $1',
+      ["pg/drift/unblock"],
+    );
+    expect(left.rows[0]?.n).toBe(0);
+  });
+
+  it("unblock of an unknown key is a no-op — it resolves and writes nothing", async () => {
+    const drift = createPgDriftStore(pool);
+    await expect(drift.unblock("pg/drift/never-blocked")).resolves.toBeUndefined();
+    const rows = await pool.query<{ n: number }>(
+      'SELECT count(*)::int AS n FROM "asguard".asguard_drift WHERE identity_key = $1',
+      ["pg/drift/never-blocked"],
+    );
+    expect(rows.rows[0]?.n).toBe(0);
+  });
+
+  it("listBlocked hands back the seeded rows — streaks, windows, and the absent blockedUntil", async () => {
+    const drift = createPgDriftStore(pool);
+    const windowA = new Date(Date.now() + 60_000);
+    const windowB = new Date(Date.now() + 120_000);
+    await drift.setStreak("pg/drift/list/both-a", 2);
+    await drift.block("pg/drift/list/both-a", windowA);
+    await drift.setStreak("pg/drift/list/both-b", 1);
+    await drift.block("pg/drift/list/both-b", windowB);
+    await drift.setStreak("pg/drift/list/streak-only", 4);
+
+    // the scan promises no order, so the case sorts its own rows before comparing
+    const mine = (await drift.listBlocked())
+      .filter((row) => row.identityKey.startsWith("pg/drift/list/"))
+      .sort((a, b) => a.identityKey.localeCompare(b.identityKey));
+    expect(mine.map((row) => row.identityKey)).toEqual([
+      "pg/drift/list/both-a",
+      "pg/drift/list/both-b",
+      "pg/drift/list/streak-only",
+    ]);
+    expect(mine[0]?.streak).toBe(2);
+    expect(mine[0]?.blockedUntil).toEqual(windowA);
+    expect(mine[1]?.streak).toBe(1);
+    expect(mine[1]?.blockedUntil).toEqual(windowB);
+    expect(mine[2]?.streak).toBe(4);
+    // a row with a streak and no window: NO blockedUntil key, not a null
+    expect("blockedUntil" in (mine[2] ?? {})).toBe(false);
+  });
+
+  it("a block-only row lists with streak 0 — the column's NOT NULL DEFAULT answers the degenerate case", async () => {
+    const drift = createPgDriftStore(pool);
+    await drift.block("pg/drift/list/block-only", new Date(Date.now() + 60_000));
+
+    const mine = (await drift.listBlocked()).filter(
+      (row) => row.identityKey === "pg/drift/list/block-only",
+    );
+    expect(mine).toHaveLength(1);
+    expect(mine[0]?.streak).toBe(0);
+    expect(mine[0]?.blockedUntil).toBeInstanceOf(Date);
+    // and the storage truth behind that 0: `block` never writes a streak — the DEFAULT does
+    const seeded = await pool.query<{ streak: number }>(
+      'SELECT streak FROM "asguard".asguard_drift WHERE identity_key = $1',
+      ["pg/drift/list/block-only"],
+    );
+    expect(seeded.rows[0]?.streak).toBe(0);
+  });
+
   it("a pool that cannot answer throws PG_UNREACHABLE with the original error as cause", async () => {
     // Nothing listens here, so the first query fails at connect time — the one path where a
     // store error is a transport failure rather than a data failure.
@@ -104,6 +179,19 @@ describePg("pg mode + drift stores", () => {
         .catch((err: unknown) => err);
       expect(driftFailure).toBeInstanceOf(AsguardPgError);
       expect((driftFailure as AsguardPgError).code).toBe("PG_UNREACHABLE");
+
+      // the operator surface wraps the same way — the reset and the raw read both
+      const unblockFailure = await createPgDriftStore(dead)
+        .unblock("pg/identity/unreachable")
+        .catch((err: unknown) => err);
+      expect(unblockFailure).toBeInstanceOf(AsguardPgError);
+      expect((unblockFailure as AsguardPgError).code).toBe("PG_UNREACHABLE");
+
+      const listFailure = await createPgDriftStore(dead)
+        .listBlocked()
+        .catch((err: unknown) => err);
+      expect(listFailure).toBeInstanceOf(AsguardPgError);
+      expect((listFailure as AsguardPgError).code).toBe("PG_UNREACHABLE");
     } finally {
       await dead.end();
     }

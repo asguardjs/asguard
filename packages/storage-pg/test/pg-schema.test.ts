@@ -14,7 +14,7 @@
 import { describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import { createPgStores } from "../src/create-pg-stores";
-import { provisionStores } from "../src/schema";
+import { createSchemaDdl, provisionStores, VECTOR_EXTENSION_DDL } from "../src/schema";
 import { runRetention } from "../src/retention";
 import { AsguardPgError } from "../src/error";
 import { describePg, withFreshDb } from "./pg-harness";
@@ -143,6 +143,130 @@ describePg("schema-qualified storage", () => {
 
       expect(await tablesUnder(pool, SCHEMA)).toEqual(ALL_TABLES.slice(0, 3));
       expect(await verdictsTable(pool, SCHEMA)).toBeNull();
+    });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// The verdicts ledger's `embed_model` column (plan 9). A stored vector is only
+// reusable if the ledger can name the encoder that minted it (spec §5: reuse
+// requires `embed_model` non-null AND corpus-consistent), so the column is part
+// of the DDL — and a pre-plan-9 table, whose vectors carry no stamp at all,
+// gains it by an additive ALTER that leaves its rows standing with NULL.
+// ---------------------------------------------------------------------------
+
+/**
+ * The verdicts DDL as plan 4 through plan 8 shipped it — copied verbatim, on purpose: this
+ * text is the fixture, and it pins the pre-plan-9 shape exactly as real deployments hold it
+ * (no `embed_model`). Deliberately NOT built from `verdictsDdl`, which now creates the column
+ * a table this old does not have.
+ */
+const PRE_PLAN9_VERDICTS_DDL = `CREATE TABLE IF NOT EXISTS "asguard".asguard_verdicts (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  ts timestamptz NOT NULL DEFAULT now(),
+  agent text NOT NULL,
+  identity_key text NOT NULL,
+  modality text NOT NULL,
+  action text NOT NULL,
+  leg text NOT NULL,
+  flagged boolean NOT NULL,
+  confidence real,
+  sim_in real,
+  sim_out real,
+  embed_band text,
+  decisions_p real,
+  decisions_band text,
+  latency_ms integer NOT NULL,
+  reason text,
+  original_action text,
+  embedding vector(768),
+  message_id text,
+  lang text,
+  created_at timestamptz NOT NULL DEFAULT now()
+)`;
+
+/** A verdict column's type, nullability, and position under `schema`, or undefined when absent. */
+async function verdictColumn(
+  pool: Pool,
+  schema: string,
+  column: string,
+): Promise<{ ordinal: number; dataType: string; nullable: boolean } | undefined> {
+  const result = await pool.query<{
+    ordinal_position: number;
+    data_type: string;
+    is_nullable: string;
+  }>(
+    "SELECT ordinal_position, data_type, is_nullable FROM information_schema.columns" +
+      " WHERE table_schema = $1 AND table_name = $2 AND column_name = $3",
+    [schema, "asguard_verdicts", column],
+  );
+  const row = result.rows[0];
+  return row === undefined
+    ? undefined
+    : { ordinal: row.ordinal_position, dataType: row.data_type, nullable: row.is_nullable === "YES" };
+}
+
+/** One row as pre-plan-9 code would have written it: only the NOT NULL columns it had. */
+async function insertLegacyVerdict(pool: Pool, agent: string): Promise<void> {
+  await pool.query(
+    `INSERT INTO "asguard".asguard_verdicts
+       (agent, identity_key, modality, action, leg, flagged, latency_ms)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [agent, "legacy/identity", "text", "allow", "embed-text", false, 7],
+  );
+}
+
+describePg("verdicts embed_model", () => {
+  it("a fresh boot's verdicts table carries embed_model — nullable text, right after lang", async () => {
+    await withFreshDb("asguard_embed_model_fresh", async (pool) => {
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+
+      // `lang` is the anchor the DDL sits the new column against; `created_at` stays last.
+      const lang = await verdictColumn(pool, "asguard", "lang");
+      expect(lang?.dataType).toBe("text");
+
+      const embedModel = await verdictColumn(pool, "asguard", "embed_model");
+      expect(embedModel?.dataType).toBe("text");
+      expect(embedModel?.nullable).toBe(true); // NULL = no embedding, or provenance unknown
+      expect(embedModel?.ordinal).toBe((lang?.ordinal ?? 0) + 1);
+    });
+  });
+
+  it("a pre-plan-9 table gains embed_model at boot — twice, with its legacy row intact", async () => {
+    await withFreshDb("asguard_embed_model_legacy", async (pool) => {
+      // The database as plan 8 left it: extension, schema, and the OLD verdicts table.
+      await pool.query(VECTOR_EXTENSION_DDL);
+      await pool.query(createSchemaDdl("asguard"));
+      await pool.query(PRE_PLAN9_VERDICTS_DDL);
+      expect(await verdictColumn(pool, "asguard", "embed_model")).toBeUndefined();
+
+      // A row the old code wrote before the column existed — the row that must survive.
+      await insertLegacyVerdict(pool, "legacy/agent");
+
+      // The boot DDL, run as boot runs it — and run AGAIN, because provisioning over a
+      // provisioned database is a no-op, not an error: the ALTER must be idempotent too.
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+
+      // The column exists, and the legacy row survived it with embed_model NULL — its vector
+      // (had it one) was minted by an encoder the table cannot name, which is exactly the
+      // value the promote flow reads as "do not reuse this vector, re-embed".
+      const embedModel = await verdictColumn(pool, "asguard", "embed_model");
+      expect(embedModel?.dataType).toBe("text");
+      expect(embedModel?.nullable).toBe(true);
+
+      const row = await pool.query<Record<string, unknown>>(
+        'SELECT agent, identity_key, action, latency_ms, embed_model FROM "asguard".asguard_verdicts WHERE agent = $1',
+        ["legacy/agent"],
+      );
+      expect(row.rows).toHaveLength(1);
+      expect(row.rows[0]).toMatchObject({
+        agent: "legacy/agent",
+        identity_key: "legacy/identity",
+        action: "allow",
+        latency_ms: 7,
+        embed_model: null,
+      });
     });
   });
 });

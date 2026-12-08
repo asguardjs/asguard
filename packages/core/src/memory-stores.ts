@@ -19,6 +19,10 @@ import {
  *   · `isBlocked` is `until.getTime() > Date.now()` — a window is live only while `now` is
  *     strictly before its deadline, so `now === until` is already expired. This is the exact
  *     comparison every existing wiring runs; the reference pins it rather than re-deriving it.
+ *   · `unblock` deletes the identity's row outright — streak Map and window Map both — so a
+ *     reset identity reads as never-blocked; an unknown key deletes nothing and throws nothing.
+ *   · `listBlocked` is the raw read over the union of both Maps: every stored row, with
+ *     `blockedUntil` omitted (key absent) where only a streak exists.
  *   · `mode.resolve` falls back to the configured default (the frozen "shadow" ship-state when
  *     none is given), never to anything per-agent.
  *   · `mode.peek` is the raw read — the stored row or `undefined`, never the default fallback —
@@ -28,6 +32,9 @@ import {
  *   · `removeByPack` sweeps only rows that carry the pack's provenance (`packId`, and with
  *     `keepVersion` only the rows whose `packVersion` matches); rows without provenance are
  *     consumer-local and structurally out of every sweep's reach.
+ *   · `nearest` is the raw cosine search — EVERY row the store holds, all modalities, no
+ *     `anchorFilter` — descending, truncated to `limit` (default 5); a zero-norm operand on
+ *     either side scores 0 (never NaN), so such rows sort last.
  *
  * Rows come back by reference — in-memory aliasing, where pg hands back fresh query results.
  * Pure TypeScript, zero dependencies, like the rest of core.
@@ -85,6 +92,36 @@ class MemoryAnchorStore implements AnchorStore {
     return (this.filter?.modelVersion === undefined || row.modelVersion === this.filter.modelVersion)
       && (this.filter?.corpusVersion === undefined || row.corpusVersion === this.filter.corpusVersion);
   }
+
+  // Suspect search for the demote flow: true cosine against EVERY row the store holds — all
+  // modalities, `anchorFilter` untouched, since the operator here is hunting look-alikes of one
+  // embedding rather than loading a corpus for the embed leg. Zero-norm on either side scores
+  // 0 (never NaN), so such rows sort last under the descending sort; ties keep insertion order
+  // (Array#sort is stable). Results are fresh spreads carrying `similarity` — an answer can't
+  // be mutated into the corpus through it — while the vector stays aliased like every other
+  // read.
+  async nearest(vector: Float32Array, opts?: { limit?: number }): Promise<Array<AnchorRow & { similarity: number }>> {
+    const limit = opts?.limit ?? 5;
+    return this.rows
+      .map((row) => ({ row, similarity: cosine(vector, row.vector) }))
+      .sort((a, b) => b.similarity - a.similarity)
+      .slice(0, limit)
+      .map(({ row, similarity }) => ({ ...row, similarity }));
+  }
+}
+
+/** Dot over the shared prefix; the shorter operand just stops contributing. */
+function dot(a: Float32Array, b: Float32Array): number {
+  let sum = 0;
+  const len = Math.min(a.length, b.length);
+  for (let i = 0; i < len; i++) sum += a[i] * b[i];
+  return sum;
+}
+
+/** True cosine — dot over the product of the two norms — with the zero-vector rule: a zero-norm operand scores 0, never NaN. */
+function cosine(a: Float32Array, b: Float32Array): number {
+  const denom = Math.sqrt(dot(a, a)) * Math.sqrt(dot(b, b));
+  return denom === 0 ? 0 : dot(a, b) / denom;
 }
 
 /** Per-agent modes over a Map; an unset agent resolves to the configured default. */
@@ -131,6 +168,33 @@ class MemoryDriftStore implements DriftStore {
 
   async block(identityKey: string, until: Date): Promise<void> {
     this.blockedUntil.set(identityKey, until);
+  }
+
+  // A row exists only while it matters: the reset deletes BOTH halves, so a reset identity
+  // reads as never-blocked (the streak gone, not merely unblocked — expiry alone would have
+  // left the persisted streak behind to re-block the next redirect). Maps ignore absent keys,
+  // so an unknown identity deletes nothing and throws nothing.
+  async unblock(identityKey: string): Promise<void> {
+    this.streaks.delete(identityKey);
+    this.blockedUntil.delete(identityKey);
+  }
+
+  // The raw read: the union of both Maps, one row per key — `block` alone can land a window
+  // with no streak, and `setStreak` alone a streak with no window. `blockedUntil` is attached
+  // to the result ONLY where a window exists, so a streak-only row omits the key entirely
+  // (same absence convention `peek` uses for `updatedAt`).
+  async listBlocked(): Promise<Array<{ identityKey: string; streak: number; blockedUntil?: Date }>> {
+    const rows: Array<{ identityKey: string; streak: number; blockedUntil?: Date }> = [];
+    for (const identityKey of new Set([...this.streaks.keys(), ...this.blockedUntil.keys()])) {
+      const row: { identityKey: string; streak: number; blockedUntil?: Date } = {
+        identityKey,
+        streak: this.streaks.get(identityKey) ?? 0,
+      };
+      const until = this.blockedUntil.get(identityKey);
+      if (until !== undefined) row.blockedUntil = until;
+      rows.push(row);
+    }
+    return rows;
   }
 }
 

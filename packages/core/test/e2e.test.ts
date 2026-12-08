@@ -218,6 +218,23 @@ class FakeDriftStore implements DriftStore {
   getStreak(identityKey: string) { return Promise.resolve(this.streaks.get(identityKey) ?? 0); }
   async setStreak(identityKey: string, streak: number) { this.streaks.set(identityKey, streak); }
   async block(identityKey: string, until: Date) { this.blockedUntil.set(identityKey, until); }
+  async unblock(identityKey: string) {
+    this.streaks.delete(identityKey);
+    this.blockedUntil.delete(identityKey);
+  }
+  async listBlocked(): Promise<Array<{ identityKey: string; streak: number; blockedUntil?: Date }>> {
+    const rows: Array<{ identityKey: string; streak: number; blockedUntil?: Date }> = [];
+    for (const identityKey of new Set([...this.streaks.keys(), ...this.blockedUntil.keys()])) {
+      const row: { identityKey: string; streak: number; blockedUntil?: Date } = {
+        identityKey,
+        streak: this.streaks.get(identityKey) ?? 0,
+      };
+      const until = this.blockedUntil.get(identityKey);
+      if (until !== undefined) row.blockedUntil = until;
+      rows.push(row);
+    }
+    return rows;
+  }
 }
 
 class FakeSink implements VerdictSink {

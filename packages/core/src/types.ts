@@ -69,6 +69,17 @@ export interface AnchorStore {
    * touched — consumer-local rows are structurally out of every sweep's reach.
    */
   removeByPack(packId: string, opts?: { keepVersion?: string }): Promise<void>;
+  /**
+   * The suspect search behind the demote flow: THIS store's rows ranked by true cosine
+   * similarity to `vector` — dot over the product of the two norms — descending, truncated to
+   * `limit` (default 5). A zero-norm operand on either side scores 0 instead of NaN (the embed
+   * leg's zero-vector rule), so such rows sort last. The search is raw: EVERY row the store
+   * holds, across all modalities and ignoring any configured `anchorFilter` — that filter
+   * narrows `load` to the corpus the embed leg scores against, while the operator here is
+   * hunting look-alikes of one verdict's embedding. Optional on the port so implementations
+   * written before it still satisfy `AnchorStore`.
+   */
+  nearest?(vector: Float32Array, opts?: { limit?: number }): Promise<Array<AnchorRow & { similarity: number }>>;
 }
 export interface ModeStore {
   resolve(agent: string): Promise<GuardMode>;
@@ -83,11 +94,41 @@ export interface ModeStore {
    */
   peek?(agent: string): Promise<{ mode: GuardMode; updatedAt?: Date } | undefined>;
 }
+/**
+ * One drift row as the operator surfaces read it: the streak ledger entry, with the block
+ * window attached only where one exists. Named here (rather than left inline on `listBlocked`)
+ * so an operator surface can project it onto its own reply shape by name — the nestjs drift
+ * controller's `DriftEntryDto` builder consumes exactly this.
+ */
+export interface DriftRow {
+  /** The identity the streak and block window are tracked under. */
+  identityKey: string;
+  /** Consecutive redirects since the last allow — 0 on a block-only row (blocking never set one). */
+  streak: number;
+  /** The block window's deadline. Key ABSENT when the row carries no window — never null. */
+  blockedUntil?: Date;
+}
 export interface DriftStore {
   isBlocked(identityKey: string): Promise<boolean>;
   getStreak(identityKey: string): Promise<number>;
   setStreak(identityKey: string, streak: number): Promise<void>;
   block(identityKey: string, until: Date): Promise<void>;
+  /**
+   * The operator's reset for a drift block: the identity's row goes ENTIRELY — window and
+   * streak — so a reset identity reads as never-blocked (`isBlocked` false, `getStreak` 0).
+   * The streak must go with the window because the design letter persists it across a block:
+   * expiry alone leaves it behind, and the next redirect would re-block immediately. Unblocking
+   * an unknown key deletes nothing and throws nothing. Required on the port — an admin surface
+   * that cannot lift a block is not an admin surface.
+   */
+  unblock(identityKey: string): Promise<void>;
+  /**
+   * The raw read for operator surfaces: EVERY stored row (`DriftRow`), streaks included — a row
+   * exists once a streak is set, blocked or not, so an operator sees who is accumulating toward
+   * a block as well as who is under one. A row carrying no window omits `blockedUntil` (key
+   * absent, not null), the same absence convention `peek` uses for `updatedAt`.
+   */
+  listBlocked(): Promise<DriftRow[]>;
 }
 export interface VerdictSink { write(verdict: Verdict & { agent: string; identityKey: string }): Promise<void> }
 export interface LoggerPort { error(message: string, meta?: Record<string, unknown>): void }

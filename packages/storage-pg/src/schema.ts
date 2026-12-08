@@ -130,8 +130,21 @@ export function verdictsDdl(schema: string): string {
   embedding vector(768),
   message_id text,
   lang text,
+  embed_model text,
   created_at timestamptz NOT NULL DEFAULT now()
 )`;
+}
+
+/**
+ * The plan-9 migration for a table `verdictsDdl` declined to create because it was already
+ * there: `CREATE TABLE IF NOT EXISTS` cannot widen an existing verdicts table, so the boot
+ * chain runs this ALTER right after it and every pre-plan-9 deployment gains the column at
+ * its next boot. Idempotent like the rest of the chain (`ADD COLUMN IF NOT EXISTS`) and
+ * purely additive — the rows the ledger already holds survive it with `embed_model` NULL,
+ * which is the honest value: their vectors were minted by an encoder the table cannot name.
+ */
+export function verdictsEmbedModelDdl(schema: string): string {
+  return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS embed_model text`;
 }
 
 /** Retention (Task 9) deletes by `ts`, so that column carries the only index. */
@@ -161,7 +174,13 @@ function driftSteps(schema: string): string[] {
   return [createSchemaDdl(schema), VECTOR_EXTENSION_DDL, driftDdl(schema)];
 }
 function verdictsSteps(schema: string): string[] {
-  return [createSchemaDdl(schema), VECTOR_EXTENSION_DDL, verdictsDdl(schema), verdictsTsIndexDdl(schema)];
+  return [
+    createSchemaDdl(schema),
+    VECTOR_EXTENSION_DDL,
+    verdictsDdl(schema),
+    verdictsEmbedModelDdl(schema),
+    verdictsTsIndexDdl(schema),
+  ];
 }
 
 /** pg errors arrive as `Error` here; anything else is stringified as-is. */
