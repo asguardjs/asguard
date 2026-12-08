@@ -1,16 +1,6 @@
-// The pg arm of the store contract for the verdict sink — the last interim reference to go
-// real. The bundle handed to the plain contract composes the FULL pg state for the first
-// time: pg anchors (Task 7), pg modes + drift (Task 6), and the pg sink (this task) — no
-// memory reference anywhere, which is what makes the suite's "write resolves" case a
-// statement about the real pg writer rather than about a quiet stand-in.
-//
-// The pool belongs to THIS file, not to `make`: the contract suite never closes a bundle
-// (`StoresBundle` has no close), so the arm that owns the pool tears it down in afterAll —
-// the exact discipline the suite header asks of an arm.
-//
-// Isolation: the sink only ever appends, so every pg-specific case TRUNCATEs
-// asguard_verdicts (via beforeEach) and reads back by its own agent key, which is what keeps
-// these cases order-independent; `make` TRUNCATEs all four pg tables for the contract block.
+// The pg arm of the store contract for the verdict sink: a full-pg bundle, no memory reference.
+// The pool belongs to THIS file, not `make` — the suite never closes a bundle, so the arm
+// tears it down in afterAll. The sink only appends: cases TRUNCATE per beforeEach.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import type { StoresBundle } from "@triptip-org/asguard-core";
@@ -41,9 +31,8 @@ function minimalVerdict(overrides: Partial<PgSinkInput> = {}): PgSinkInput {
 }
 
 /**
- * The extended-input embedding fixture: 768 dims (the `vector(768)` column's pin) and unit
- * length — `v[0] = 1` with zeros elsewhere is norm exactly 1, and 1 is exactly representable
- * in float32, so the stored value survives the column bit-exactly.
+ * 768 dims (the column's pin) and unit length — `v[0] = 1` is exactly representable in
+ * float32, so the stored value survives the column bit-exactly.
  */
 function unitVector768(): Float32Array {
   const vector = new Float32Array(768);
@@ -87,17 +76,14 @@ describePg("pg verdict sink", () => {
     await pool.end();
   });
 
-  // Applies to every case in this file, contract cases included: an empty ledger to write
-  // into is all the isolation a sink needs, and a TRUNCATE is harmless to a case that does
-  // not read the table back.
+  // Applies to every case: an empty ledger is all the isolation a sink needs.
   beforeEach(async () => {
     await pool.query("TRUNCATE \"asguard\".asguard_verdicts");
   });
 
   /**
-   * A FRESH full-pg bundle per call: the contract cases assume empty state, so `make`
-   * TRUNCATEs all four pg tables before returning — which also keeps "first id-less mint is
-   * anchor-1" true for the collision block.
+   * A FRESH full-pg bundle per call: TRUNCATEs all four pg tables — which also keeps "first
+   * id-less mint is anchor-1" true for the collision block.
    */
   const make = async (): Promise<StoresBundle> => {
     await pool.query(
@@ -113,11 +99,8 @@ describePg("pg verdict sink", () => {
 
   defineStoreContract("pg verdicts (full pg bundle)", () => make());
 
-  // ---------------------------------------------------------------------------
   // PG-specific behavior the port contract cannot see: which columns the write fills, what
-  // it refuses to carry, and what the factory wires. Keys stay under pg-sink/* so nothing
-  // here reads another case's rows and nothing depends on vitest's execution order.
-  // ---------------------------------------------------------------------------
+  // it refuses to carry, and what the factory wires. Keys stay under pg-sink/*.
 
   it("a minimal verdict lands exactly one row — band fields, reason, original_action, embedding, message_id, lang all null", async () => {
     await expect(createPgVerdictSink(pool).write(minimalVerdict())).resolves.toBeUndefined();
@@ -198,8 +181,7 @@ describePg("pg verdict sink", () => {
     expect(row?.message_id).toBe("m-1");
     expect(row?.lang).toBe("en");
 
-    // `embedding::text` is the pgvector literal the column hands back — brackets, commas, no
-    // spaces — and it parses into the vector the case sent in.
+    // `embedding::text` is the pgvector literal — brackets, commas, no spaces.
     const literal = await pool.query<{ embedding: string }>(
       "SELECT embedding::text AS embedding FROM \"asguard\".asguard_verdicts WHERE agent = $1",
       ["pg-sink/embedded"],
@@ -215,15 +197,13 @@ describePg("pg verdict sink", () => {
 
   it("embed_model carries the embedding's modelVersion on an embedded write and NULL without one", async () => {
     const sink = createPgVerdictSink(pool);
-    // The with-embedding shape is the ONLY one that stamps: the vector arrives with the name
-    // of the encoder that produced it, so the row can say so.
+    // The with-embedding shape is the ONLY one that stamps.
     await sink.write(
       minimalVerdict({
         embedding: { vector: unitVector768(), modelVersion: "pg-sink-m9" },
         agent: "pg-sink/embed-model",
       }),
     );
-    // The without-embedding shape has no vector, hence no provenance — NULL, never inferred.
     await sink.write(minimalVerdict({ agent: "pg-sink/no-embed-model" }));
 
     expect((await rowByAgent(pool, "pg-sink/embed-model"))?.embed_model).toBe("pg-sink-m9");
@@ -231,21 +211,16 @@ describePg("pg verdict sink", () => {
   });
 
   it("the ledger carries no raw-text column — the column list is exactly the frozen DDL's", async () => {
-    // Schema-scoped: the ledger is read out of the `asguard` schema, not out of whatever
-    // else in this database happens to share the table's name.
     const result = await pool.query<{ column_name: string }>(
       "SELECT column_name FROM information_schema.columns WHERE table_schema = $1 AND table_name = $2",
       ["asguard", "asguard_verdicts"],
     );
     const columns = result.rows.map((row) => row.column_name).sort();
 
-    // The exact list schema.ts's verdicts DDL creates (the CREATE TABLE plus the additive
-    // embed_model ALTER), no more and no less: a column that appears here without being in
-    // that list means the schema moved and the pin must be re-cut, not that the sink quietly
-    // started writing somewhere new.
+    // The exact DDL list (CREATE TABLE plus the additive embed_model ALTER), no more, no
+    // less: a new column means the schema moved and this pin must be re-cut.
     expect(columns).toEqual([...DDL_COLUMNS].sort());
 
-    // The load-bearing half, spelled out: none of these names may ever exist on the table.
     for (const forbidden of ["content", "text", "utterance", "message"]) {
       expect(columns).not.toContain(forbidden);
     }
@@ -262,16 +237,14 @@ describePg("pg verdict sink", () => {
     const { calls, logger } = fakeLogger();
     const stores = await createPgStores({ pool }, { telemetry: false, logger });
     try {
-      // The opt-out's ONE boot line (the design's telemetry constraint: a chosen silence must
-      // be visible) — and nothing else, before a single write happens.
+      // The opt-out's ONE boot line — a chosen silence must be visible — before any write.
       expect(calls).toHaveLength(1);
       expect(calls[0][0]).toContain("telemetry disabled");
       const bootLines = calls.length;
 
       await expect(stores.verdictSink.write(minimalVerdict())).resolves.toBeUndefined();
 
-      // The ledger this write would have fed is absent (telemetry withheld its DDL) — or, on
-      // this shared database, already provisioned by another suite and therefore empty.
+      // The ledger this write would have fed is absent — or, on a shared database, empty.
       // Either way the write landed nowhere.
       const reg = await pool.query<{ reg: string | null }>(
         "SELECT to_regclass('asguard.asguard_verdicts') AS reg",
@@ -283,8 +256,7 @@ describePg("pg verdict sink", () => {
         expect(count.rows[0]?.n).toBe(0);
       }
 
-      // And the quiet half: not one logger.error across the whole write path — the boot line
-      // above is still the only thing the logger ever saw.
+      // The quiet half: the boot line above is still the only thing the logger ever saw.
       expect(calls).toHaveLength(bootLines);
     } finally {
       await stores.close(); // injected pool — stays open for the other cases
@@ -302,8 +274,7 @@ describePg("pg verdict sink", () => {
   });
 
   it("a pool that cannot answer rejects PG_UNREACHABLE with the original error as cause", async () => {
-    // Nothing listens here, so the write fails at connect time — the one path where a sink
-    // error is a transport failure rather than a data failure.
+    // Nothing listens here: the write fails at connect time.
     const dead = new Pool({
       connectionString: "postgres://postgres:asguard@127.0.0.1:5999/postgres",
       connectionTimeoutMillis: 1000,

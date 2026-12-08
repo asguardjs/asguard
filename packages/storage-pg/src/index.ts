@@ -1,11 +1,6 @@
-// The package's public surface: the pgvector text-literal helpers (both directions of the
-// round trip), the storage error, the schema of record (its DDL and the provisioners that
-// run it), the store factory, and the retention job the factory's method delegates to. The
-// DDL is exported because a consumer embedding asguard into its own migration system needs
-// the exact statements — copying them here would fork the schema. The `*_DDL` constants are
-// the default deployment's statements; a consumer naming its own schema builds them from the
-// same `*Ddl(schema)` functions instead. All four stores are pg now, the verdict sink
-// included.
+// Public surface. The DDL is exported so a consumer's migration system runs the exact
+// statements instead of forking the schema; `*_DDL` are the default schema's, custom schemas
+// build from the `*Ddl(schema)` functions.
 
 export { AsguardPgError } from "./error";
 export { assertUnitVector, fromPgVector, toPgVector } from "./serialize";
@@ -27,10 +22,7 @@ export {
   type PgDeps, type PgStorageInfo, type PgStores, type PgStoresOpts,
 } from "./create-pg-stores";
 export { runRetention, type RetentionOpts } from "./retention";
-// The ledger's read side, next to its writer: the same schema knowledge, the same schema
-// guard, and no raw text in either the statements or the returned rows. The record-level
-// pair (`getVerdict` / `corpusModelVersions`) is the promote flow's source and validation
-// target, exported beside the aggregates it sits next to.
+// The ledger's read side: same schema knowledge and guard, no raw text in statements or rows.
 export {
   corpusModelVersions, getVerdict, ledgerStats, recentVerdicts,
   type CorpusModelVersionsOpts, type GetVerdictOpts, type LedgerRow,

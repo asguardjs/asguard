@@ -6,10 +6,8 @@ import { generateSchema, type SchemaObject } from "@nestjs/swagger";
 import { Test } from "@nestjs/testing";
 import type { LedgerRow, LedgerSummary, VerdictRecord } from "@triptip-org/asguard-storage-pg";
 import type { PgDeps } from "@triptip-org/asguard";
-// The brief mandates mocking the read fns themselves (not faking the pool beneath them, as
-// T10's suite does): the controller's contract with the ledger read is call-and-shape — what
-// it passes (THE boot's pgDeps, the parsed limit, the parsed id) and what it replies (the
-// explicit DTO pick) — and vi.mock pins exactly that boundary.
+// The read fns are mocked, not the pool beneath them (as the anchors suite does): the
+// controller's contract with the ledger read is call-and-shape, and vi.mock pins exactly that.
 vi.mock("@triptip-org/asguard-storage-pg", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@triptip-org/asguard-storage-pg")>();
   return { ...actual, getVerdict: vi.fn(), ledgerStats: vi.fn(), recentVerdicts: vi.fn() };
@@ -34,17 +32,13 @@ const reads = {
 
 // ─── the harness ───────────────────────────────────────────────────────────────
 
-/**
- * A PgDeps the mocked reads never touch — present only so `requirePg` has something to
- * forward. The `toHaveBeenCalledWith` pins below assert the controller passes THIS instance
- * (the boot's own handle), not a lookalike.
- */
+// A PgDeps the mocked reads never touch — present only so `requirePg` has something to forward;
+// the `toHaveBeenCalledWith` pins below assert the controller passes THIS instance.
 const PG_DEPS = { pool: {} } as unknown as PgDeps;
 
 function makeCtx(opts: { pg?: PgDeps } = {}) {
-  // The observability controller reads exactly one field off the context — `pgDeps` — so the
-  // stub is partial on purpose and the cast says so (`as unknown as`, the intentional-
-  // conversion form), the same shape T10's harness uses.
+  // The controller reads exactly one field off the context — `pgDeps` — so the stub is partial
+  // on purpose and the cast says so (`as unknown as`, the intentional-conversion form).
   const ctx: AsguardAdminContext = {
     guard: {} as AsguardAdminContext["guard"],
     wiring: {} as unknown as AsguardAdminContext["wiring"],
@@ -119,7 +113,7 @@ describe("ObservabilityAdminController — GET verdicts", () => {
     expect(Object.keys(first).sort()).toEqual(
       ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg", "originalAction", "ts"],
     );
-    // NULL columns stay null — the feed's key set is FIXED at ten fields, full row or not
+    // NULL columns stay null — the feed's key set is fixed at ten fields, full row or not
     expect(result.verdicts[1].originalAction).toBeNull();
     expect(result.verdicts[1].embedBand).toBeNull();
     expect(result.verdicts[1].decisionsP).toBeNull();
@@ -132,7 +126,6 @@ describe("ObservabilityAdminController — GET verdicts", () => {
     const { controller } = await boot(ctx);
 
     await controller.verdicts();
-    // the boot's own handle, not a lookalike; the read's own default (10) stays in charge
     expect(reads.recentVerdicts).toHaveBeenCalledTimes(1);
     expect(reads.recentVerdicts).toHaveBeenCalledWith(PG_DEPS, {});
   });
@@ -173,8 +166,8 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
     const { controller } = await boot(ctx);
 
     const dto: VerdictRecordDto = await controller.verdict("7");
-    // the VECTOR never serializes: 768 floats of noise to an operator, a payload bomb on the
-    // route an operator opens first — `hasEmbedding` + `embedModel` carry the fact instead
+    // the VECTOR never serializes: a payload bomb on the route an operator opens first —
+    // `hasEmbedding` + `embedModel` carry the fact instead
     expect(Object.keys(dto).sort()).toEqual(
       ["action", "agent", "decisionsP", "embedBand", "embedModel", "flagged", "hasEmbedding", "id",
         "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "ts"],
@@ -187,13 +180,13 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
     expect(dto.lang).toBe("en");
     expect(dto.messageId).toBe("m-1");
     expect(dto.ts).toBe("2026-12-01T00:00:00.000Z");
-    // the controller passed the PARSED integer, not the raw path string
+    // the PARSED integer was passed, not the raw path string
     expect(reads.getVerdict).toHaveBeenCalledWith(PG_DEPS, 7);
   });
 
   it("reads hasEmbedding true beside a NULL stamp — the pre-plan-9 row's honest state", async () => {
-    // a stored vector nobody names: the vector is real data (presence true), the stamp is
-    // NULL (provenance unknown) — both facts must survive, because promote reads the stamp
+    // a stored vector nobody names: presence true, provenance NULL — both survive, because
+    // promote reads the stamp
     reads.getVerdict.mockResolvedValue(
       verdictRecord({ embedding: { vector: new Float32Array([1, 0, 0, 0]) }, embedModel: null }),
     );
@@ -222,8 +215,7 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
   });
 
   it("is loud when the id names no row — including a NEGATIVE id (storage's guard is type-only)", async () => {
-    // T6's ruling: `assertVerdictId` admits negative integers, and they simply name no row —
-    // the route's not-found error is the honest reply, never a silent undefined.
+    // `assertVerdictId` admits negative integers; they simply name no row
     reads.getVerdict.mockResolvedValue(undefined);
     const { ctx } = makeCtx({ pg: PG_DEPS });
     const { controller } = await boot(ctx);
@@ -266,7 +258,7 @@ describe("ObservabilityAdminController — GET ledger", () => {
     const { controller } = await boot(ctx);
 
     const dto: LedgerSummaryDto = await controller.ledger();
-    expect(dto).toEqual(stats); // every bucket lands, `byLeg` included
+    expect(dto).toEqual(stats);
     expect(Object.keys(dto).sort()).toEqual(["allowed", "ambiguous", "byLeg", "deflected", "total"]);
     expect(dto.byLeg).toEqual({ "embed-text": 60, decisions: 30, drift: 10 });
     expect(reads.ledgerStats).toHaveBeenCalledWith(PG_DEPS);
@@ -303,8 +295,7 @@ describe("ObservabilityAdminController route and swagger metadata", () => {
   });
 
   it("carries no pipe anywhere — every route is a read", () => {
-    // The per-route ValidationPipe exists for BODIES; these three routes take none, so not
-    // one handler may carry pipe metadata (the global-pipe rule: the host's pipe is theirs).
+    // these routes take no body, so no handler may carry pipe metadata — the host's global pipe is theirs
     for (const method of ["verdicts", "verdict", "ledger"]) {
       expect(Reflect.getMetadata(PIPES_METADATA, proto[method])).toBeUndefined();
     }

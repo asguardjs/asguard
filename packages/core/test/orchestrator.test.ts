@@ -8,8 +8,6 @@ import {
   type Verdict, type VerdictAction, type VerdictSink,
 } from "../src/types";
 
-// ─── fixtures ───
-
 /** Pinned instant for the drift tracker — the orchestrator's own clock is the separate `now`. */
 const FIXED_NOW = new Date(1_700_000_000_000);
 
@@ -43,7 +41,7 @@ class FakeModeStore implements ModeStore {
   }
 }
 
-/** In-memory DriftStore behind the REAL DriftTracker — the enforce tests exercise the real streak math. */
+/** In-memory DriftStore behind the real DriftTracker — the enforce tests exercise the real streak math. */
 class FakeDriftStore implements DriftStore {
   readonly streaks = new Map<string, number>();
   readonly blockedUntil = new Map<string, Date>();
@@ -69,8 +67,7 @@ class FakeDriftStore implements DriftStore {
     this.blockedUntil.set(identityKey, until);
     return Promise.resolve();
   }
-  // unblock/listBlocked stay plain — the failOn grid covers only the four calls the cascade
-  // makes; these two serve the port's admin surface and own no rejection cases here.
+  // unblock/listBlocked stay plain: the failOn grid covers only the four calls the cascade makes
   unblock(identityKey: string): Promise<void> {
     this.streaks.delete(identityKey);
     this.blockedUntil.delete(identityKey);
@@ -104,7 +101,7 @@ class FakeSink implements VerdictSink {
   }
 }
 
-/** Stub leg per the brief: `{name, modality:"text", supports, evaluate}` with a canned result. */
+/** Stub leg: canned result, `supports` overridable. */
 function stubLeg(
   name: string,
   result: LegResult | Error,
@@ -170,15 +167,12 @@ function harness(opts: {
   if (opts.failResolve) modes.failResolve = true;
   const fakeSink = new FakeSink();
   fakeSink.behavior = opts.sink ?? "ok";
-  // an override replaces the fake outright, and only the tests that supply one forgo `.writes`,
-  // so the narrowed type states that invariant instead of a union no caller ever narrows
+  // an override replaces the fake outright, and only tests supplying one forgo `.writes`
   const sink = (opts.sinkOverride ?? fakeSink) as FakeSink;
   const { now, advance } = fakeClock();
   const deps: TopicGuardDeps = { legs: opts.legs ?? [], drift, sink, modes, config, logger, now };
   return { guard: createTopicGuard(deps), store, modes, sink, errors, advance };
 }
-
-// ─── short-circuits ───
 
 describe("createTopicGuard — short-circuits", () => {
   it("empty content → ALLOW flagged by the orchestrator, no leg consulted", async () => {
@@ -274,8 +268,6 @@ describe("createTopicGuard — short-circuits", () => {
   });
 });
 
-// ─── drift gate ───
-
 describe("createTopicGuard — blocked identity", () => {
   it("blocked identity → BLOCK with leg drift and BLOCK_REASON, legs never run", async () => {
     const legs = [stubLeg("embed-text", decide(verdictOf("allow", "embed-text")))];
@@ -302,8 +294,6 @@ describe("createTopicGuard — blocked identity", () => {
     });
   });
 });
-
-// ─── cascade ───
 
 describe("createTopicGuard — cascade", () => {
   it("first decisive leg wins: an L1 allow is returned verbatim and later legs never run", async () => {
@@ -374,8 +364,6 @@ describe("createTopicGuard — cascade", () => {
     expect(verdict.modality).toBe("text");
   });
 });
-
-// ─── mode semantics ───
 
 describe("createTopicGuard — shadow mode", () => {
   it("an L1 redirect is converted to ALLOW + flagged with originalAction preserved", async () => {
@@ -456,8 +444,6 @@ describe("createTopicGuard — enforce mode", () => {
   });
 });
 
-// ─── drift ledger rulings (review round 1) ───
-
 describe("createTopicGuard — drift ledger rulings", () => {
   it("a blank-content check leaves the streak ledger untouched — no reset, no write", async () => {
     const legs = [stubLeg("embed-text", decide(verdictOf("allow", "embed-text")))];
@@ -490,7 +476,7 @@ describe("createTopicGuard — drift ledger rulings", () => {
     const verdict = await guard.check(makeInput());
 
     expect(verdict).toMatchObject({ action: "block", leg: "drift" });
-    expect(store.streaks.size).toBe(0);                // no streak write of any kind
+    expect(store.streaks.size).toBe(0);
   });
 
   it("an all-abstain ALLOW is an evaluated turn — it resets the streak", async () => {
@@ -504,8 +490,6 @@ describe("createTopicGuard — drift ledger rulings", () => {
     expect(store.streaks.get("identity-1")).toBe(0);
   });
 });
-
-// ─── failure behavior ───
 
 describe("createTopicGuard — failure behavior", () => {
   it("a leg that throws fails open: ALLOW flagged + logger.error, later legs never run", async () => {
@@ -586,8 +570,8 @@ describe("createTopicGuard — failure behavior", () => {
 
     const verdict = await guard.check(makeInput());
 
-    // Task 6's contract: the tracker swallows the store error and reports not-blocked, so check()
-    // sees an ordinary all-abstain turn — the OUTER net is pinned by the malformed-input test above
+    // the tracker swallows the store error and reports not-blocked, so check() sees an ordinary
+    // all-abstain turn — the outer net is pinned by the malformed-input test above
     expect(verdict).toMatchObject({ action: "allow", flagged: true, leg: "orchestrator" });
     expect(errors).toHaveLength(1);
     expect(errors[0].message).toContain("drift");

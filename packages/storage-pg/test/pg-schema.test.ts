@@ -1,16 +1,6 @@
-// The storage amendment (2026-11-30): asguard's four tables do not live in `public` — they
-// live under a dedicated schema, `"asguard"` by default, configurable with `opts.schema`.
-// Every statement this package runs (the DDL, all four stores' SQL, retention's DELETE) is
-// schema-qualified, so a consumer's own tables under the same schema are never touched and
-// asguard's tables are invisible to anything else in `public`.
-//
-// Two blocks:
-//   · the gated cases provision into a THROWAWAY database (pg-harness's `withFreshDb`) —
-//     "asguard's tables are the only asguard tables, and public has none" is an assertion
-//     about the whole database, so a clean slate is what makes it mean something;
-//   · the schema-name guard cases run UN-gated, like the retention window guard they mirror:
-//     a bad name must be refused in the caller's process, before any connection is opened,
-//     so a poisoned pool proves the refusal never reached Postgres.
+// Schema-qualified storage: asguard's four tables live under a dedicated schema ("asguard" by
+// default), never in `public`. Gated cases provision into a THROWAWAY database (the "public
+// has none" assertion needs a clean slate); name-guard cases run un-gated on a poisoned pool.
 import { describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import { createPgStores } from "../src/create-pg-stores";
@@ -65,11 +55,9 @@ describePg("schema-qualified storage", () => {
       expect(status).toEqual({ ok: true });
 
       expect(await tablesUnder(pool, "asguard")).toEqual(ALL_TABLES);
-      // The load-bearing half: the stray public tables plan 4 created are gone for good —
-      // a provisioned database has NO asguard table in public, under any name.
+      // The load-bearing half: no asguard table in public, under any name.
       expect(await tablesUnder(pool, "public")).toEqual([]);
 
-      // regclass sees the qualified name, and the table answers to it.
       expect(await verdictsTable(pool, "asguard")).toBe("asguard.asguard_verdicts");
       await expect(pool.query('SELECT 1 FROM "asguard".asguard_anchors')).resolves.toBeDefined();
     });
@@ -85,7 +73,6 @@ describePg("schema-qualified storage", () => {
       expect(await tablesUnder(pool, SCHEMA)).toEqual(ALL_TABLES);
       expect(await tablesUnder(pool, "public")).toEqual([]);
 
-      // A real bundle built against the custom schema: all four ports go through it.
       const stores = await createPgStores({ pool }, { schema: SCHEMA });
       try {
         await stores.anchorStore.upsert(anchorRow("schema/custom/anchors"));
@@ -102,8 +89,7 @@ describePg("schema-qualified storage", () => {
           identityKey: "schema/custom/identity",
         });
 
-        // Every row is readable under the custom schema — and nowhere else. The unqualified
-        // read fails, which is the proof the tables are not hiding in public or search_path.
+        // Readable under the custom schema and nowhere else — the unqualified read must fail.
         await expect(
           pool.query("SELECT 1 FROM asguard_anchors"),
         ).rejects.toThrowError(/does not exist/);
@@ -147,19 +133,13 @@ describePg("schema-qualified storage", () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// The verdicts ledger's `embed_model` column (plan 9). A stored vector is only
-// reusable if the ledger can name the encoder that minted it (spec §5: reuse
-// requires `embed_model` non-null AND corpus-consistent), so the column is part
-// of the DDL — and a pre-plan-9 table, whose vectors carry no stamp at all,
-// gains it by an additive ALTER that leaves its rows standing with NULL.
-// ---------------------------------------------------------------------------
+// The verdicts ledger's `embed_model` column: a stored vector is only reusable if the ledger
+// can name its encoder (spec §5), so the column is DDL — and a pre-plan-9 table gains it by
+// an additive ALTER that leaves its rows standing with NULL.
 
 /**
- * The verdicts DDL as plan 4 through plan 8 shipped it — copied verbatim, on purpose: this
- * text is the fixture, and it pins the pre-plan-9 shape exactly as real deployments hold it
- * (no `embed_model`). Deliberately NOT built from `verdictsDdl`, which now creates the column
- * a table this old does not have.
+ * The verdicts DDL as it shipped before `embed_model`, copied verbatim on purpose: this text
+ * is the fixture, pinning the pre-plan-9 shape exactly as real deployments hold it.
  */
 const PRE_PLAN9_VERDICTS_DDL = `CREATE TABLE IF NOT EXISTS "asguard".asguard_verdicts (
   id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -234,23 +214,20 @@ describePg("verdicts embed_model", () => {
 
   it("a pre-plan-9 table gains embed_model at boot — twice, with its legacy row intact", async () => {
     await withFreshDb("asguard_embed_model_legacy", async (pool) => {
-      // The database as plan 8 left it: extension, schema, and the OLD verdicts table.
+      // The database as it shipped before the column: extension, schema, old verdicts table.
       await pool.query(VECTOR_EXTENSION_DDL);
       await pool.query(createSchemaDdl("asguard"));
       await pool.query(PRE_PLAN9_VERDICTS_DDL);
       expect(await verdictColumn(pool, "asguard", "embed_model")).toBeUndefined();
 
-      // A row the old code wrote before the column existed — the row that must survive.
       await insertLegacyVerdict(pool, "legacy/agent");
 
-      // The boot DDL, run as boot runs it — and run AGAIN, because provisioning over a
-      // provisioned database is a no-op, not an error: the ALTER must be idempotent too.
+      // The boot DDL, run twice: the ALTER must be idempotent too.
       expect(await provisionStores(pool)).toEqual({ ok: true });
       expect(await provisionStores(pool)).toEqual({ ok: true });
 
-      // The column exists, and the legacy row survived it with embed_model NULL — its vector
-      // (had it one) was minted by an encoder the table cannot name, which is exactly the
-      // value the promote flow reads as "do not reuse this vector, re-embed".
+      // The legacy row survived with embed_model NULL — an encoder the table cannot name,
+      // the value the promote flow reads as "do not reuse this vector, re-embed".
       const embedModel = await verdictColumn(pool, "asguard", "embed_model");
       expect(embedModel?.dataType).toBe("text");
       expect(embedModel?.nullable).toBe(true);
@@ -272,10 +249,8 @@ describePg("verdicts embed_model", () => {
 });
 
 /**
- * A pool that must never be reached. The schema name is interpolated into statement text, so
- * a name that is not a plain identifier is refused in the caller's process — the same
- * contract the retention window guard holds, and for the same reason: the failure is a
- * caller-config error, not a transport failure, and it must never become SQL.
+ * A pool that must never be reached: the schema name is interpolated into statement text, so
+ * a non-identifier must be refused before any connection — a caller-config error, never SQL.
  */
 function poisonedPool(): { pool: Pool; attempts: () => number } {
   let attempts = 0;
@@ -298,7 +273,6 @@ describe("schema name validation", () => {
 
     expect(failure).toBeInstanceOf(Error);
     expect((failure as Error).message).toContain("asguard; drop");
-    // A caller-config error, not a transport failure: the five-code taxonomy stays closed.
     expect(failure).not.toBeInstanceOf(AsguardPgError);
     expect(attempts()).toBe(0); // no statement — however hostile — ever reached the pool
   });
@@ -331,9 +305,8 @@ describe("schema name validation", () => {
   });
 
   it("a valid custom schema name constructs and reports provisioning normally", async () => {
-    // No database listens here, so the bundle still boots (provisioning reports, never
-    // throws) — which is the point: a VALID name passes the guard and reaches the normal
-    // fail-open path, and only an invalid one is refused.
+    // No database listens here, yet the bundle boots (provisioning reports, never throws): a
+    // VALID name passes the guard and reaches the normal fail-open path.
     const calls: string[] = [];
     const logger = { error: (message: string) => void calls.push(message) };
     const stores = await createPgStores(

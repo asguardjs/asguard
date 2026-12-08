@@ -1,44 +1,26 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { IsIn, IsInt, IsOptional, IsString, Length } from "class-validator";
 // GuardMode is a type-only import from the umbrella, same rule as service.ts: the emitted
-// .d.ts references only what this package declares (the umbrella plus the peers below).
+// .d.ts references only what this package declares.
 import type { GuardMode } from "@triptip-org/asguard";
 
-/**
- * The three modes an agent can sit in, spelled out for `@IsIn`/Swagger: the umbrella's
- * `GuardMode` is a type-only import, so it is not a value the runtime can validate against.
- */
+/** The three modes, spelled out for `@IsIn`/Swagger: `GuardMode` is type-only, not a runtime value. */
 const MODES = ["shadow", "enforce", "disabled"] as const;
 
-/**
- * The two anchor families, spelled out for `@IsIn`/Swagger. A row itself carries no family —
- * family is a property of the CLUSTER (the consumer's `anchors` map, answered at runtime by
- * `wiring.familyOf`) — but an operator naming a new cluster has to say which side it feeds,
- * and these are the only two answers.
- */
+/** The two anchor families. A row carries no family — that belongs to its CLUSTER, answered at
+ * runtime by `wiring.familyOf` — but an operator naming a new cluster has to declare a side. */
 export const FAMILIES = ["in", "out"] as const;
 
-/**
- * The modalities the port knows, spelled out for the list route's `?modality=` filter. The
- * corpus itself is text-only until another modality ships — the bodies accept `text` alone —
- * but a consumer may seed other rows into the store, and the operator's view has to reach
- * them. Exported because the controller validates the query parameter against it (the same
- * runtime value the `@IsIn` below reads).
- */
+/** The modalities the port knows, for the list route's `?modality=` filter. The bodies accept
+ * `text` alone, but a consumer may seed other rows and the operator's view has to reach them. */
 export const MODALITIES = ["text", "image", "pdf", "audio", "video"] as const;
 
-/**
- * The one modality an operator-authored utterance may arrive as. A single value, spelled out
- * because `@IsIn(["text"])` is the CONTRACT, not a placeholder: no route here accepts a vector,
- * so no route here can accept an image either — every write path embeds text it was given.
- */
+/** The one modality an operator-authored utterance may arrive as — no route accepts a vector,
+ * so no route accepts an image either. */
 const TEXT_ONLY = ["text"] as const;
 
-/**
- * `POST mode`'s body — a concrete registry agent, or `"all"` for every configured one. This was
- * an interface on the controller; it is a class because interfaces leave nothing at runtime for
- * Swagger's reflection (or the `ValidationPipe`) to read.
- */
+/** `POST mode`'s body. A class, not an interface: interfaces leave nothing at runtime for
+ * Swagger's reflection or the `ValidationPipe` to read. */
 export class SetModeBody {
   /** `"all"` is reserved: an agent registered under that exact name is unreachable for flips. */
   @ApiProperty({
@@ -58,12 +40,7 @@ export class SetModeBody {
   mode!: GuardMode;
 }
 
-/**
- * One flip, as `POST mode` reports it: what the agent's mode was, what it is now, and when
- * the write landed. A class, not the interface it started as, for the same reason
- * `SetModeBody` is: interfaces leave nothing at runtime for Swagger's reflection to read,
- * and this one is the reply the OpenAPI document has to carry.
- */
+/** One flip, as `POST mode` reports it — a class so Swagger's reflection can read the reply. */
 export class ModeFlip {
   @ApiProperty({ description: "The agent that was flipped.", type: String, example: "abigail" })
   agent!: string;
@@ -101,11 +78,8 @@ export class ModeFlipResponse {
   results!: ModeFlip[];
 }
 
-/**
- * `POST check`'s body — one turn for the Swagger console to run through the real cascade.
- * `agent` and `message` are the required pair; `identityKey` is optional because the console's
- * caller may have no identity to name (the guard then tracks the turn under the empty key).
- */
+/** `POST check`'s body — one turn for the Swagger console to run through the real cascade.
+ * `identityKey` is optional: the console's caller may have none (tracked under the empty key). */
 export class CheckBody {
   @ApiProperty({
     description: "The agent naming this turn — a configured registry name.",
@@ -135,12 +109,8 @@ export class CheckBody {
   identityKey?: string;
 }
 
-/**
- * `POST check`'s reply — a SUBSET of the service's verdict, and never a spread of it: these
- * seven fields are picked explicitly by the controller, so nothing internal (confidence,
- * modality, latency, the raw bands bag, the sink's signals) can leak into a response. Fields a
- * verdict has no answer for are ABSENT from the reply, not null.
- */
+/** `POST check`'s reply — an explicit seven-field pick of the verdict, never a spread, so
+ * nothing internal leaks. Fields a verdict has no answer for are absent, not null. */
 export class CheckResult {
   @ApiProperty({
     description: "The decision: allow passes the turn through, redirect and block do not.",
@@ -191,19 +161,11 @@ export class CheckResult {
   embedBand?: string;
 }
 
-// ─── the anchor corpus ─────────────────────────────────────────────────────────
-//
-// Every reply below is an EXPLICIT pick of the store's `AnchorRow`, built as a plain literal
-// by the controller (never `new Dto()` + assignment, and never a spread): an anchor row
-// carries the raw `vector`, and a spread would put four hundred floats on every response —
-// plus whatever the port grows next. Fields a row has no value for are ABSENT, not null.
+// The anchor corpus. Every reply is an explicit pick of the store's row, built as a plain
+// literal — never `new Dto()` + assignment (ES2022 fields would put every declared key on the
+// object), and never a spread (the row's raw `vector`, plus whatever the port grows next).
 
-/**
- * One anchor row as the operator reads it — the corpus's seven readable fields. The row's
- * `vector` is deliberately NOT here: the corpus view answers "what is anchored and where",
- * not "what does the encoder say", and echoing vectors would hand every caller an array they
- * cannot read back into the store anyway (writes are text-only — no route accepts one).
- */
+/** One anchor row as the operator reads it: the readable fields, never the `vector`. */
 export class AnchorRowDto {
   @ApiProperty({
     description: "The row's id — pg's identity PK, or the memory store's anchor-N.",
@@ -262,15 +224,8 @@ export class AnchorRowDto {
   @IsOptional()
   packVersion?: string;
 
-  /**
-   * Write replies only (the create and promote routes). The body's `family` is the caller's
-   * DECLARED intent; what the cascade actually scores the cluster by is `wiring.familyOf`,
-   * which answers `out` for any cluster the consumer's `anchors` config does not list. When
-   * the two disagree, the reply names the runtime's answer here — a row written into a NEW
-   * cluster with `family: "in"` scores `out` (fail-closed) until that config names the
-   * cluster and the consumer redeploys. ABSENT when the declared family already agrees — a
-   * reply that agrees carries exactly the keys it always carried.
-   */
+  /** Write replies only. Present ONLY when the wiring does not score the named cluster as the
+   * family the request declared (an unknown cluster scores `out`); key-absent when they agree. */
   @ApiPropertyOptional({
     description: "Present ONLY when the wiring does not score the named cluster as the family "
       + "the request declared. `familyOf` answers `out` for any cluster the anchors config "
@@ -322,14 +277,8 @@ export class SuspectsResult {
   anchors!: SuspectAnchorDto[];
 }
 
-/**
- * `POST internal/guard/anchors`' body. `family` is the operator's declared INTENT for the
- * cluster — a row carries no family of its own (family belongs to the cluster in the
- * consumer's `anchors` config, which is what `wiring.familyOf` answers from), so the field is
- * validated but not persisted: writing it nowhere is honest, silently re-deriving it would
- * not be. New cluster + `family: "in"`? Add the cluster to that config too, or the cascade
- * keeps scoring it as `out`.
- */
+/** `POST internal/guard/anchors`' body. `family` is declared intent for the CLUSTER, validated
+ * but not persisted — the anchors config remains what `wiring.familyOf` answers from. */
 export class CreateAnchorBody {
   /** A ceiling, not a policy: an anchor is one example phrasing, not a transcript. */
   @ApiProperty({
@@ -392,10 +341,7 @@ export class CreateAnchorBody {
 
 /** `POST internal/guard/anchors/promote`'s body — one verdict turning into one anchor. */
 export class PromoteBody {
-  /**
-   * A non-integer id is rejected by the pipe (400) rather than by the ledger read (500): the
-   * read's own guard exists to keep a bad value out of pg, and the pipe keeps it out earlier.
-   */
+  /** A non-integer id dies at the pipe (400), before the ledger read's own guard (500). */
   @ApiPropertyOptional({
     description: "The verdict to promote — its stored embedding seeds the anchor WITHOUT a "
       + "second embed call, when the reuse gate allows it (see the promote route). Omit to "
@@ -445,11 +391,8 @@ export class PromoteBody {
   modality?: "text";
 }
 
-/**
- * `POST promote`'s reply — the created row plus WHERE its vector came from. The row is
- * pack-less by construction (consumer-local, out of every sweep), so `packId`/`packVersion`
- * are absent keys here even though `AnchorRowDto` documents them.
- */
+/** `POST promote`'s reply — the created row plus `source`. Pack-less by construction: a
+ * promoted row is consumer-local, out of every pack re-seed's sweep. */
 export class PromoteResult extends AnchorRowDto {
   @ApiProperty({
     description: "`verdict-vector` — the verdict's own stored embedding was reused, so the "
@@ -511,16 +454,9 @@ export class AnchorSuggestion {
   similarity!: number;
 }
 
-/**
- * `GET promote-preview`'s reply: what this verdict would become, WITHOUT writing anything.
- * `suggestion` is an absent key — never null — when there is nothing to suggest (the verdict
- * carries no stored embedding, or the store cannot search). When there is no suggestion,
- * `packSnippet` still answers: it carries an empty cluster and the conservative `out` family
- * as a template to fill in — pick the family from the verdict itself: a flagged allow
- * (`flagged: true`, the false-allow `VerdictSummary.flagged` names) belongs to an `out`
- * cluster — the phrasing slipped past the cascade, so it is a look-alike to deflect; an `in`
- * anchor is for a redirect/block the operator judges was wrong to deflect.
- */
+/** `GET promote-preview`'s reply — what this verdict would become, nothing written. `suggestion`
+ * is an absent key (never null) when there is nothing to suggest; `packSnippet` always answers,
+ * with an empty template when there is no suggestion to fill it from. */
 export class PromotePreview {
   @ApiProperty({ description: "The verdict's deciding fields.", type: VerdictSummary })
   verdict!: VerdictSummary;
@@ -551,20 +487,13 @@ export class PromotePreview {
   packSnippet!: string;
 }
 
-// ─── the drift ledger ──────────────────────────────────────────────────────────
-//
-// The drift surface is memory-store-native, and its reply is an EXPLICIT pick of the port's
-// `DriftRow` (core's row type, re-exported by the umbrella), built key by key by the
-// controller — never a spread, so the reply's key set is fixed no matter what the row grows.
-// The one field the store does NOT carry is `blocked`: the row says when a window ENDS, and
-// the controller computes liveness against the request's clock.
+// The drift ledger — memory-store-native. The reply is an explicit pick of the port's
+// `DriftRow`, key by key, so the key set is fixed no matter what the row grows. `blocked` is
+// computed here: the row says only when a window ENDS, and liveness is read against the clock.
 
-/**
- * One drift row as the operator reads it: who is accumulating toward a block, and who is
- * under one. `blockedUntil` follows the port's own absence rule — an ABSENT key when the row
- * carries no window, never null — so a consumer can tell "no window" from a window whose
- * deadline is merely past: an EXPIRED window keeps the field while `blocked` reads false.
- */
+/** One drift row as the operator reads it. `blockedUntil` is absent (never null) when the row
+ * carries no window, so "no window" stays distinguishable from an expired one: an EXPIRED
+ * window keeps the field while `blocked` reads false. */
 export class DriftEntryDto {
   @ApiProperty({
     description: "The identity the streak and block window are tracked under — the key the "
@@ -612,15 +541,9 @@ export class DriftListResult {
   entries!: DriftEntryDto[];
 }
 
-// ─── the verdict ledger ────────────────────────────────────────────────────────
-//
-// The observability replies are projections of storage-pg's ledger reads. Every field is
-// copied KEY BY KEY (never a spread of the read's row), `ts` widens to the ISO string the
-// JSON wire actually carries, and the NULL columns stay null: the ledger's key set is FIXED
-// — full row or hole-ridden — so a consumer reads any field off any row without first asking
-// which kind it landed on. The one field these replies NEVER carry is the stored embedding —
-// 768 floats of noise to an operator, and a payload bomb on a list route; the record narrows
-// it to `hasEmbedding` + `embedModel` instead.
+// The verdict ledger — projections of storage-pg's ledger reads. Fields are copied KEY BY KEY
+// (never a spread), `ts` widens to the ISO string the wire carries, NULL columns stay null.
+// The stored embedding never serializes: the record narrows it to `hasEmbedding` + `embedModel`.
 
 /** One recent verdict — the feed's ten fields, `LedgerRow` verbatim. */
 export class LedgerRowDto {
@@ -702,14 +625,8 @@ export class VerdictsResult {
   verdicts!: LedgerRowDto[];
 }
 
-/**
- * One verdict, whole — the record route's reply. The ten feed fields ride `LedgerRowDto`
- * (a field means the same thing in the feed and in the record, the same rule the ledger read
- * holds), and the record's four extras join them — with the stored embedding REPLACED by its
- * presence: `hasEmbedding` says whether a vector is stored, `embedModel` names the encoder
- * that produced it (null = provenance unknown, the pre-plan-9 row's state). The vector itself
- * is deliberately unreachable here.
- */
+/** One verdict, whole — the record route's reply: the ten feed fields plus id, hasEmbedding,
+ * embedModel, lang and messageId. The vector itself is deliberately unreachable here. */
 export class VerdictRecordDto extends LedgerRowDto {
   @ApiProperty({ description: "The verdict row's identity PK.", type: Number, example: 7 })
   id!: number;

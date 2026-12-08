@@ -25,15 +25,7 @@ import { DriftAdminController } from "./drift-admin-controller";
 import { ObservabilityAdminController } from "./observability-admin-controller";
 import { ASGUARD_NESTJS_VERSION } from "./version";
 
-/**
- * The four operator controllers as ONE bundle — the thing a consumer mounts. `AsguardModule`
- * itself never registers them (a `forRoot`/`forRootAsync` boot ships zero routes), so the
- * consumer adds these to THEIR module's `controllers` array, behind THEIR auth:
- *
- * ```ts
- * @Module({ controllers: [...GUARD_ADMIN_CONTROLLERS] })
- * ```
- */
+/** The four operator controllers as one bundle — `@Module({ controllers: [...GUARD_ADMIN_CONTROLLERS] })`. */
 export const GUARD_ADMIN_CONTROLLERS = [
   GuardAdminController,
   AnchorAdminController,
@@ -44,10 +36,7 @@ export const GUARD_ADMIN_CONTROLLERS = [
 /** The OpenAPI operation keys a real HTTP verb maps to. */
 type HttpVerb = "get" | "post" | "put" | "delete" | "patch" | "options" | "head";
 
-/**
- * RequestMethod → the OpenAPI operation key. `ALL` is deliberately absent — it expands to one
- * operation per verb in a real document, and none of these four controllers uses it.
- */
+/** RequestMethod → the OpenAPI operation key. `ALL` is absent: none of these controllers uses it. */
 const HTTP_VERBS: Partial<Record<number, HttpVerb>> = {
   [RequestMethod.GET]: "get",
   [RequestMethod.POST]: "post",
@@ -63,10 +52,7 @@ function defaultStatus(verb: HttpVerb): number {
   return verb === "post" ? 201 : 200;
 }
 
-/**
- * A parameter decorator's scalar `type` → the OpenAPI primitive it names — the same three
- * mappings swagger's own `SwaggerTypesMapper` applies (`@ApiQuery({ type: Number })`).
- */
+/** A decorator's scalar `type` → the OpenAPI primitive, as swagger's own mapper maps it. */
 function scalarType(type: unknown): "string" | "number" | "boolean" | undefined {
   if (type === String) return "string";
   if (type === Number) return "number";
@@ -74,12 +60,7 @@ function scalarType(type: unknown): "string" | "number" | "boolean" | undefined 
   return undefined;
 }
 
-/**
- * The OpenAPI schema one parameter decorator describes: an explicit `schema` wins (that is
- * how `?modality=`'s enum and the integer ids are spelled), then the scalar `type`, then
- * nothing — a parameter with neither stays a name-and-location row, which is still a
- * documented parameter.
- */
+/** The schema one parameter decorator describes: explicit `schema` wins, then the scalar type. */
 function parameterSchema(
   entry: { type?: unknown; isArray?: boolean; schema?: SchemaObject },
 ): SchemaObject | undefined {
@@ -91,14 +72,8 @@ function parameterSchema(
     : { type: primitive };
 }
 
-/**
- * The query/path parameters a route documents, from its `@ApiQuery`/`@ApiParam` marks — the
- * same `DECORATORS.API_PARAMETERS` metadata a bootstrapped `SwaggerModule` reads, so the two
- * documents cannot disagree. Every route that reads a parameter carries at least one mark
- * (pinned per route in `openapi.test.ts`, and swept against the controllers' own
- * `@Query`/`@Param` arguments there); a route with none gets `undefined`, which leaves the
- * operation without a `parameters` key.
- */
+/** The query/path parameters a route documents, from its `@ApiQuery`/`@ApiParam` marks — the
+ * same metadata a bootstrapped `SwaggerModule` reads, so the two documents cannot disagree. */
 function parameters(handler: (this: never) => unknown): ParameterObject[] | undefined {
   const declared = Reflect.getMetadata(DECORATORS.API_PARAMETERS, handler) as
     | Array<{
@@ -119,8 +94,7 @@ function parameters(handler: (this: never) => unknown): ParameterObject[] | unde
     return {
       name: entry.name,
       in: entry.in,
-      // swagger's own default (`@ApiQuery`'s `defaultQueryOptions`) — the decorators here
-      // pass it explicitly, so this only covers a mark that didn't
+      // swagger's own default — the decorators here pass it explicitly, so this covers a mark that didn't
       required: entry.required ?? true,
       ...(entry.description === undefined ? {} : { description: entry.description }),
       ...(schema === undefined ? {} : { schema }),
@@ -142,14 +116,9 @@ function ref(dto: Type<unknown>): { $ref: string } {
   return { $ref: getSchemaPath(dto.name) };
 }
 
-/**
- * The reply a route documents, as an OpenAPI operation's `responses`. Explicit declarations
- * (`@ApiCreatedResponse({ type: ModeFlipResponse })`) are read with their DTO schemas pulled
- * in and registered alongside; a declaration carrying an inline `schema` instead of a DTO
- * class (the one-key `{ swept: true }`-shaped replies, which earn no DTO of their own) is
- * passed through verbatim; and a route with neither still gets its real default status code,
- * so no operation answers with an empty response bag.
- */
+/** The reply a route documents, as an operation's `responses`: DTO declarations get their
+ * schemas registered, inline `schema` declarations pass through verbatim, and a route with
+ * neither still gets its real default status code. */
 function responses(
   handler: (this: never) => unknown,
   verb: HttpVerb,
@@ -192,11 +161,8 @@ function responses(
   return resolved;
 }
 
-/**
- * The request body a route reflects (`@Body() body: SetModeBody`), as an OpenAPI operation's
- * `requestBody` — the DTO's schema generated and registered alongside. Routes with no
- * `@Body()` get `undefined`, which just means the operation carries no `requestBody` key.
- */
+/** The request body a route reflects (`@Body() body: SetModeBody`), with the DTO's schema
+ * registered. Routes with no `@Body()` get `undefined`. */
 function requestBody(
   controller: Type<unknown>,
   name: string,
@@ -228,17 +194,9 @@ function requestBody(
   };
 }
 
-/**
- * The asguard admin surface as an OpenAPI 3 document — no running Nest application required.
- * Everything is reflected straight off `GUARD_ADMIN_CONTROLLERS`' decorator metadata: the
- * route paths and verbs from Nest's own `@Controller`/`@Get`/`@Post`/`@Delete` marks, the
- * tag from each controller's `@ApiTags`, the query/path parameters from the routes'
- * `@ApiQuery`/`@ApiParam` marks, the request bodies and declared replies from the routes'
- * argument and response metadata, and every DTO schema through `@nestjs/swagger`'s
- * public `generateSchema` (the same reflection a bootstrapped `SwaggerModule` would drive,
- * minus the boot). The consumer owns the rest: serve it at their own path, replace the
- * bearer placeholder with their real auth, and mount the controllers it documents.
- */
+/** The admin surface as an OpenAPI 3 document, reflected straight off the controllers'
+ * decorator metadata — the same reflection a bootstrapped `SwaggerModule` drives, minus the
+ * Nest boot. */
 export function buildAsguardOpenAPIDocument(): OpenAPIObject {
   const schemas: Record<string, SchemaObject> = {};
   const paths: Record<string, PathItemObject> = {};
@@ -246,9 +204,8 @@ export function buildAsguardOpenAPIDocument(): OpenAPIObject {
     const prefix = (Reflect.getMetadata(PATH_METADATA, controller) as string | undefined) ?? "";
     const controllerTags =
       (Reflect.getMetadata(DECORATORS.API_TAGS, controller) as string[] | undefined) ?? [];
-    // The controllers' union type has no string-index signature; the walk only needs the
-    // prototype's own method names, so the cast stays local to it (`as unknown as` — the
-    // intentional-conversion form — since the class type carries no index signature).
+    // The union type has no string-index signature; the walk only needs the prototype's own
+    // method names, so the cast stays local to it.
     const proto = controller.prototype as unknown as Record<
       string,
       ((this: never) => unknown) | undefined
@@ -289,8 +246,7 @@ export function buildAsguardOpenAPIDocument(): OpenAPIObject {
     .addTag("anchors", "The anchor corpus: read it, add rows, promote verdicts, sweep packs.")
     .addTag("drift", "The drift ledger: who is accumulating toward a block, and who is under one.")
     .addTag("observability", "The pg verdict ledger: the feed, one record, and the bucket counts.")
-    // The placeholder. asguard ships no auth — the consumer replaces this scheme (and adds
-    // the matching requirement) with whatever guards their internal routes.
+    // The placeholder: asguard ships no auth — the consumer swaps this for their own scheme.
     .addBearerAuth()
     .build();
   return {

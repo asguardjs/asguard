@@ -1,46 +1,23 @@
 import type { Pool } from "pg";
 
 /**
- * The schema of record: the exact DDL every pg-backed asguard deployment runs, plus the
- * provisioners that execute it. Everything here is idempotent (`IF NOT EXISTS` throughout),
- * so provisioning is safe to re-run at boot, on a `provision()` call, or from a migration
- * script — a second run over a provisioned database is a no-op, not an error.
- *
- * Every statement is SCHEMA-QUALIFIED: asguard's tables live under a dedicated schema —
- * `"asguard"` unless the caller configures another — and never in `public`, so they coexist
- * with the consumer's own tables and nothing else in the database sees them. The builders
- * below take that schema and emit the quoted, qualified statements; the exported `*_DDL`
- * constants are those statements for the DEFAULT schema, which is what a migration system
- * embedding the default deployment needs. A deployment with a custom schema calls the same
- * builders with its name instead of copying the DDL — the schema of record stays here.
- *
- * Statements are kept as separate strings rather than one multi-statement blob: each runs
- * on its own, so a failure points at the one statement that caused it, and the provisioner
- * reports that statement's raw pg message verbatim (mapped to `{ ok: false, error }` —
- * provisioning reports, it never throws). Every provisioner also runs
- * `CREATE EXTENSION IF NOT EXISTS vector` first, because the `vector(768)` columns in the
- * anchors and verdicts DDL cannot be created (or even parsed) without it. Note the
- * extension must be *available* on the server for that statement to succeed — on a server
- * without pgvector installed the statement fails and provisioning reports it; installing
- * the extension server-wide is a deployment step, never something DDL can do.
+ * The schema of record: idempotent DDL (`IF NOT EXISTS` throughout), schema-qualified — never
+ * in `public` — and run statement-at-a-time so a failure names its statement; provisioners
+ * report `{ ok: false, error }`, never throw. `CREATE EXTENSION vector` runs first.
  */
 
 /** The schema asguard's tables live under when the caller does not name one. */
 export const DEFAULT_PG_SCHEMA = "asguard";
 
 /**
- * A schema name must be a plain SQL identifier, because it is interpolated into statement
- * text (identifiers cannot be query parameters in pg). Anything outside this pattern —
- * quoting, whitespace, an injection attempt, an empty string — is refused in the caller's
- * process, before any connection is opened.
+ * A plain SQL identifier only: the name is interpolated into statement text (identifiers
+ * cannot be query parameters), so anything else is refused in the caller's process.
  */
 const SCHEMA_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /**
- * Refuse a schema name that cannot be a plain identifier. Plain `Error`, not an
- * `AsguardPgError`: the failure never reached Postgres, and the five-code taxonomy
- * describes transport failures — this is a caller-config error, exactly like the retention
- * window guard. Thrown before the pool is touched.
+ * Plain `Error`, not `AsguardPgError`: the failure never reached Postgres, and the five-code
+ * taxonomy describes transport failures.
  */
 export function assertSchemaName(schema: string): void {
   if (!SCHEMA_NAME_PATTERN.test(schema)) {
@@ -50,7 +27,6 @@ export function assertSchemaName(schema: string): void {
   }
 }
 
-/** The quoted, qualified name of one of asguard's tables under `schema`. */
 function qualified(schema: string, table: string): string {
   return `"${schema}".${table}`;
 }
@@ -61,7 +37,7 @@ export type ProvisionResult = { ok: true } | { ok: false; error: string };
 /** pgvector must be loadable before anything that declares a `vector` column runs. */
 export const VECTOR_EXTENSION_DDL = "CREATE EXTENSION IF NOT EXISTS vector";
 
-/** The schema itself is the first statement every provisioner runs — idempotent, like the rest. */
+/** The schema itself, idempotent like the rest. */
 export function createSchemaDdl(schema: string): string {
   return `CREATE SCHEMA IF NOT EXISTS "${schema}"`;
 }
@@ -136,12 +112,9 @@ export function verdictsDdl(schema: string): string {
 }
 
 /**
- * The plan-9 migration for a table `verdictsDdl` declined to create because it was already
- * there: `CREATE TABLE IF NOT EXISTS` cannot widen an existing verdicts table, so the boot
- * chain runs this ALTER right after it and every pre-plan-9 deployment gains the column at
- * its next boot. Idempotent like the rest of the chain (`ADD COLUMN IF NOT EXISTS`) and
- * purely additive — the rows the ledger already holds survive it with `embed_model` NULL,
- * which is the honest value: their vectors were minted by an encoder the table cannot name.
+ * `CREATE TABLE IF NOT EXISTS` cannot widen an existing verdicts table, so boot runs this
+ * ALTER after it. Additive: pre-plan-9 rows survive with `embed_model` NULL — their vectors
+ * were minted by an encoder the table cannot name.
  */
 export function verdictsEmbedModelDdl(schema: string): string {
   return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS embed_model text`;
@@ -152,10 +125,7 @@ export function verdictsTsIndexDdl(schema: string): string {
   return `CREATE INDEX IF NOT EXISTS asguard_verdicts_ts_idx ON ${qualified(schema, "asguard_verdicts")} (ts)`;
 }
 
-/**
- * The default deployment's schema of record — what `ANCHORS_DDL` et al. always were, now
- * named. Consumers with a custom schema build their statements from the functions above.
- */
+/** The default schema's statements; custom schemas build from the functions above. */
 export const ANCHORS_DDL = anchorsDdl(DEFAULT_PG_SCHEMA);
 export const ANCHORS_INDEX_DDL = anchorsIndexDdl(DEFAULT_PG_SCHEMA);
 export const MODES_DDL = modesDdl(DEFAULT_PG_SCHEMA);
@@ -183,7 +153,6 @@ function verdictsSteps(schema: string): string[] {
   ];
 }
 
-/** pg errors arrive as `Error` here; anything else is stringified as-is. */
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
@@ -232,10 +201,8 @@ export interface ProvisionOpts {
 }
 
 /**
- * Provision everything the four stores need: anchors, modes, drift always; the verdicts
- * ledger only when telemetry is on (`opts.telemetry !== false`, so absent means on — the
- * ship-state collects). Stops at the first failure and returns it; re-running over a
- * provisioned database is a no-op.
+ * Anchors, modes, drift always; the verdicts ledger when telemetry is on (absent means on).
+ * Stops at the first failure and returns it; re-running is a no-op.
  */
 export async function provisionStores(pool: Pool, opts?: ProvisionOpts): Promise<ProvisionResult> {
   const schema = opts?.schema ?? DEFAULT_PG_SCHEMA;

@@ -1,16 +1,6 @@
-// The pg arm of the store contract for the anchor store. The bundle handed to the plain
-// contract composes the FULL pg state: pg anchors (this task), pg modes + drift (Task 6),
-// and the memory sink (still interim until Task 8, already covered by the memory arm).
-// The anchorFilter variant composes only the pg anchor store — the filter cases never
-// touch the other ports — with fresh memory references riding along.
-//
-// The pool belongs to THIS file, not to `make`: the contract suite never closes a bundle
-// (`StoresBundle` has no close), so the arm that owns the pool tears it down in afterAll —
-// the exact discipline the suite header asks of an arm.
-//
-// Isolation: `make` TRUNCATEs asguard_anchors/asguard_agent_modes/asguard_drift, and the
-// pg-specific cases below scope their keys under pg/anchors/* so they never read a
-// contract case's rows and never depend on vitest's execution order.
+// The pg arm of the store contract for the anchor store. The pool belongs to THIS file, not
+// `make` — the suite never closes a bundle, so the arm tears it down in afterAll. `make`
+// TRUNCATEs per call; pg-specific cases scope keys under pg/anchors/*, order-independent.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import {
@@ -27,9 +17,8 @@ import { describePg, PG_URL } from "./pg-harness";
 type AnchorInput = Omit<AnchorRow, "id"> & { id?: string };
 
 /**
- * The only anchor shape this store accepts: 768 dims (the embedding pin), unit-length —
- * `v[0] = 1` and zeros elsewhere is norm 1, and 1 is exactly representable in float32, so
- * the value survives the `vector` column bit-exactly.
+ * The only anchor shape this store accepts: 768 dims (the pin), unit length, `v[0] = 1` —
+ * exactly representable in float32, so the value survives the `vector` column bit-exactly.
  */
 function anchorRow(cluster: string, overrides: Partial<AnchorInput> = {}): AnchorInput {
   const vector = new Float32Array(768);
@@ -59,10 +48,8 @@ describePg("pg anchor store", () => {
   });
 
   /**
-   * A FRESH bundle per call: the contract cases assume empty state, so `make` TRUNCATEs the
-   * three pg tables before returning — which is also what keeps "first id-less mint is
-   * anchor-1" true for the collision block (the mint counter is per store instance, and the
-   * table behind it is empty).
+   * A FRESH bundle per call: TRUNCATEs the three pg tables — which also keeps "first id-less
+   * mint is anchor-1" true for the collision block (per-instance counter, empty table).
    */
   const make = async (): Promise<StoresBundle> => {
     await pool.query("TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift");
@@ -74,10 +61,7 @@ describePg("pg anchor store", () => {
     };
   };
 
-  /**
-   * The filter variant needs only a real pg anchor store — its cases never touch modes,
-   * drift, or the sink — so the rest of the bundle stays fresh memory references.
-   */
+  /** The filter variant needs only a real pg anchor store; the rest stays fresh memory. */
   const makeFiltered = async (filter: AnchorFilter): Promise<StoresBundle> => {
     await pool.query("TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift");
     return {
@@ -90,11 +74,8 @@ describePg("pg anchor store", () => {
 
   defineAnchorFilterContract("pg anchors (filtered)", makeFiltered);
 
-  // ---------------------------------------------------------------------------
-  // PG-specific behavior the port contract cannot see: serialization fidelity through
-  // the `vector` column, the two guards that run before any SQL, and the version filter
-  // applied in SQL. Keys stay under pg/anchors/* so nothing here reads a contract row.
-  // ---------------------------------------------------------------------------
+  // PG-specific behavior the port contract cannot see: serialization fidelity through the
+  // `vector` column, the two pre-SQL guards, and the version filter applied in SQL.
 
   it("a 768-dim unit vector round-trips the vector column — Float32Array, length 768, v[0] ≈ 1", async () => {
     const anchors = createPgAnchorStore(pool);
@@ -123,7 +104,6 @@ describePg("pg anchor store", () => {
     expect((failure as AsguardPgError).code).toBe("DIMENSION_MISMATCH");
     expect((failure as Error).message).toContain("t7-m1");
     expect((failure as Error).message).toContain("768");
-    // and the row never reached the table
     const landed = (await anchors.load("text")).filter(
       (candidate) => candidate.cluster === "pg/anchors/wrong-dims",
     );
@@ -159,8 +139,7 @@ describePg("pg anchor store", () => {
     expect(packed?.packId).toBe("pg:packs:roundtrip");
     expect(packed?.packVersion).toBe("pg-v1");
 
-    // a local row stores NULL provenance and loads back without it — the optional fields
-    // stay unset, which is exactly what keeps the sweeps off consumer-local rows
+    // a local row stores NULL provenance and loads back unset — what keeps sweeps off it
     await anchors.upsert(anchorRow("pg/anchors/provenance-local", { id: "pg:anchors:provenance-local" }));
     const local = (await anchors.load("text")).find(
       (candidate) => candidate.cluster === "pg/anchors/provenance-local",
@@ -184,8 +163,7 @@ describePg("pg anchor store", () => {
     const afterSweep = (await anchors.load("text")).filter((row) => row.packId === pack);
     expect(afterSweep).toHaveLength(0);
 
-    // keepVersion sweep: a NULL-version row of the pack is still deleted — `IS DISTINCT FROM`
-    // treats NULL as "not the kept version", so a versioned re-seed cannot leave strays
+    // a NULL-version row is still swept — `IS DISTINCT FROM` counts NULL as not the kept version
     await anchors.upsert(anchorRow("pg/anchors/sweep-null", {
       id: "pg:anchors:sweep-null", packId: pack, packVersion: undefined,
     }));
@@ -206,10 +184,8 @@ describePg("pg anchor store", () => {
     expect(clusters).not.toContain("pg/anchors/filter-other");
   });
 
-  // The live `<=>` cases. Each TRUNCATEs first — a ranking assertion is only exact over a
-  // table it owns, and these run after the contract blocks, whose rows are still in place.
-  // Vectors are unit 768-dim (the store's embedding pin) with strictly distinct cosines, so
-  // the expected order is total and no tie band can hide a wrong ordering.
+  // The live `<=>` cases: each TRUNCATEs first (a ranking assertion is only exact over a
+  // table it owns), with strictly distinct cosines so the expected order is total.
 
   /** A unit 768-dim vector at `degrees` from the query axis in the first plane, zeros elsewhere. */
   const vectorAt = (degrees: number): Float32Array => {
@@ -224,8 +200,7 @@ describePg("pg anchor store", () => {
     await pool.query("TRUNCATE \"asguard\".asguard_anchors");
     const anchors = createPgAnchorStore(pool);
     const query = vectorAt(0);
-    // four seeds at 0°, 60°, 90° and 180° — similarities 1, ½, 0 and −1, each a different
-    // value, so the returned order is the assertion with nothing left to sort client-side
+    // seeds at 0°, 60°, 90°, 180° — similarities 1, ½, 0, −1, so the order itself is the assertion
     for (const degrees of [0, 60, 90, 180]) {
       await anchors.upsert(anchorRow(`pg/anchors/nearest-${degrees}`, {
         id: `pg:anchors:nearest-${degrees}`,
@@ -245,7 +220,6 @@ describePg("pg anchor store", () => {
     expect(nearest[1]?.similarity).toBeCloseTo(0.5, 6);
     expect(nearest[2]?.similarity).toBeCloseTo(0, 6);
     expect(nearest[3]?.similarity).toBeCloseTo(-1, 6);
-    // the mapped row is a full anchor row: the embedding parsed back out of the column
     expect(nearest[0]?.vector).toBeInstanceOf(Float32Array);
     expect(nearest[0]?.vector).toHaveLength(768);
     expect(nearest[0]?.modality).toBe("text");
@@ -256,8 +230,7 @@ describePg("pg anchor store", () => {
     await pool.query("TRUNCATE \"asguard\".asguard_anchors");
     const anchors = createPgAnchorStore(pool);
     const query = vectorAt(0);
-    // seven seeds at 30° steps: cosines 1, 0.87, 0.5, 0, −0.5, −0.87, −1 — enough for the
-    // default limit to bite, and a truncated prefix known exactly
+    // seven seeds at 30° steps — enough for the default limit to bite, prefix known exactly
     for (const degrees of [0, 30, 60, 90, 120, 150, 180]) {
       await anchors.upsert(anchorRow(`pg/anchors/limit-${degrees}`, {
         id: `pg:anchors:limit-${degrees}`,
@@ -265,7 +238,7 @@ describePg("pg anchor store", () => {
       }));
     }
 
-    // no opts → the port's default of 5, nearest-first
+    // no opts → the port's default of 5
     const byDefault = await anchors.nearest!(query);
     expect(byDefault).toHaveLength(5);
     expect(byDefault.map((row) => row.id)).toEqual([
@@ -276,11 +249,9 @@ describePg("pg anchor store", () => {
       "pg:anchors:limit-120",
     ]);
 
-    // an explicit k truncates to exactly the k nearest
     const top2 = await anchors.nearest!(query, { limit: 2 });
     expect(top2.map((row) => row.id)).toEqual(["pg:anchors:limit-0", "pg:anchors:limit-30"]);
 
-    // 0 is a legitimate non-negative count — nothing comes back
     expect(await anchors.nearest!(query, { limit: 0 })).toEqual([]);
   });
 
@@ -304,29 +275,25 @@ describePg("pg anchor store", () => {
 
     expect(nearest).toHaveLength(2); // LIMIT respected
     // every similarity STRICTLY 0: pgvector scores a zero operand NaN, so `1 - (0 <=> v)`
-    // would come back NaN and fail both of these — the pre-SQL short-circuit is what makes
-    // this green, never a CASE expression in the operator's shadow
+    // would come back NaN — the pre-SQL short-circuit is what makes this green
     for (const row of nearest) {
       expect(Number.isNaN(row.similarity)).toBe(false);
       expect(row.similarity).toBe(0);
       expect(row.vector).toBeInstanceOf(Float32Array);
     }
-    // the order the scan gives is consistent-but-unspecified — the port leaves it open, so
-    // this case stays insensitive to it, exactly like the contract case on the memory arm
+    // the scan's order is consistent-but-unspecified; the port leaves it open
   });
 
   it("nearest has no guard layer — a wrong-dims query vector surfaces as PG_UNREACHABLE", async () => {
     const anchors = createPgAnchorStore(pool);
-    // one row, so the `<=>` expression actually evaluates — on an empty table the operator
-    // would never run and the wrong dims would pass silently
+    // one row, so `<=>` actually evaluates — on an empty table the wrong dims would pass silently
     await anchors.upsert(anchorRow("pg/anchors/nearest-dims", { id: "pg:anchors:nearest-dims" }));
     const wrongDims = new Float32Array(4).fill(0.5); // unit-length, 4 dims — the column is 768
     const failure = await anchors
       .nearest!(wrongDims)
       .then(() => null)
       .catch((err: unknown) => err);
-    // unlike upsert's DIMENSION_MISMATCH guard, a query vector is a statement-level failure:
-    // the server's dimension complaint wraps as PG_UNREACHABLE, the original error as cause
+    // a query vector is a statement-level failure: the dimension complaint wraps as PG_UNREACHABLE
     expect(failure).toBeInstanceOf(AsguardPgError);
     expect((failure as AsguardPgError).code).toBe("PG_UNREACHABLE");
     expect((failure as Error).message).toMatch(/dimension/i);
@@ -334,8 +301,7 @@ describePg("pg anchor store", () => {
   });
 
   it("a pool that cannot answer throws PG_UNREACHABLE with the original error as cause", async () => {
-    // Nothing listens here, so the first query fails at connect time — the one path where a
-    // store error is a transport failure rather than a data failure.
+    // Nothing listens here: the first query fails at connect time.
     const dead = new Pool({
       connectionString: "postgres://postgres:asguard@127.0.0.1:5999/postgres",
       connectionTimeoutMillis: 1000,
@@ -352,8 +318,7 @@ describePg("pg anchor store", () => {
         anchors
           .removeByPack("pg:packs:unreachable", { keepVersion: "pg-v1" })
           .catch((err: unknown) => err),
-        // nearest has no guard layer before its SQL, so a dead pool wraps the same way —
-        // the docstring pins that a statement-level failure is PG_UNREACHABLE with the cause
+        // nearest has no pre-SQL guard layer, so a dead pool wraps the same way
         anchors.nearest!(anchorRow("pg/anchors/unreachable").vector).catch((err: unknown) => err),
       ]);
       for (const failure of failures) {
@@ -362,8 +327,7 @@ describePg("pg anchor store", () => {
         expect((failure as AsguardPgError).cause).toBeInstanceOf(Error);
       }
 
-      // The guards run BEFORE any SQL — against a dead pool a bad vector still reports the
-      // vector, never the transport.
+      // The guards run BEFORE any SQL — a bad vector reports the vector, never the transport.
       const guarded = await anchors
         .upsert(anchorRow("pg/anchors/guarded", { vector: new Float32Array(4).fill(0.5) }))
         .catch((err: unknown) => err);

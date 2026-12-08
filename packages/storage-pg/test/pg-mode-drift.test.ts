@@ -1,11 +1,6 @@
-// The pg arm of the store contract for the two state ports that land first — modeStore and
-// driftStore. The bundle handed to the suite composes: pg modes + drift (this task) over
-// memory anchors + sink (still interim until Tasks 7-8, and already covered by the memory
-// arm against the very same cases).
-//
-// The pool belongs to THIS file, not to `make`: the contract suite never closes a bundle
-// (`StoresBundle` has no close), so the arm that owns the pool tears it down in afterAll —
-// the exact discipline the suite header asks of an arm.
+// The pg arm of the store contract for modeStore and driftStore. The pool belongs to THIS
+// file, not `make`: the contract suite never closes a bundle, so the arm tears it down in
+// afterAll.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import { createMemoryStores, type GuardMode, type StoresBundle } from "@triptip-org/asguard-core";
@@ -30,9 +25,8 @@ describePg("pg mode + drift stores", () => {
   });
 
   /**
-   * A FRESH bundle per call: the contract cases assume empty state, so `make` TRUNCATEs the
-   * two pg tables before returning. Fresh memory references ride along for anchors + sink,
-   * which is what keeps "first id-less mint is anchor-1" true for the collision block.
+   * A FRESH bundle per call: TRUNCATEs the two pg tables; fresh memory references ride along
+   * for anchors + sink, keeping "first id-less mint is anchor-1" true for the collision block.
    */
   const make = async (opts: { defaultMode?: GuardMode } = {}): Promise<StoresBundle> => {
     await pool.query("TRUNCATE \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift");
@@ -64,7 +58,6 @@ describePg("pg mode + drift stores", () => {
     await expect(modes.set("pg/agent/bad-mode", "yolo" as GuardMode)).rejects.toBeInstanceOf(
       AsguardPgError,
     );
-    // nothing partial landed: the agent is still unknown, so resolve falls back to the default
     await expect(modes.resolve("pg/agent/bad-mode")).resolves.toBe("shadow");
   });
 
@@ -78,9 +71,8 @@ describePg("pg mode + drift stores", () => {
     await modes.set("pg/agent/peek", "disabled");
     const peeked = await modes.peek!("pg/agent/peek");
     expect(peeked?.mode).toBe("disabled");
-    // the column the port never exposed before: when this agent's mode was last written
     expect(peeked?.updatedAt).toBeInstanceOf(Date);
-    // and an agent with no row peeks as undefined — the fallback is resolve's job, not peek's
+    // an agent with no row peeks as undefined — the fallback is resolve's job, not peek's
     expect(await modes.peek!("pg/agent/never-peeked")).toBeUndefined();
   });
 
@@ -94,8 +86,7 @@ describePg("pg mode + drift stores", () => {
 
     expect(await drift.isBlocked("pg/drift/unblock")).toBe(false);
     expect(await drift.getStreak("pg/drift/unblock")).toBe(0);
-    // the storage-level proof the port only implies: DELETE, not an UPDATE that nulls the
-    // window — the row itself is gone
+    // the storage-level proof: DELETE, not an UPDATE that nulls the window
     const left = await pool.query<{ n: number }>(
       'SELECT count(*)::int AS n FROM "asguard".asguard_drift WHERE identity_key = $1',
       ["pg/drift/unblock"],
@@ -160,8 +151,7 @@ describePg("pg mode + drift stores", () => {
   });
 
   it("a pool that cannot answer throws PG_UNREACHABLE with the original error as cause", async () => {
-    // Nothing listens here, so the first query fails at connect time — the one path where a
-    // store error is a transport failure rather than a data failure.
+    // Nothing listens here: the first query fails at connect time.
     const dead = new Pool({
       connectionString: "postgres://postgres:asguard@127.0.0.1:5999/postgres",
       connectionTimeoutMillis: 1000,
@@ -180,7 +170,6 @@ describePg("pg mode + drift stores", () => {
       expect(driftFailure).toBeInstanceOf(AsguardPgError);
       expect((driftFailure as AsguardPgError).code).toBe("PG_UNREACHABLE");
 
-      // the operator surface wraps the same way — the reset and the raw read both
       const unblockFailure = await createPgDriftStore(dead)
         .unblock("pg/identity/unreachable")
         .catch((err: unknown) => err);
