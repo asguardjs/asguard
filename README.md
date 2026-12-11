@@ -10,8 +10,9 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](README.md#development)
 [![core dependencies](https://img.shields.io/badge/core%20dependencies-0-brightgreen)](packages/core)
 
-**Documentation:** the full guide for every package, plus the architecture
-walkthrough, lives in the [wiki](https://github.com/triptip-org/asguard/wiki/Home).
+**Documentation:** the per-package guides and the architecture walkthrough live in the
+[wiki](https://github.com/triptip-org/asguard/wiki/Home); [CHANGELOG.md](CHANGELOG.md)
+records what changed.
 
 **Purpose-scoping guardrails for LLM agents.** asguard decides whether a user
 request is within your agent's product mission — travel planner, insurance
