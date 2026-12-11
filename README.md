@@ -10,28 +10,30 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](README.md#development)
 [![core dependencies](https://img.shields.io/badge/core%20dependencies-0-brightgreen)](packages/core)
 
+**Documentation:** the per-package guides and the architecture walkthrough live in the
+[wiki](https://github.com/triptip-org/asguard/wiki/Home); [CHANGELOG.md](CHANGELOG.md)
+records what changed.
+
 **Purpose-scoping guardrails for LLM agents.** asguard decides whether a user
 request is within your agent's product mission — travel planner, insurance
 bot, HR assistant — and deflects everything else with a deterministic reply,
 before the request ever reaches your LLM.
 
-**Status: core, provider adapters, storage, the anchor packs, the NestJS module and the
-verdict-telemetry ledger implemented** — see [CHANGELOG.md](CHANGELOG.md) for exactly
-what ships and what doesn't yet. The admin API — the four operator controllers behind
-`GUARD_ADMIN_CONTROLLERS` plus its OpenAPI document — is the wave on this branch
-([packages/nestjs/README.md](packages/nestjs/README.md#admin-api--swagger)).
-The repo is **private** until first public release; design docs are internal.
-
 ## How it works
 
 A tiered, fail-open gate that runs once per user turn:
 
-```
-message ─▶ embedding fast path (~10–30ms)
-        │    anchor centroids · calibrated thresholds · explicit abstention
-        ├─▶ ambiguous ~15% ─▶ decision judge (calibrated yes/no + context)
-        │    allow / redirect
-        └─▶ drift tracker ─▶ repeated probing → block (identity-keyed)
+```mermaid
+flowchart TD
+    MSG["user message"] --> EMBED["embed fast path<br/>anchor centroids, calibrated thresholds<br/>typically 10-30 ms"]
+    MSG --> DRIFT["drift tracker<br/>identity-keyed"]
+    EMBED -- "in scope" --> ALLOW["allow"]
+    EMBED -- "ambiguous, about 15 percent of turns" --> JUDGE["decision judge<br/>calibrated yes/no"]
+    JUDGE -- "yes" --> ALLOW
+    JUDGE -- "no" --> REDIRECT["deterministic redirect"]
+    JUDGE -- "abstain" --> ALLOW
+    EMBED -- "out of scope" --> REDIRECT
+    DRIFT -- "repeated probing" --> BLOCK["block"]
 ```
 
 - **Fail-open everywhere** — any guard failure degrades to *allow + logged*,
@@ -45,48 +47,67 @@ message ─▶ embedding fast path (~10–30ms)
 
 ## Packages
 
-| Package | Contents | Status |
+**What do I install?** Most consumers install the umbrella alone —
+`@triptip-org/asguard` pulls the core, the Google adapters and the Postgres
+stores transitively. Install `asguard-core` alone only to bring your own
+providers, stores and wiring. The adapter packages are swappable per leg, and
+`asguard-storage-pg` is only for Postgres persistence.
+
+**Mandatory**
+
+| Package | What it is | Version |
 |---|---|---|
-| `@triptip-org/asguard` | **the front door** — `createAsguard()`, one call to arm everything | ✅ shipped |
-| `@triptip-org/asguard-core` | orchestrator, legs, scorer, drift, types — **zero dependencies** | ✅ shipped |
-| `@triptip-org/asguard-embeddings-google` | `gemini-embedding-001` encoder adapter | ✅ shipped |
-| `@triptip-org/asguard-embeddings-openai` | `text-embedding-3` encoder adapter | ✅ shipped |
-| `@triptip-org/asguard-decisions-google` | `gemini-decision-1` judge adapter | ✅ shipped |
-| `@triptip-org/asguard-decisions-openai` | structured-output judge adapter | ✅ shipped |
-| `@triptip-org/asguard-storage-pg` | `createPgStores()` — Postgres/pgvector implementation of the four store ports | ✅ shipped |
-| `@triptip-org/asguard-anchors-generic` | starter pack — universal-in social + universal-out perimeter; usable alone | ✅ shipped (PR #5) |
-| `@triptip-org/asguard-anchors-travel` | starter pack — travel domain: flights, hotels, day planning, billing | ✅ shipped (PR #5) |
-| `@triptip-org/asguard-anchors-hr` | starter pack — HR domain (small, format-proving) | ✅ shipped (PR #5) |
-| `@triptip-org/asguard-anchors-account-management` | starter pack — account management (small, format-proving) | ✅ shipped (PR #5) |
-| `@triptip-org/asguard-bench` | the "Beats Good Enough" benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus | ✅ shipped (operator-run) |
-| `@triptip-org/asguard-nestjs` | `AsguardModule.forRoot()` + `TopicGuardService` — the cascade as a NestJS dependency; the admin API's four operator controllers + OpenAPI document | ✅ shipped (PR #6) · admin API on this branch |
+| [@triptip-org/asguard](https://github.com/triptip-org/asguard/wiki/asguard-umbrella) | **the front door** — `createAsguard()`, one call to arm everything | 0.1.19 |
+| [@triptip-org/asguard-core](https://github.com/triptip-org/asguard/wiki/asguard-core) | the engine — orchestrator, legs, scorer, drift, types; **zero dependencies**, ports-only | 0.1.26 |
 
-Status key: **✅ shipped** = merged to `main` (PRs #1–#8 — **#8** landed the verdict
-telemetry ledger: the pg read surface, embeddings + `embed_model` provenance, the
-playground's `/ledger` and `/verdicts`). The admin-api branch this README sits on is the
-current open wave, stacked on that ledger.
+**Choose one per leg**
 
-Public release renames the scope to `@asguard/*` on npmjs.com; package
+| Package | What it is | Version |
+|---|---|---|
+| [@triptip-org/asguard-embeddings-google](https://github.com/triptip-org/asguard/wiki/embeddings-google) | encoder leg — `gemini-embedding-001` | 0.1.20 |
+| [@triptip-org/asguard-embeddings-openai](https://github.com/triptip-org/asguard/wiki/embeddings-openai) | encoder leg — `text-embedding-3-small` | 0.1.4 |
+| [@triptip-org/asguard-decisions-google](https://github.com/triptip-org/asguard/wiki/decisions-google) | judge leg — `gemini-decision-1`, calibrated | 0.1.20 |
+| [@triptip-org/asguard-decisions-openai](https://github.com/triptip-org/asguard/wiki/decisions-openai) | judge leg — strict structured output; fills `p` with self-reported confidence, **not calibrated** | 0.1.20 |
+
+**Optional**
+
+| Package | What it is | Version |
+|---|---|---|
+| [@triptip-org/asguard-storage-pg](https://github.com/triptip-org/asguard/wiki/asguard-storage-pg) | Postgres/pgvector stores via `createPgStores()` — replaces the in-memory defaults | 0.1.1 |
+| [@triptip-org/asguard-nestjs](https://github.com/triptip-org/asguard/wiki/asguard-nestjs) | `AsguardModule.forRoot()` + `TopicGuardService`, plus the operator admin API | 0.1.1 |
+| [@triptip-org/asguard-anchors-generic](https://github.com/triptip-org/asguard/wiki/anchors-generic) | starter anchor pack — universal-in social + universal-out perimeter; usable alone | 0.1.0 |
+| [@triptip-org/asguard-anchors-travel](https://github.com/triptip-org/asguard/wiki/anchors-travel) | starter anchor pack — travel domain: flights, hotels, day planning, billing | 0.1.0 |
+| [@triptip-org/asguard-anchors-hr](https://github.com/triptip-org/asguard/wiki/anchors-hr) | starter anchor pack — HR domain (small, format-proving) | 0.1.0 |
+| [@triptip-org/asguard-anchors-account-management](https://github.com/triptip-org/asguard/wiki/anchors-account-management) | starter anchor pack — account-management domain (small, format-proving) | 0.1.0 |
+
+**Dev tools**
+
+| Package | What it is | Version |
+|---|---|---|
+| [@triptip-org/asguard-bench](https://github.com/triptip-org/asguard/wiki/bench) | operator-run benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus | 0.1.0 |
+
+All packages are pre-1.0 (0.1.x): APIs may change between minor versions, so
+pin exact versions. In-repo the names use the `@triptip-org/*` scope; the
+public release renames the scope to `@asguard/*` on npmjs.com — package
 identity and registry scope are deliberately decoupled.
 
 ## Installation
 
 **Requirements:** Node ≥ 22.
 
-**Today (pre-publish):** the packages are not yet on a registry — private-phase
-publishing (GitHub Packages under `@triptip-org/*`) is a later milestone.
-Consume the repository directly: clone it, and `packages/*` resolve as npm
-workspaces.
+**Today (pre-publish):** the packages are not yet on a registry — publishing
+(GitHub Packages under `@triptip-org/*`) is a later milestone. Consume the
+repository directly: clone it, and `packages/*` resolve as npm workspaces.
 
 ```bash
 git clone git@github.com:triptip-org/asguard.git
 cd asguard && npm ci && npm run build && npm test
 ```
 
-**When published** (private phase → GitHub Packages):
+**When published** (GitHub Packages under `@triptip-org/*`):
 
 ```bash
-npm install @triptip-org/asguard-core @triptip-org/asguard-embeddings-google @triptip-org/asguard-decisions-google
+npm install @triptip-org/asguard
 ```
 
 with registry auth in the consumer's `.npmrc` (see
