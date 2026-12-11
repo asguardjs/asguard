@@ -92,6 +92,10 @@ jobs:
       - name: Install
         run: npm ci
 
+      # cross-workspace imports resolve against built dist/ — the battery needs it
+      - name: Build
+        run: npm run build
+
       - name: Coverage (all workspaces, both battery arms)
         env:
           ASGUARD_PG_TEST_URL: "postgres://postgres:asguard@localhost:5432/postgres"
