@@ -30,7 +30,8 @@ flowchart TD
     EMBED -- "ambiguous, about 15 percent of turns" --> JUDGE["decision judge<br/>calibrated yes/no"]
     JUDGE -- "yes" --> ALLOW
     JUDGE -- "no" --> REDIRECT["deterministic redirect"]
-    EMBED -- "out of scope or abstain" --> REDIRECT
+    JUDGE -- "abstain" --> ALLOW
+    EMBED -- "out of scope" --> REDIRECT
     DRIFT -- "repeated probing" --> BLOCK["block"]
 ```
 
