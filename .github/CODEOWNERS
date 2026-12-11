@@ -1,0 +1,3 @@
+# Every path: the repository owner reviews and approves all changes.
+# Required by the protected-main ruleset (require_code_owner_review).
+* @adidaslevy

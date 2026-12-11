@@ -56,3 +56,61 @@ jobs:
           ASGUARD_PG_TEST_URL: "postgres://postgres:asguard@localhost:5432/postgres"
           ASGUARD_PG_NOEXT_URL: "postgres://postgres:asguard@localhost:5433/postgres"
         run: npm test
+
+  # Hermetic on fork PRs: services containers (no secrets) + the full battery under
+  # coverage. The gate script is read from the BASE revision so a fork cannot weaken
+  # its own gate; the fallback to the merge-ref copy exists only while main lacks the
+  # file (this workflow's own bootstrap PR).
+  coverage-gate:
+    name: Coverage gate
+    runs-on: ubuntu-latest
+    services:
+      asguard-pg:
+        image: pgvector/pgvector:pg16
+        env: { POSTGRES_PASSWORD: asguard }
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+      asguard-pg-plain:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: asguard }
+        ports: ["5433:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # cross-workspace imports resolve against built dist/ — the battery needs it
+      - name: Build
+        run: npm run build
+
+      - name: Coverage (all workspaces, both battery arms)
+        env:
+          ASGUARD_PG_TEST_URL: "postgres://postgres:asguard@localhost:5432/postgres"
+          ASGUARD_PG_NOEXT_URL: "postgres://postgres:asguard@localhost:5433/postgres"
+        run: npm run test:coverage
+
+      - name: Gate — changed source files at 100% line coverage
+        run: |
+          BASE="${{ github.event.pull_request.base.sha }}"
+          git fetch --no-tags origin "$BASE" "$GITHUB_SHA"
+          if git cat-file -e "$BASE:scripts/coverage-gate.mjs" 2>/dev/null; then
+            git show "$BASE:scripts/coverage-gate.mjs" > /tmp/coverage-gate.mjs
+            echo "gate script: pinned to base $BASE"
+          else
+            cp scripts/coverage-gate.mjs /tmp/coverage-gate.mjs
+            echo "gate script: base lacks the file (bootstrap) — using merge-ref copy"
+          fi
+          node /tmp/coverage-gate.mjs "$BASE"
