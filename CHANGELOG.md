@@ -6,6 +6,12 @@ version together (Monorepo-wide versions, semver).
 
 ## Unreleased
 
+### Changed
+
+- core:  is now consulted — per-agent threshold overrides resolve per check at the orchestrator seam; the embed-leg verdict cache keys on the score thresholds so distinct banding can never share a cached verdict.
+- nestjs: the admin API threads the configured pg schema into every ledger read (custom-schema deployments: verdict reads and promote now hit the right schema).
+- nestjs:  accepts an optional context (thresholds view) — existing leg implementations keep conforming.
+
 ### Added — `@triptip-org/asguard`
 
 - **Playground** — `npx asguard-playground`: an interactive REPL that arms the
