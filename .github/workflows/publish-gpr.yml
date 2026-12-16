@@ -2,7 +2,9 @@
 #
 # - Triggered by workflow_dispatch ONLY — never by push/PR; forks can neither run it
 #   (requires write access) nor influence it (the definition lives on this repo's main).
-# - Auth is the built-in GITHUB_TOKEN (packages: write) — no PAT involved.
+# - Auth is the GIT_REPO_AUTH_TOKEN repository secret (classic PAT with write:packages,
+#   same name as the triptip consumer repo). The workflow GITHUB_TOKEN cannot publish
+#   to GPR on org-owned repos: 403 permission_denied: write_package.
 # - Defaults to DRY RUN: preflight (duplicate check + tarball contents) with no publish.
 #   Flip "dry_run" to false to actually publish.
 # - `bench` is excluded: "private": true and operator-run by design.
@@ -21,7 +23,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 concurrency:
   group: publish-gpr
@@ -62,7 +63,7 @@ jobs:
 
       - name: Preflight — versions, duplicates, tarball contents
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.GIT_REPO_AUTH_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
@@ -90,7 +91,7 @@ jobs:
       - name: Publish
         if: ${{ inputs.dry_run == false }}
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NODE_AUTH_TOKEN: ${{ secrets.GIT_REPO_AUTH_TOKEN }}
         run: |
           set -euo pipefail
           for p in $PUBLISH_ORDER; do
