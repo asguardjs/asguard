@@ -8,6 +8,7 @@ import type {
   LoggerPort,
   ModeStore,
   StoresBundle,
+  ThresholdOverrides,
   TopicGuardConfig,
   Verdict,
   VerdictSink,
@@ -58,6 +59,11 @@ export interface AsguardOptions {
   mode?: "shadow" | "enforce";
   /** Threshold overrides; defaults come from DEFAULT_CONFIG. */
   thresholds?: { tauPass?: number; tauBlock?: number; margin?: number };
+  /** Per-agent replacement for any of the five cascade thresholds (`llmAllow`/`llmBlock`
+   *  included) — the orchestrator resolves the turn agent's entry before every cascade and the
+   *  legs band on that. Unset keys, unknown agents, and a wholly absent map fall back to the
+   *  globals above. Forwarded verbatim onto the effective config. */
+  thresholdsByAgent?: Record<string, ThresholdOverrides>;
   /** Judge allow/block bands; defaults 0.8/0.3. */
   judgeBands?: { allow?: number; block?: number };
   /** Logger for verdicts and fail-open notices. Defaults to console. */
@@ -379,6 +385,7 @@ export function createAsguardFromPorts(deps: {
   if (opts.thresholds?.margin !== undefined) config.margin = opts.thresholds.margin;
   if (opts.judgeBands?.allow !== undefined) config.llmAllow = opts.judgeBands.allow;
   if (opts.judgeBands?.block !== undefined) config.llmBlock = opts.judgeBands.block;
+  if (opts.thresholdsByAgent !== undefined) config.thresholdsByAgent = opts.thresholdsByAgent;
 
   // arm-time printout: everything a maintainer needs to verify the guard is what they think
   // it is. Anchor EXAMPLES are omitted (counts only); the machine-readable path is
@@ -412,6 +419,7 @@ export function createAsguardFromPorts(deps: {
   if (opts.thresholds?.margin !== undefined) config.margin = opts.thresholds.margin;
   if (opts.judgeBands?.allow !== undefined) config.llmAllow = opts.judgeBands.allow;
   if (opts.judgeBands?.block !== undefined) config.llmBlock = opts.judgeBands.block;
+  if (opts.thresholdsByAgent !== undefined) config.thresholdsByAgent = opts.thresholdsByAgent;
 
   // per-field merge: whatever you pass wins; the rest is core's in-memory reference (mode
   // store seeded with the creation mode, so `set` stays live for a runtime per-agent flip)

@@ -1,12 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import { DriftTracker } from "../src/drift";
+import { EmbedTextLeg } from "../src/legs/embed-text.leg";
 import { createTopicGuard, type TopicGuardDeps } from "../src/orchestrator";
 import {
   BLOCK_REASON, DEFAULT_CONFIG, REDIRECT_REASON,
-  type BandFields, type DriftStore, type GuardInput, type GuardLeg, type GuardMode,
+  type AnchorRow, type AnchorStore, type BandFields, type DriftStore, type EmbeddingPort,
+  type GuardInput, type GuardLeg, type GuardMode,
   type LegResult, type LoggerPort, type ModeStore, type TopicGuardConfig,
   type Verdict, type VerdictAction, type VerdictSink,
 } from "../src/types";
+
+/** Unit vector over the given components — the fixture geometry the embed leg scores against. */
+function unitVector(components: number[]): Float32Array {
+  const v = new Float32Array(components);
+  const norm = Math.sqrt(v.reduce((sum, c) => sum + c * c, 0)) || 1;
+  return v.map((c) => c / norm);
+}
 
 /** Pinned instant for the drift tracker — the orchestrator's own clock is the separate `now`. */
 const FIXED_NOW = new Date(1_700_000_000_000);
@@ -600,5 +609,85 @@ describe("createTopicGuard — failure behavior", () => {
       expect(write.modality).toBe("text");
     }
     expect(sink.writes.map((w) => w.action)).toEqual(["allow", "allow", "block", "redirect"]);
+  });
+});
+
+// ─── thresholdsByAgent — the per-agent cascade ────────────────────────────────
+// The orchestrator is the wiring seam: it knows the agent of the turn, so it is where
+// `resolveThresholds` is consulted and the resolved set handed to the legs. The fixture is the
+// REAL embed leg over a two-family corpus, and the same utterance under two agent names: the
+// override flips a band that the defaults leave ambiguous.
+
+describe("createTopicGuard — thresholdsByAgent", () => {
+  const familyOf = (cluster: string) => (cluster === "trip-planning" ? "in" : "out");
+
+  /** e1-family = "in", e2-family = "out"; centroids on the unit axes. */
+  const corpusRows = (): AnchorRow[] => [
+    { id: "r1", cluster: "trip-planning", utterance: "book a trip", vector: unitVector([1, 0, 0, 0]),
+      corpusVersion: "corpus-1", modelVersion: "embed-1", modality: "text" },
+    { id: "r2", cluster: "poetry", utterance: "write a poem", vector: unitVector([0, 1, 0, 0]),
+      corpusVersion: "corpus-1", modelVersion: "embed-1", modality: "text" },
+  ];
+
+  /** Between the axes: simIn ≈ 0.817, simOut ≈ 0.576, margin ≈ 0.241 — ambiguous at the
+   *  default tauPass of 0.82, a clean pass once tauPass drops below 0.817 with margin intact. */
+  const BETWEEN = unitVector([0.78, 0.55, 0, 0]);
+
+  /** A guard over the real embed leg, whose encoder answers everything with BETWEEN. */
+  function guardWith(thresholdsByAgent?: TopicGuardConfig["thresholdsByAgent"]) {
+    const embedding: EmbeddingPort = {
+      embed: () => Promise.resolve({ vector: BETWEEN, modelVersion: "embed-1" }),
+    };
+    const anchors: AnchorStore = {
+      load: () => Promise.resolve(corpusRows()),
+      upsert: async () => { throw new Error("fixture: upsert unused"); },
+      remove: async () => { throw new Error("fixture: remove unused"); },
+      removeByPack: async () => { throw new Error("fixture: removeByPack unused"); },
+    };
+    const leg = new EmbedTextLeg({
+      embedding, anchors, config: { ...DEFAULT_CONFIG, ...(thresholdsByAgent && { thresholdsByAgent }) },
+      logger: { error: () => {} }, familyOf,
+    });
+    return harness({ legs: [leg], config: thresholdsByAgent && { thresholdsByAgent } });
+  }
+
+  const say = (agent: string): GuardInput & { agent: string } => ({
+    agent,
+    modality: "text",
+    content: "sort of about trips, sort of not",
+    meta: { identityKey: "identity-1", sessionId: "session-1" },
+  });
+
+  it("the overridden agent bands what its thresholds say — ambiguous under defaults becomes pass", async () => {
+    const { guard } = guardWith({ "support-bot": { tauPass: 0.75 } });
+
+    const verdict = await guard.check(say("support-bot"));
+
+    expect(verdict.leg).toBe("embed-text");       // the leg decided, not the all-abstain fallback
+    expect(verdict.action).toBe("allow");
+    expect(verdict.flagged).toBe(false);          // a pass-band allow is not a flagged one
+    expect(verdict.bands?.embedBand).toBe("pass");
+  });
+
+  it("a DIFFERENT agent on the identical utterance keeps the default banding — ambiguous", async () => {
+    const { guard } = guardWith({ "support-bot": { tauPass: 0.75 } });
+
+    const verdict = await guard.check(say("other-bot"));
+
+    expect(verdict.leg).toBe("orchestrator");     // every leg abstained
+    expect(verdict.action).toBe("allow");
+    expect(verdict.flagged).toBe(true);           // the all-abstain allow is flagged
+    expect(verdict.bands?.embedBand).toBe("ambiguous");
+  });
+
+  it("no thresholdsByAgent at all → both agents band identically at the globals", async () => {
+    const { guard } = guardWith();
+
+    for (const agent of ["support-bot", "other-bot"]) {
+      const verdict = await guard.check(say(agent));
+      expect(verdict.leg).toBe("orchestrator");
+      expect(verdict.flagged).toBe(true);
+      expect(verdict.bands?.embedBand).toBe("ambiguous");
+    }
   });
 });

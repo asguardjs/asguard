@@ -919,3 +919,102 @@ describe("createAsguardWiring", () => {
     expect(verdict.action).toBe("allow");
   });
 });
+
+// ─── thresholdsByAgent — the option reaches the cascade ───────────────────────
+// The orchestrator resolves per agent; the umbrella's job is only to carry the map onto the
+// effective config. The assertion is behavioral: the same utterance, two agent names.
+
+describe("thresholdsByAgent option", () => {
+  /** The anchors seed on their axes (so the corpus has a real in/out geometry) and every other
+   *  text lands BETWEEN them: simIn ≈ 0.817, simOut ≈ 0.576 — ambiguous at the default tauPass
+   *  0.82, pass at 0.75. */
+  const betweenEmbedding = (): EmbeddingPort => ({
+    embed: async (text: string) => {
+      const axis = /\b(trip|book|hi|hello)\b/i.test(text)
+        ? [1, 0, 0, 0]
+        : /poem/i.test(text) ? [0, 1, 0, 0]
+        : [0.78, 0.55, 0, 0];
+      const norm = Math.sqrt(axis.reduce((sum, c) => sum + c * c, 0));
+      return { vector: new Float32Array(axis.map((c) => c / norm)), modelVersion: "fake@4" };
+    },
+  });
+
+  it("the overridden agent bands by its thresholds; another agent bands by the globals", async () => {
+    const { port } = fakeDecisionsPort();
+    const wiring = createAsguardFromPorts({
+      embedding: betweenEmbedding(),
+      decisions: port,
+      logger: { error: () => {} },
+      opts: {
+        apiKey: "unused",
+        scope: SCOPE,
+        anchors: ANCHORS,
+        thresholdsByAgent: { "support-bot": { tauPass: 0.75 } },
+        printConfigOnArm: false,
+      },
+      mode: "shadow",
+    });
+    await wiring.seed();
+
+    // the option landed on the effective config the cascade consults
+    expect(wiring.config.thresholdsByAgent).toEqual({ "support-bot": { tauPass: 0.75 } });
+
+    const say = (agent: string) => ({ agent, text: "sort of about trips, sort of not", identityKey: "u1" });
+    const overridden = await wiring.guard.check(say("support-bot"));
+    expect(overridden.bands?.embedBand).toBe("pass");
+    expect(overridden.leg).toBe("embed-text");
+    expect(overridden.action).toBe("allow");
+    expect(overridden.flagged).toBe(false);
+
+    // the stub judge answers p=0.05 for this utterance, so the other agent's turn is decisive
+    // there instead — the pin is the embed BAND: still ambiguous under the globals, and the
+    // turn stays flagged (shadow rewrites the judge's redirect into a flagged allow)
+    const defaulted = await wiring.guard.check(say("other-bot"));
+    expect(defaulted.bands?.embedBand).toBe("ambiguous");
+    expect(defaulted.leg).toBe("decisions");
+    expect(defaulted.flagged).toBe(true);
+  });
+
+  it("absent thresholdsByAgent leaves the config as before", async () => {
+    const { port } = fakeDecisionsPort();
+    const wiring = createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: port,
+      logger: { error: () => {} },
+      opts: { apiKey: "unused", scope: SCOPE, anchors: ANCHORS, printConfigOnArm: false },
+      mode: "shadow",
+    });
+    await wiring.seed();
+    expect(wiring.config.thresholdsByAgent).toBeUndefined();
+  });
+
+  it("a composition that cannot compose still arms — the art falls back to the local anchors", async () => {
+    // an invalid pack id fails the composer's FIRST validation, so composeOnce returns its
+    // parked error: the arm-time art renders the LOCAL clusters (artFromLocal) and `seed()`
+    // is the surface that raises — construction must never throw on bad pack data
+    const logged: string[] = [];
+    const wiring = createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: fakeDecisionsPort().port,
+      logger: { error: (m: string) => logged.push(m) },
+      opts: {
+        apiKey: "unused",
+        scope: SCOPE,
+        anchors: ANCHORS,
+        packs: [{
+          id: "Bad-Id", version: "1", license: "MIT", families: { in: [], out: [] },
+        } satisfies AsguardAnchorPack],
+        // printConfigOnArm stays at its default TRUE — the fallback art is the point here
+      },
+      mode: "shadow",
+    });
+
+    const printed = logged.join("\n");
+    expect(printed).toContain("asguard effective configuration");
+    expect(printed).toContain("demo:in");   // the LOCAL clusters, not a composed corpus
+
+    await expect(wiring.seed()).rejects.toThrow(/invalid anchor pack id/);
+    // a failed composition stamps with the pre-pack corpus version — promote needs SOME stamp
+    expect(wiring.corpusVersion).toBe("asguard-v1");
+  });
+});

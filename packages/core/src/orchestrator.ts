@@ -1,7 +1,7 @@
 import { TtlCache } from "./cache";
 import type { DriftTracker } from "./drift";
 import {
-  BLOCK_REASON,
+  BLOCK_REASON, resolveThresholds,
   type BandFields, type GuardInput, type GuardLeg, type GuardMode, type LegResult,
   type LoggerPort, type Modality, type ModeStore, type TopicGuardConfig, type Verdict,
   type VerdictSink,
@@ -135,12 +135,16 @@ export function createTopicGuard(deps: TopicGuardDeps): {
         if (await drift.isBlocked(identityKey)) {
           winner = blockVerdict(input.modality, elapsed(startedAt));
         } else {
-          // ④ cascade — bands accumulate across every leg that ran, decisive or not
+          // ④ cascade — bands accumulate across every leg that ran, decisive or not.
+          // The agent's thresholdsByAgent entry resolves ONCE per check (pure globals when
+          // there is no map, so the default cascade bands identically to before) and rides the
+          // context every leg receives — legs never consult the globals for thresholds.
+          const legCtx = { thresholds: resolveThresholds(config, agent) };
           for (const leg of legs) {
             let result: LegResult;
             try {
               if (!leg.supports(input)) continue;
-              result = await leg.evaluate(input);
+              result = await leg.evaluate(input, legCtx);
             } catch (err) {
               // a leg that throws is broken, not abstaining — fail open rather than trust later legs
               logger.error("guard leg threw — failing open", { leg: leg.name, agent, error: errorMessage(err) });

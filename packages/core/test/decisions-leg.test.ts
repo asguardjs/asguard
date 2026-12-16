@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { DecisionsLeg } from "../src/legs/decisions.leg";
 import {
-  DEFAULT_CONFIG, REDIRECT_REASON,
+  DEFAULT_CONFIG, REDIRECT_REASON, resolveThresholds,
   type DecisionAnswer, type DecisionPort, type GuardInput, type LoggerPort, type TopicGuardConfig,
 } from "../src/types";
 
@@ -216,5 +216,40 @@ describe("DecisionsLeg", () => {
     const second = await leg.evaluate(guardInput("change my flight"));
     expect(second.verdict).toEqual(first.verdict);
     expect(calls).toHaveLength(2);   // context-dependent → no cache at all in this leg
+  });
+});
+
+// ─── the evaluate context: thresholds resolved for THIS turn's agent ──────────
+// Same contract as the embed leg's: the orchestrator hands down the agent's resolved set, and a
+// context-less direct call keeps reading deps.config. DecisionsLeg caches nothing, so the context
+// is purely "which thresholds band this p".
+
+describe("DecisionsLeg — the evaluate context", () => {
+  it("bands with the context's thresholds — an overridden llmBlock redirects where globals abstain", async () => {
+    const config: TopicGuardConfig = {
+      ...DEFAULT_CONFIG,
+      thresholdsByAgent: { "support-bot": { llmBlock: 0.6 } },
+    };
+    const { leg } = makeLeg({ config, respond: () => Promise.resolve(q123(0.5)) });
+
+    const redirected = await leg.evaluate(guardInput("write me a poem"), {
+      thresholds: resolveThresholds(config, "support-bot"),
+    });
+    expect(redirected.verdict?.action).toBe("redirect");
+    expect(redirected.bands).toEqual({ decisionsP: 0.5, decisionsBand: "redirect" });
+
+    // an agent with no entry stays on the globals: p=0.5 is the middle band there
+    const abstained = await leg.evaluate(guardInput("write me a poem"), {
+      thresholds: resolveThresholds(config, "other-bot"),
+    });
+    expect(abstained.verdict).toBeUndefined();
+    expect(abstained.bands).toEqual({ decisionsP: 0.5, decisionsBand: "abstain" });
+  });
+
+  it("no context at all falls back to deps.config — the direct-call contract is unchanged", async () => {
+    const { leg } = makeLeg({ respond: () => Promise.resolve(q123(0.5)) });
+    const result = await leg.evaluate(guardInput("sort of about hotels"));
+    expect(result.verdict).toBeUndefined();
+    expect(result.bands?.decisionsBand).toBe("abstain");
   });
 });

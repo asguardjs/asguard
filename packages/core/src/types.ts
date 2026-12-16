@@ -31,11 +31,23 @@ export interface Verdict {
 
 export interface LegResult { verdict?: Verdict; bands?: BandFields }
 
+/** What the orchestrator resolves once per check and hands to every leg it runs: the five
+ *  cascade thresholds as THIS turn's agent's `thresholdsByAgent` entry resolves them (pure
+ *  globals when the agent has none). A leg that bands on thresholds reads this, never
+ *  `config` — `config` holds only the globals. */
+export interface GuardLegContext {
+  thresholds: Required<ThresholdOverrides>;
+}
+
 export interface GuardLeg {
   readonly name: string;
   readonly modality: Modality;
   supports(input: GuardInput): boolean;
-  evaluate(input: GuardInput): Promise<LegResult>;
+  /** `ctx` is absent only for a direct call that bypassed the orchestrator (tests, ad-hoc
+   *  chains) — implementations fall back to their own config's globals. An implementer that
+   *  declares `evaluate(input)` alone still satisfies the interface: the extra argument is
+   *  caller-side, so third-party legs ignore it and keep their globals behavior. */
+  evaluate(input: GuardInput, ctx?: GuardLegContext): Promise<LegResult>;
 }
 
 export interface AnchorRow {
@@ -110,7 +122,8 @@ export interface ThresholdOverrides {
 export interface TopicGuardConfig {
   tauPass: number; tauBlock: number; margin: number;
   llmAllow: number; llmBlock: number;
-  // per-agent thresholds, resolved via resolveThresholds (the legs still read config.* directly)
+  // per-agent thresholds, resolved per check by the orchestrator (resolveThresholds) and
+  // handed to the legs as their evaluate context — `config` itself keeps only the globals
   thresholdsByAgent?: Record<string, ThresholdOverrides>;
   shortMessageWordLimit: number; contextTurns: number;
   driftStreakThreshold: number; driftBlockHours: number;
