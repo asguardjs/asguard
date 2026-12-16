@@ -8,6 +8,9 @@ import type {
   PgDeps,
   StoresBundle,
 } from "@triptip-org/asguard";
+// The schema DEFAULT the reads normalize against — a value import, but only a `string` reaches
+// the .d.ts, so the emitted types still name nothing storage-pg-shaped.
+import { DEFAULT_PG_SCHEMA } from "@triptip-org/asguard-storage-pg";
 import type { AsguardModuleOptions } from "./module";
 import { ASGUARD_ADMIN, ASGUARD_OPTIONS, ASGUARD_WIRING } from "./tokens";
 
@@ -22,6 +25,11 @@ export interface AsguardAdminContext {
   /** The bundle this boot armed with. `close()` rides the wiring result's type, not this one:
    * teardown is the service's job, and closing the same pool twice is pg-pool's rejection. */
   stores: StoresBundle;
+  /** The Postgres schema the bundle provisioned under — `options.schema` when named, else
+   * storage-pg's default `"asguard"`. Every ledger read through this context passes it, so a
+   * consumer who provisioned under their own schema reads THEIR rows back instead of loud
+   * not-found against the default. Plain data: safe to print, unlike `pgDeps`. */
+  schema: string;
   /** The `pg` config that built the bundle, for the verdict/ledger/promote reads through
    * storage-pg's helpers. Key-absent when no pg built it, so `"pgDeps" in ctx` is the honest
    * pg test. May carry credentials: never print, log, or serialize it. */
@@ -50,10 +58,13 @@ export function adminContextProvider(): Provider {
     inject: [ASGUARD_WIRING, ASGUARD_OPTIONS],
     /** Injects options + wiring (what this is a projection of); a controller that needs the
      * registry or the copy extends this projection rather than growing a second token. */
-    useFactory: (armed: AsguardWiringResult, _options: AsguardModuleOptions): AsguardAdminContext => ({
+    useFactory: (armed: AsguardWiringResult, options: AsguardModuleOptions): AsguardAdminContext => ({
       guard: armed.guard,
       wiring: armed.wiring,
       stores: armed.stores,
+      // the same normalization createPgStores applies at construction: the reads must name the
+      // schema the tables actually live under
+      schema: options.schema ?? DEFAULT_PG_SCHEMA,
       // key-absent, mirroring the umbrella: present-undefined would turn the pg test into truthiness
       ...(armed.pgDeps === undefined ? {} : { pgDeps: armed.pgDeps }),
     }),

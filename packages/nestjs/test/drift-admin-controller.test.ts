@@ -28,6 +28,7 @@ function makeCtx(): { ctx: AsguardAdminContext; stores: StoresBundle } {
     guard: {} as AsguardAdminContext["guard"],
     wiring: {} as unknown as AsguardAdminContext["wiring"],
     stores,
+    schema: "asguard",   // this surface never reads the ledger, but the projection is total
   };
   return { ctx, stores };
 }

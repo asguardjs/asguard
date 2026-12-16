@@ -42,7 +42,9 @@ export class ObservabilityAdminController {
     const parsed = assertLimit(limit);
     const rows = await recentVerdicts(
       this.requirePg("verdicts"),
-      parsed === undefined ? {} : { limit: parsed },
+      parsed === undefined
+        ? { schema: this.admin.schema }
+        : { limit: parsed, schema: this.admin.schema },
     );
     return { verdicts: rows.map(toLedgerRow) };
   }
@@ -63,7 +65,9 @@ export class ObservabilityAdminController {
   })
   async verdict(@Param("id") id: string): Promise<VerdictRecordDto> {
     const verdictId = assertVerdictIdParam(id);
-    const record = await getVerdict(this.requirePg("verdicts/:id"), verdictId);
+    const record = await getVerdict(this.requirePg("verdicts/:id"), verdictId, {
+      schema: this.admin.schema,
+    });
     if (record === undefined) {
       throw new Error(
         `asguard: no verdict with id ${verdictId} — the ledger has no such row (ids are the `
@@ -81,7 +85,7 @@ export class ObservabilityAdminController {
     type: LedgerSummaryDto,
   })
   async ledger(): Promise<LedgerSummaryDto> {
-    const stats = await ledgerStats(this.requirePg("ledger"));
+    const stats = await ledgerStats(this.requirePg("ledger"), { schema: this.admin.schema });
     const summary: LedgerSummaryDto = {
       total: stats.total,
       allowed: stats.allowed,

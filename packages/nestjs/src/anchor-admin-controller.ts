@@ -348,7 +348,7 @@ export class AnchorAdminController {
    * miss (an id is a lookup, not a filter), and an operator route turns that into a loud
    * error naming the id — "nothing" is not a verdict. */
   private async readVerdict(id: number, surface: string): Promise<VerdictRecord> {
-    const verdict = await getVerdict(this.requirePg(surface), id);
+    const verdict = await getVerdict(this.requirePg(surface), id, { schema: this.admin.schema });
     if (verdict === undefined) {
       throw new Error(
         `asguard: ${surface} found no verdict with id ${id} — the ledger has no such row `
@@ -368,7 +368,7 @@ export class AnchorAdminController {
     if (verdict.embedding === undefined) return undefined;
     const stamp = verdict.embedModel;
     if (stamp === null) return undefined;
-    const corpus = await corpusModelVersions(this.requirePg(surface));
+    const corpus = await corpusModelVersions(this.requirePg(surface), { schema: this.admin.schema });
     const singleStamped =
       corpus.length === 0 || (corpus.length === 1 && corpus[0] === stamp);
     return singleStamped ? { vector: verdict.embedding.vector, modelVersion: stamp } : undefined;

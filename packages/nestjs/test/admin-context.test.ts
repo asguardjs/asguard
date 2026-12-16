@@ -40,7 +40,11 @@ vi.mock("@triptip-org/asguard-decisions-google", () => ({
     ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
   }),
 }));
-vi.mock("@triptip-org/asguard-storage-pg", () => ({ createPgStores: createPgStoresMock }));
+vi.mock("@triptip-org/asguard-storage-pg", () => ({
+  createPgStores: createPgStoresMock,
+  // the schema constant the admin context normalizes against; the real one is storage-pg's
+  DEFAULT_PG_SCHEMA: "asguard",
+}));
 
 const SCOPE = "A demo assistant that helps with demo things.";
 const ANCHORS = {
@@ -106,6 +110,9 @@ describe("ASGUARD_ADMIN context", () => {
     expect(plain.guard).toBe(armed.guard);
     expect(plain.wiring).toBe(armed.wiring);
     expect(plain.stores).toBe(armed.stores);
+    // absent options.schema normalizes to storage-pg's default — the reads must name the schema
+    // the bundle actually provisioned under, so the default is the PROVIDER's job, not a read's
+    expect(plain.schema).toBe("asguard");
     // no pgDeps on the wiring result → the key is ABSENT on the context, not present-undefined
     expect("pgDeps" in plain).toBe(false);
 
@@ -113,6 +120,10 @@ describe("ASGUARD_ADMIN context", () => {
     const pg = provider.useFactory(pgArmed, {}) as AsguardAdminContext;
     expect(pg.pgDeps).toBe(PG_CONFIG);
     expect("pgDeps" in pg).toBe(true);
+
+    // a consumer's own schema rides through verbatim
+    const custom = provider.useFactory(armed, { schema: "myapp" }) as AsguardAdminContext;
+    expect(custom.schema).toBe("myapp");
   });
 
   it("a pg-style boot resolves the context with stores AND pgDeps", async () => {
@@ -128,10 +139,25 @@ describe("ASGUARD_ADMIN context", () => {
     expect(ctx.stores).toBe(armed.stores);
     expect(ctx.guard).toBe(armed.guard);
     expect(ctx.wiring).toBe(armed.wiring);
+    // the schema the bundle was built with is normalized onto the context — the same default
+    // createPgStores applies when no schema is named
+    expect(ctx.schema).toBe("asguard");
     // `close` rides the wiring result's type, not the context's: ending the pool is the
     // service's lifetime, never a controller's
     await armed.stores.close();
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("a pg-style boot with its own schema puts THAT schema on the context", async () => {
+    const close = vi.fn(async () => {});
+    createPgStoresMock.mockResolvedValue(pgBundle(close));
+
+    const moduleRef = await boot({ ...BASE, pg: PG_CONFIG, schema: "myapp" });
+    const ctx = moduleRef.get<AsguardAdminContext>(ASGUARD_ADMIN);
+    // the value the consumer configured — the reads must go where the tables were made
+    expect(ctx.schema).toBe("myapp");
+    const armed = moduleRef.get<AsguardWiringResult>(ASGUARD_WIRING);
+    await armed.stores.close();
   });
 
   it("a memory-style boot leaves pgDeps key-ABSENT and stores present", async () => {
@@ -142,6 +168,8 @@ describe("ASGUARD_ADMIN context", () => {
     // makes `"pgDeps" in ctx` the honest pg/no-pg test a controller can branch on
     expect("pgDeps" in ctx).toBe(false);
     expect(ctx.pgDeps).toBeUndefined();
+    // the schema is always present — a memory boot never reads, but the projection is total
+    expect(ctx.schema).toBe("asguard");
     expect(ctx.stores.modeStore).toBe(ctx.wiring.modeStore);
     const armed = moduleRef.get<AsguardWiringResult>(ASGUARD_WIRING);
     await expect(armed.stores.close()).resolves.toBeUndefined();

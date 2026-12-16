@@ -41,7 +41,10 @@ vi.mock("@triptip-org/asguard-decisions-google", () => ({
     ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
   }),
 }));
-vi.mock("@triptip-org/asguard-storage-pg", () => ({ createPgStores: createPgStoresMock }));
+vi.mock("@triptip-org/asguard-storage-pg", () => ({
+  createPgStores: createPgStoresMock,
+  DEFAULT_PG_SCHEMA: "asguard",   // the admin context normalizes options.schema against it
+}));
 
 const SCOPE = "A demo assistant that helps with demo things.";
 const ANCHORS = {
