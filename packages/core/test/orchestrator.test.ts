@@ -622,6 +622,21 @@ describe("createTopicGuard — failure behavior", () => {
     expect(sink.writes).toHaveLength(1);
     expect(sink.writes[0]).toMatchObject({ agent: "abigail", identityKey: "u1", sessionId: "s-abc" });
   });
+
+  it("an undefined OR null sessionId keeps the key off the write entirely", async () => {
+    const legs = [stubLeg("embed-text", decide(verdictOf("redirect", "embed-text")))];
+    const { guard, sink } = harness({ legs, mode: "enforce" });
+
+    // an older caller predating the field — the cast keeps the required-meta shape honest
+    await guard.check(makeInput({ meta: { identityKey: "u1", sessionId: undefined as unknown as string } }));
+    expect(sink.writes).toHaveLength(1);
+    expect("sessionId" in sink.writes[0]).toBe(false);
+
+    // a runtime null (only reachable through the malformed-input net) is dropped the same way
+    await guard.check(makeInput({ meta: { identityKey: "u1", sessionId: null as unknown as string } }));
+    expect(sink.writes).toHaveLength(2);
+    expect("sessionId" in sink.writes[1]).toBe(false);
+  });
 });
 
 // ─── thresholdsByAgent — the per-agent cascade ────────────────────────────────

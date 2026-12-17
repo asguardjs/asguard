@@ -148,6 +148,10 @@ version together (Monorepo-wide versions, semver).
   verdict look like?" before promoting into a cluster. Optional on the port — a store
   without a search simply cannot answer, and the surfaces that need one say so loudly
   rather than replying "no suspects".
+- **`sessionId` on the `VerdictSink` input** — the sink-port input carries the optional
+  session id and the orchestrator forwards `input.meta.sessionId` on every write. A write
+  without one (or with a null one) never carries the key — downstream `?? null` stores the
+  same row either way, and pre-field callers are unaffected.
 
 ### Added — `@triptip-org/asguard-storage-pg`
 

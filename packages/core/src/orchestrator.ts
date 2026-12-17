@@ -96,8 +96,8 @@ export function createTopicGuard(deps: TopicGuardDeps): {
       });
     };
     try {
-      // absent stays absent: a write without a sessionId never carries the key
-      void sink.write({ ...verdict, agent, identityKey, ...(sessionId !== undefined && { sessionId }) }).catch(onSinkError);
+      // absent OR null stays absent: a write without a session never carries the key
+      void sink.write({ ...verdict, agent, identityKey, ...(sessionId != null && { sessionId }) }).catch(onSinkError);
     } catch (err) {
       onSinkError(err);        // a sink that throws in line is the same failure, just synchronous
     }
