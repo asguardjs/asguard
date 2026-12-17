@@ -545,7 +545,7 @@ export class DriftListResult {
 // (never a spread), `ts` widens to the ISO string the wire carries, NULL columns stay null.
 // The stored embedding never serializes: the record narrows it to `hasEmbedding` + `embedModel`.
 
-/** One recent verdict — the feed's ten fields, `LedgerRow` verbatim. */
+/** One recent verdict — the feed's eleven fields, `LedgerRow` verbatim. */
 export class LedgerRowDto {
   @ApiProperty({
     description: "When the verdict landed, ISO 8601 — the column retention deletes by.",
@@ -612,6 +612,15 @@ export class LedgerRowDto {
     type: Number,
   })
   latencyMs!: number;
+
+  @ApiProperty({
+    description: "The chat session the verdict came from — the id an operator deep-links back "
+      + "to the conversation from. Null when the write carried no session or the row predates "
+      + "the column.",
+    type: String,
+    nullable: true,
+  })
+  sessionId!: string | null;
 }
 
 /** `GET internal/guard/observability/verdicts`'s reply — the newest-first feed. */
@@ -625,7 +634,7 @@ export class VerdictsResult {
   verdicts!: LedgerRowDto[];
 }
 
-/** One verdict, whole — the record route's reply: the ten feed fields plus id, hasEmbedding,
+/** One verdict, whole — the record route's reply: the eleven feed fields plus id, hasEmbedding,
  * embedModel, lang and messageId. The vector itself is deliberately unreachable here. */
 export class VerdictRecordDto extends LedgerRowDto {
   @ApiProperty({ description: "The verdict row's identity PK.", type: Number, example: 7 })
