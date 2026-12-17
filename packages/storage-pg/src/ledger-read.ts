@@ -38,6 +38,8 @@ export interface LedgerRow {
   embedBand: string | null;
   decisionsP: number | null;
   latencyMs: number;
+  /** The chat session the verdict came from; NULL for a sessionless write or a pre-column row. */
+  sessionId: string | null;
 }
 
 /** One statement, every bucket over the same rows; `ambiguous` reads the band directly. */
@@ -58,7 +60,7 @@ const byLegSql = (schema: string): string =>
  */
 const recentSql = (schema: string): string => `
   SELECT ts, agent, identity_key, COALESCE(original_action, action) AS action, original_action,
-         leg, flagged, embed_band, decisions_p, latency_ms
+         leg, flagged, embed_band, decisions_p, latency_ms, session_id
   FROM "${schema}".asguard_verdicts
   ORDER BY ts DESC, id DESC
   LIMIT $1`;
@@ -71,7 +73,7 @@ const DEFAULT_LIMIT = 10;
  */
 const verdictByIdSql = (schema: string): string => `
   SELECT id, ts, agent, identity_key, COALESCE(original_action, action) AS action, original_action,
-         leg, flagged, embed_band, decisions_p, latency_ms,
+         leg, flagged, embed_band, decisions_p, latency_ms, session_id,
          embedding::text AS embedding, embed_model, lang, message_id
   FROM "${schema}".asguard_verdicts
   WHERE id = $1`;
@@ -201,6 +203,7 @@ export async function recentVerdicts(deps: PgDeps, opts: RecentVerdictsOpts = {}
         ts: Date; agent: string; identity_key: string; action: string;
         original_action: string | null; leg: string; flagged: boolean;
         embed_band: string | null; decisions_p: number | null; latency_ms: number;
+        session_id: string | null;
       }>(recentSql(schema), [limit]);
       return result.rows.map((row) => ({
         ts: row.ts,
@@ -213,6 +216,7 @@ export async function recentVerdicts(deps: PgDeps, opts: RecentVerdictsOpts = {}
         embedBand: row.embed_band,
         decisionsP: row.decisions_p,
         latencyMs: row.latency_ms,
+        sessionId: row.session_id,
       }));
     });
   } catch (err) {
@@ -222,7 +226,7 @@ export async function recentVerdicts(deps: PgDeps, opts: RecentVerdictsOpts = {}
 
 /**
  * One verdict, whole, by id. `undefined` is the contract for "no such id" — a lookup miss is
- * a value, not an error. The key set is fixed at fifteen fields whether the row is full or
+ * a value, not an error. The key set is fixed at sixteen fields whether the row is full or
  * hole-ridden.
  */
 export async function getVerdict(
@@ -239,6 +243,7 @@ export async function getVerdict(
         id: string; ts: Date; agent: string; identity_key: string; action: string;
         original_action: string | null; leg: string; flagged: boolean;
         embed_band: string | null; decisions_p: number | null; latency_ms: number;
+        session_id: string | null;
         embedding: string | null; embed_model: string | null;
         lang: string | null; message_id: string | null;
       }>(verdictByIdSql(schema), [id]);
@@ -256,6 +261,7 @@ export async function getVerdict(
         embedBand: row.embed_band,
         decisionsP: row.decisions_p,
         latencyMs: row.latency_ms,
+        sessionId: row.session_id,
         embedding:
           row.embedding === null
             ? undefined

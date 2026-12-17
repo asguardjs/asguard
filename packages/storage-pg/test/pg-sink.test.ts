@@ -44,7 +44,7 @@ function unitVector768(): Float32Array {
 const DDL_COLUMNS = [
   "id", "ts", "agent", "identity_key", "modality", "action", "leg", "flagged", "confidence",
   "sim_in", "sim_out", "embed_band", "decisions_p", "decisions_band", "latency_ms", "reason",
-  "original_action", "embedding", "message_id", "lang", "embed_model", "created_at",
+  "original_action", "embedding", "message_id", "lang", "session_id", "embed_model", "created_at",
 ];
 
 /** The single row the case just wrote, by its agent key — the ledger's only read path here. */
@@ -102,7 +102,7 @@ describePg("pg verdict sink", () => {
   // PG-specific behavior the port contract cannot see: which columns the write fills, what
   // it refuses to carry, and what the factory wires. Keys stay under pg-sink/*.
 
-  it("a minimal verdict lands exactly one row — band fields, reason, original_action, embedding, message_id, lang all null", async () => {
+  it("a minimal verdict lands exactly one row — band fields, reason, original_action, embedding, message_id, lang, session_id all null", async () => {
     await expect(createPgVerdictSink(pool).write(minimalVerdict())).resolves.toBeUndefined();
 
     const row = await rowByAgent(pool, "pg-sink/agent");
@@ -118,6 +118,7 @@ describePg("pg verdict sink", () => {
     expect(row?.embedding).toBeNull();
     expect(row?.message_id).toBeNull();
     expect(row?.lang).toBeNull();
+    expect(row?.session_id).toBeNull();
     expect(row?.embed_model).toBeNull();
 
     const count = await pool.query<{ n: number }>(
@@ -208,6 +209,37 @@ describePg("pg verdict sink", () => {
 
     expect((await rowByAgent(pool, "pg-sink/embed-model"))?.embed_model).toBe("pg-sink-m9");
     expect((await rowByAgent(pool, "pg-sink/no-embed-model"))?.embed_model).toBeNull();
+  });
+
+  it("a verdict's sessionId lands in session_id in BOTH statement shapes — plain and with-embedding", async () => {
+    const sink = createPgVerdictSink(pool);
+    // The plain shape: session_id rides the VERDICT_COLUMNS tail, right after lang.
+    await sink.write(minimalVerdict({ sessionId: "s-abc", agent: "pg-sink/session-plain" }));
+    // The with-embedding shape: session_id keeps its slot ahead of the stamp and the vector.
+    await sink.write(
+      minimalVerdict({
+        sessionId: "s-abc",
+        embedding: { vector: unitVector768(), modelVersion: "pg-sink-session-m1" },
+        agent: "pg-sink/session-embedded",
+      }),
+    );
+
+    expect((await rowByAgent(pool, "pg-sink/session-plain"))?.session_id).toBe("s-abc");
+    expect((await rowByAgent(pool, "pg-sink/session-embedded"))?.session_id).toBe("s-abc");
+  });
+
+  it("a verdict without sessionId stores NULL in both shapes — a sessionless write has no phantom session", async () => {
+    const sink = createPgVerdictSink(pool);
+    await sink.write(minimalVerdict({ agent: "pg-sink/session-absent" }));
+    await sink.write(
+      minimalVerdict({
+        embedding: { vector: unitVector768(), modelVersion: "pg-sink-session-m2" },
+        agent: "pg-sink/session-absent-embedded",
+      }),
+    );
+
+    expect((await rowByAgent(pool, "pg-sink/session-absent"))?.session_id).toBeNull();
+    expect((await rowByAgent(pool, "pg-sink/session-absent-embedded"))?.session_id).toBeNull();
   });
 
   it("the ledger carries no raw-text column — the column list is exactly the frozen DDL's", async () => {

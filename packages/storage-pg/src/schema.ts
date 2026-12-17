@@ -106,6 +106,7 @@ export function verdictsDdl(schema: string): string {
   embedding vector(768),
   message_id text,
   lang text,
+  session_id text,
   embed_model text,
   created_at timestamptz NOT NULL DEFAULT now()
 )`;
@@ -118,6 +119,15 @@ export function verdictsDdl(schema: string): string {
  */
 export function verdictsEmbedModelDdl(schema: string): string {
   return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS embed_model text`;
+}
+
+/**
+ * Same additive contract as `embed_model`: the ALTER runs after the CREATE, so a table boot
+ * already made gains `session_id` with its rows standing — pre-column rows read NULL, the
+ * verdicts that predate session attribution.
+ */
+export function verdictsSessionIdDdl(schema: string): string {
+  return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS session_id text`;
 }
 
 /** Retention (Task 9) deletes by `ts`, so that column carries the only index. */
@@ -149,6 +159,7 @@ function verdictsSteps(schema: string): string[] {
     VECTOR_EXTENSION_DDL,
     verdictsDdl(schema),
     verdictsEmbedModelDdl(schema),
+    verdictsSessionIdDdl(schema),
     verdictsTsIndexDdl(schema),
   ];
 }

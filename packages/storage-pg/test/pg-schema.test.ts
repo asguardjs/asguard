@@ -4,7 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import { createPgStores } from "../src/create-pg-stores";
-import { createSchemaDdl, provisionStores, VECTOR_EXTENSION_DDL } from "../src/schema";
+import { createSchemaDdl, provisionStores, provisionVerdicts, VECTOR_EXTENSION_DDL } from "../src/schema";
 import { runRetention } from "../src/retention";
 import { AsguardPgError } from "../src/error";
 import { describePg, withFreshDb } from "./pg-harness";
@@ -197,18 +197,21 @@ async function insertLegacyVerdict(pool: Pool, agent: string): Promise<void> {
 }
 
 describePg("verdicts embed_model", () => {
-  it("a fresh boot's verdicts table carries embed_model — nullable text, right after lang", async () => {
+  it("a fresh boot's verdicts table carries embed_model — nullable text, right after session_id", async () => {
     await withFreshDb("asguard_embed_model_fresh", async (pool) => {
       expect(await provisionStores(pool)).toEqual({ ok: true });
 
-      // `lang` is the anchor the DDL sits the new column against; `created_at` stays last.
+      // `lang` and `session_id` are the anchors the DDL sits the column against; `created_at`
+      // stays last.
       const lang = await verdictColumn(pool, "asguard", "lang");
       expect(lang?.dataType).toBe("text");
+      const sessionId = await verdictColumn(pool, "asguard", "session_id");
+      expect(sessionId?.dataType).toBe("text");
 
       const embedModel = await verdictColumn(pool, "asguard", "embed_model");
       expect(embedModel?.dataType).toBe("text");
       expect(embedModel?.nullable).toBe(true); // NULL = no embedding, or provenance unknown
-      expect(embedModel?.ordinal).toBe((lang?.ordinal ?? 0) + 1);
+      expect(embedModel?.ordinal).toBe((sessionId?.ordinal ?? 0) + 1);
     });
   });
 
@@ -243,6 +246,90 @@ describePg("verdicts embed_model", () => {
         action: "allow",
         latency_ms: 7,
         embed_model: null,
+      });
+    });
+  });
+});
+
+// The verdicts ledger's `session_id` column (plan B-0): the orchestrator carries the chat a
+// verdict came from, so the ledger stores it. Same additive contract as `embed_model` — a
+// table boot already created gains the column by ALTER, its rows standing with NULL.
+
+/**
+ * The verdicts DDL as it ships before `session_id`, copied verbatim on purpose: this text is
+ * the fixture, pinning the pre-session shape exactly as real deployments hold it.
+ */
+const PRE_SESSION_VERDICTS_DDL = `CREATE TABLE IF NOT EXISTS "asguard".asguard_verdicts (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  ts timestamptz NOT NULL DEFAULT now(),
+  agent text NOT NULL,
+  identity_key text NOT NULL,
+  modality text NOT NULL,
+  action text NOT NULL,
+  leg text NOT NULL,
+  flagged boolean NOT NULL,
+  confidence real,
+  sim_in real,
+  sim_out real,
+  embed_band text,
+  decisions_p real,
+  decisions_band text,
+  latency_ms integer NOT NULL,
+  reason text,
+  original_action text,
+  embedding vector(768),
+  message_id text,
+  lang text,
+  embed_model text,
+  created_at timestamptz NOT NULL DEFAULT now()
+)`;
+
+describePg("verdicts session_id", () => {
+  it("a fresh boot's verdicts table carries session_id — nullable text, right after lang", async () => {
+    await withFreshDb("asguard_session_id_fresh", async (pool) => {
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+
+      // `lang` is the anchor the DDL sits the new column against.
+      const lang = await verdictColumn(pool, "asguard", "lang");
+      expect(lang?.dataType).toBe("text");
+
+      const sessionId = await verdictColumn(pool, "asguard", "session_id");
+      expect(sessionId?.dataType).toBe("text");
+      expect(sessionId?.nullable).toBe(true); // NULL = the verdict carried no session
+      expect(sessionId?.ordinal).toBe((lang?.ordinal ?? 0) + 1);
+    });
+  });
+
+  it("a pre-session table gains session_id — the boot DDL twice, with its existing row intact", async () => {
+    await withFreshDb("asguard_session_id_legacy", async (pool) => {
+      // The database as it ships before the column: extension, schema, yesterday's table.
+      await pool.query(VECTOR_EXTENSION_DDL);
+      await pool.query(createSchemaDdl("asguard"));
+      await pool.query(PRE_SESSION_VERDICTS_DDL);
+      expect(await verdictColumn(pool, "asguard", "session_id")).toBeUndefined();
+
+      await insertLegacyVerdict(pool, "legacy/session/agent");
+
+      // `CREATE TABLE IF NOT EXISTS` cannot widen the table; the additive ALTER does — twice.
+      expect(await provisionVerdicts(pool)).toEqual({ ok: true });
+      expect(await provisionVerdicts(pool)).toEqual({ ok: true });
+
+      const sessionId = await verdictColumn(pool, "asguard", "session_id");
+      expect(sessionId?.dataType).toBe("text");
+      expect(sessionId?.nullable).toBe(true);
+
+      // The row written before the column survived it, session_id NULL.
+      const row = await pool.query<Record<string, unknown>>(
+        'SELECT agent, identity_key, action, latency_ms, session_id FROM "asguard".asguard_verdicts WHERE agent = $1',
+        ["legacy/session/agent"],
+      );
+      expect(row.rows).toHaveLength(1);
+      expect(row.rows[0]).toMatchObject({
+        agent: "legacy/session/agent",
+        identity_key: "legacy/identity",
+        action: "allow",
+        latency_ms: 7,
+        session_id: null,
       });
     });
   });
