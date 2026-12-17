@@ -111,7 +111,8 @@ export interface DriftStore {
    *  blocked or not. Streak-only rows omit `blockedUntil` (same absence convention as `peek`). */
   listBlocked(): Promise<DriftRow[]>;
 }
-export interface VerdictSink { write(verdict: Verdict & { agent: string; identityKey: string }): Promise<void> }
+/** sessionId (the chat the verdict came from) is optional — pre-existing sinks still satisfy the port. */
+export interface VerdictSink { write(verdict: Verdict & { agent: string; identityKey: string; sessionId?: string }): Promise<void> }
 export interface LoggerPort { error(message: string, meta?: Record<string, unknown>): void }
 /** Per-agent replacement for any of the five cascade thresholds; unset keys fall back to globals. */
 export interface ThresholdOverrides {

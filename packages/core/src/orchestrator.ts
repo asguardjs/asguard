@@ -85,7 +85,7 @@ export function createTopicGuard(deps: TopicGuardDeps): {
   }
 
   /** Telemetry is fire-and-forget (§failure behavior): a slow, hanging, or broken sink never touches the turn. */
-  function emit(verdict: Verdict, agent: string, identityKey: string): Verdict {
+  function emit(verdict: Verdict, agent: string, identityKey: string, sessionId?: string): Verdict {
     const onSinkError = (err: unknown) => {
       logger.error("verdict sink failed — write dropped", {
         agent,
@@ -96,7 +96,8 @@ export function createTopicGuard(deps: TopicGuardDeps): {
       });
     };
     try {
-      void sink.write({ ...verdict, agent, identityKey }).catch(onSinkError);
+      // absent stays absent: a write without a sessionId never carries the key
+      void sink.write({ ...verdict, agent, identityKey, ...(sessionId !== undefined && { sessionId }) }).catch(onSinkError);
     } catch (err) {
       onSinkError(err);        // a sink that throws in line is the same failure, just synchronous
     }
@@ -117,7 +118,7 @@ export function createTopicGuard(deps: TopicGuardDeps): {
 
         // ① blank content: nothing to scope, so nothing to evaluate — allowed and flagged in every mode
         if (input.content.trim() === "") {
-          return emit(allowVerdict(input.modality, elapsed(startedAt), true), agent, identityKey);
+          return emit(allowVerdict(input.modality, elapsed(startedAt), true), agent, identityKey, input.meta.sessionId);
         }
 
         const mode = await resolveMode(agent);
@@ -125,7 +126,7 @@ export function createTopicGuard(deps: TopicGuardDeps): {
         // ② kill switch: off is off — no legs, no drift, verdict still logged
         if (mode === "disabled") {
           logger.error("topic guard disabled — allowing without evaluation", { agent, mode });
-          return emit(allowVerdict(input.modality, elapsed(startedAt), false), agent, identityKey);
+          return emit(allowVerdict(input.modality, elapsed(startedAt), false), agent, identityKey, input.meta.sessionId);
         }
 
         // ③ drift gate: a blocked identity never reaches a leg. Its BLOCK is a verdict like any
@@ -152,6 +153,7 @@ export function createTopicGuard(deps: TopicGuardDeps): {
                 withBands(allowVerdict(input.modality, elapsed(startedAt), true, leg.name), bands),
                 agent,
                 identityKey,
+                input.meta.sessionId,
               );
             }
             if (result.bands !== undefined) Object.assign(bands, result.bands);
@@ -181,14 +183,14 @@ export function createTopicGuard(deps: TopicGuardDeps): {
           final = await enforceDrift(input, verdict, bands, latencyMs);
         }
 
-        return emit(final, agent, identityKey);
+        return emit(final, agent, identityKey, input.meta.sessionId);
       } catch (err) {
         // the net under every branch: check() may never throw into the caller's turn — not on a
         // malformed input, a throwing clock, or a broken leg. "text" covers a call with no
         // modality at all; the sink write still fires (item 9: every path logs).
         logger.error("topic guard failed open — allowing", { agent, identityKey, error: errorMessage(err) });
         const latencyMs = startedAt === 0 ? 0 : elapsed(startedAt);
-        return emit(allowVerdict(input?.modality ?? "text", latencyMs, true), agent, identityKey);
+        return emit(allowVerdict(input?.modality ?? "text", latencyMs, true), agent, identityKey, input?.meta?.sessionId);
       }
     },
   };
