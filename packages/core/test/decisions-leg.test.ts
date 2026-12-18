@@ -214,11 +214,10 @@ describe("DecisionsLeg", () => {
     const { leg, calls } = makeLeg({ respond: () => Promise.resolve(q123(0.9)) });
     const first = await leg.evaluate(guardInput("change my flight"));
     const second = await leg.evaluate(guardInput("change my flight"));
-    // latencyMs is wall time — two uncached evaluates never match on it, so it rides out of
-    // the comparison; the never-cached behavior itself is pinned by the call count below.
-    const { latencyMs: _drop, ...firstVerdict } = first.verdict;
-    const { latencyMs: __drop, ...secondVerdict } = second.verdict;
-    expect(secondVerdict).toEqual(firstVerdict);
+    // latencyMs is wall time — two uncached evaluates never match on it, so the comparison
+    // pins every other field and lets latency float; the never-cached behavior itself is
+    // pinned by the call count below.
+    expect(second.verdict).toEqual({ ...first.verdict, latencyMs: expect.any(Number) });
     expect(calls).toHaveLength(2);   // context-dependent → no cache at all in this leg
   });
 });
