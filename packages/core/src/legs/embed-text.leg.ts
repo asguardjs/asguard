@@ -2,7 +2,7 @@ import { TtlCache, hashContent } from "../cache";
 import {
   REDIRECT_REASON,
   type AnchorRow, type AnchorStore, type BandFields, type EmbedBand, type EmbeddingPort,
-  type GuardInput, type GuardLeg, type LegResult, type LoggerPort, type Modality,
+  type GuardInput, type GuardLeg, type GuardLegContext, type LegResult, type LoggerPort, type Modality,
   type TopicGuardConfig, type Verdict, type VerdictAction,
 } from "../types";
 
@@ -92,6 +92,16 @@ const CENTROID_CACHE_KEY = "anchors";   // one corpus per instance → single-sl
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
+ * Content plus the thresholds that band it: a verdict is only valid for the set it was banded
+ * under, and with per-agent thresholds one utterance legitimately carries two answers (the 1h
+ * TTL would make one agent's banding stick to another). Keyed on the SCORE thresholds only —
+ * the three this leg reads — so agents sharing a set still share the entry.
+ */
+function verdictCacheKey(content: string, thresholds: ScoreThresholds): string {
+  return `${hashContent(content)}|${thresholds.tauPass},${thresholds.tauBlock},${thresholds.margin}`;
+}
+
+/**
  * L2a fast path (design doc §cascade ⑥b): embed once, cosine against per-cluster
  * centroids, reduce to simIn/simOut, band on thresholds + margin.
  *
@@ -117,10 +127,14 @@ export class EmbedTextLeg implements GuardLeg {
     return input.modality === this.modality;
   }
 
-  async evaluate(input: GuardInput): Promise<LegResult> {
+  async evaluate(input: GuardInput, ctx?: GuardLegContext): Promise<LegResult> {
     const startedAt = Date.now();
     try {
-      const key = hashContent(input.content);
+      // the orchestrator resolves the turn agent's thresholds; a context-less direct call bands
+      // on the leg's own globals (which resolveThresholds would return identically for an
+      // agent with no entry)
+      const thresholds: ScoreThresholds = ctx?.thresholds ?? this.deps.config;
+      const key = verdictCacheKey(input.content, thresholds);
       const cached = this.verdicts.get(key);
       if (cached !== undefined) return { verdict: cached, bands: cached.bands };
 
@@ -129,7 +143,7 @@ export class EmbedTextLeg implements GuardLeg {
 
       const vector = await this.embed(input);                      // throws on port error or race loss
       // live-port output: normalize so dot = cosine even if the encoder returns non-unit vectors
-      const score = scoreVector(unit(vector), centroids, this.deps.config);
+      const score = scoreVector(unit(vector), centroids, thresholds);
       const bands: BandFields = { simIn: score.simIn, simOut: score.simOut, embedBand: score.band };
 
       const verdict = this.decide(input.content, score, Date.now() - startedAt, bands);

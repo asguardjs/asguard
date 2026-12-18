@@ -36,13 +36,15 @@ const reads = {
 // the `toHaveBeenCalledWith` pins below assert the controller passes THIS instance.
 const PG_DEPS = { pool: {} } as unknown as PgDeps;
 
-function makeCtx(opts: { pg?: PgDeps } = {}) {
-  // The controller reads exactly one field off the context — `pgDeps` — so the stub is partial
-  // on purpose and the cast says so (`as unknown as`, the intentional-conversion form).
+function makeCtx(opts: { pg?: PgDeps; schema?: string } = {}) {
+  // The controller reads exactly two fields off the context — `pgDeps` and `schema` — so the
+  // stub is partial on purpose and the cast says so (`as unknown as`, the intentional form).
   const ctx: AsguardAdminContext = {
     guard: {} as AsguardAdminContext["guard"],
     wiring: {} as unknown as AsguardAdminContext["wiring"],
     stores: {} as AsguardAdminContext["stores"],
+    // the provider normalizes the boot's configured schema to storage-pg's default
+    schema: opts.schema ?? "asguard",
     // key-ABSENT when no pg — the same convention the real provider holds
     ...(opts.pg === undefined ? {} : { pgDeps: opts.pg }),
   };
@@ -127,7 +129,7 @@ describe("ObservabilityAdminController — GET verdicts", () => {
 
     await controller.verdicts();
     expect(reads.recentVerdicts).toHaveBeenCalledTimes(1);
-    expect(reads.recentVerdicts).toHaveBeenCalledWith(PG_DEPS, {});
+    expect(reads.recentVerdicts).toHaveBeenCalledWith(PG_DEPS, { schema: "asguard" });
   });
 
   it("forwards a parsed ?limit= integer", async () => {
@@ -136,7 +138,7 @@ describe("ObservabilityAdminController — GET verdicts", () => {
     const { controller } = await boot(ctx);
 
     await controller.verdicts("5");
-    expect(reads.recentVerdicts).toHaveBeenCalledWith(PG_DEPS, { limit: 5 });
+    expect(reads.recentVerdicts).toHaveBeenCalledWith(PG_DEPS, { limit: 5, schema: "asguard" });
   });
 
   it("refuses a limit that cannot be a row count in the caller's process", async () => {
@@ -181,7 +183,7 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
     expect(dto.messageId).toBe("m-1");
     expect(dto.ts).toBe("2026-12-01T00:00:00.000Z");
     // the PARSED integer was passed, not the raw path string
-    expect(reads.getVerdict).toHaveBeenCalledWith(PG_DEPS, 7);
+    expect(reads.getVerdict).toHaveBeenCalledWith(PG_DEPS, 7, { schema: "asguard" });
   });
 
   it("reads hasEmbedding true beside a NULL stamp — the pre-plan-9 row's honest state", async () => {
@@ -222,7 +224,7 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
 
     await expect(controller.verdict("999")).rejects.toThrow(/999/);
     await expect(controller.verdict("-1")).rejects.toThrow(/-1/);
-    expect(reads.getVerdict).toHaveBeenCalledWith(PG_DEPS, -1);
+    expect(reads.getVerdict).toHaveBeenCalledWith(PG_DEPS, -1, { schema: "asguard" });
   });
 
   it("refuses an id that cannot name a row in the caller's process", async () => {
@@ -261,7 +263,7 @@ describe("ObservabilityAdminController — GET ledger", () => {
     expect(dto).toEqual(stats);
     expect(Object.keys(dto).sort()).toEqual(["allowed", "ambiguous", "byLeg", "deflected", "total"]);
     expect(dto.byLeg).toEqual({ "embed-text": 60, decisions: 30, drift: 10 });
-    expect(reads.ledgerStats).toHaveBeenCalledWith(PG_DEPS);
+    expect(reads.ledgerStats).toHaveBeenCalledWith(PG_DEPS, { schema: "asguard" });
   });
 
   it("is loud on a boot without pgDeps", async () => {
@@ -270,6 +272,41 @@ describe("ObservabilityAdminController — GET ledger", () => {
     await expect(controller.ledger()).rejects.toBeInstanceOf(AdminRequiresPgError);
     await expect(controller.ledger()).rejects.toThrow(/ledger.*needs pg storage/);
     expect(reads.ledgerStats).not.toHaveBeenCalled();
+  });
+});
+
+// ─── schema threading — the reads land in the boot's own schema ────────────────
+
+describe("ObservabilityAdminController — the configured schema rides every read", () => {
+  /** A boot whose consumer provisioned under their own schema, the way `schema: "myapp"` does. */
+  async function bootedWith(schema: string) {
+    reads.recentVerdicts.mockResolvedValue([]);
+    reads.getVerdict.mockResolvedValue(verdictRecord());
+    reads.ledgerStats.mockResolvedValue({
+      total: 1, allowed: 1, deflected: 0, ambiguous: 0, byLeg: {},
+    });
+    const { ctx } = makeCtx({ pg: PG_DEPS, schema });
+    const { controller } = await boot(ctx);
+    return controller;
+  }
+
+  it("passes the custom schema to all three reads — a 'myapp' boot reads 'myapp' rows", async () => {
+    const controller = await bootedWith("myapp");
+
+    await controller.verdicts("2");
+    await controller.verdict("7");
+    await controller.ledger();
+    expect(reads.recentVerdicts).toHaveBeenCalledWith(PG_DEPS, { limit: 2, schema: "myapp" });
+    expect(reads.getVerdict).toHaveBeenCalledWith(PG_DEPS, 7, { schema: "myapp" });
+    expect(reads.ledgerStats).toHaveBeenCalledWith(PG_DEPS, { schema: "myapp" });
+  });
+
+  it("the default boot names storage-pg's own default schema", async () => {
+    const controller = await bootedWith("asguard");
+    await controller.verdicts();
+    await controller.ledger();
+    expect(reads.recentVerdicts).toHaveBeenCalledWith(PG_DEPS, { schema: "asguard" });
+    expect(reads.ledgerStats).toHaveBeenCalledWith(PG_DEPS, { schema: "asguard" });
   });
 });
 

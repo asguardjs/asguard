@@ -5,8 +5,9 @@ import {
 } from "../src/types";
 
 /**
- * resolveThresholds is a contract surface (per-agent thresholds) with no leg wired to it yet
- * (the nestjs plan owns the wiring), so the tests pin the resolution rules themselves.
+ * resolveThresholds is the per-agent threshold contract; the orchestrator consults it per check
+ * and hands the result to the legs (pinned behaviorally in orchestrator.test.ts), so these tests
+ * pin the resolution rules themselves.
  */
 
 // Non-default globals, so a value that passes through is distinguishable from a coincidence.

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { buildCentroids, EmbedTextLeg, scoreVector } from "../src/legs/embed-text.leg";
 import {
-  DEFAULT_CONFIG, REDIRECT_REASON,
+  DEFAULT_CONFIG, REDIRECT_REASON, resolveThresholds,
   type AnchorRow, type AnchorStore, type EmbeddingPort, type GuardInput, type LoggerPort, type TopicGuardConfig,
 } from "../src/types";
 
@@ -353,5 +353,81 @@ describe("EmbedTextLeg under DEFAULT_CONFIG (6-word short limit)", () => {
     const result = await leg.evaluate(guardInput("cake"));
     expect(result.verdict).toBeUndefined();
     expect(result.bands?.embedBand).toBe("block");
+  });
+});
+
+// ─── the per-check context: thresholds resolved for THIS turn's agent ─────────
+// The orchestrator resolves `config.thresholdsByAgent` once per check and hands the result down;
+// a leg called directly with no context keeps reading its own deps.config (the fallback every
+// pre-existing test exercises). The verdict cache must follow the thresholds too: a verdict
+// banded under one agent's set is wrong for an agent on another set.
+
+describe("EmbedTextLeg — the evaluate context", () => {
+  const config = (thresholdsByAgent?: TopicGuardConfig["thresholdsByAgent"]): TopicGuardConfig =>
+    ({ ...LEG_CONFIG, ...(thresholdsByAgent === undefined ? {} : { thresholdsByAgent }) });
+
+  /** Between the two centroids: simIn ≈ 0.817, simOut ≈ 0.576 — ambiguous at 0.82, pass at 0.75. */
+  const makeMidLeg = (thresholdsByAgent?: TopicGuardConfig["thresholdsByAgent"]) =>
+    makeLeg({
+      config: thresholdsByAgent === undefined ? {} : { thresholdsByAgent },
+      embed: () => Promise.resolve({ vector: unit([0.78, 0.55, 0, 0]), modelVersion: "embed-1" }),
+    });
+
+  it("bands with the context's thresholds — an override turns the same score from ambiguous to pass", async () => {
+    const cfg = config({ "support-bot": { tauPass: 0.75 } });
+    const { leg } = makeMidLeg(cfg.thresholdsByAgent);
+
+    const passed = await leg.evaluate(guardInput("unknown"), {
+      thresholds: resolveThresholds(cfg, "support-bot"),
+    });
+    expect(passed.bands?.embedBand).toBe("pass");
+    expect(passed.verdict?.action).toBe("allow");
+  });
+
+  it("bands with the globals when the agent has no entry", async () => {
+    const cfg = config({ "support-bot": { tauPass: 0.75 } });
+    const { leg } = makeMidLeg(cfg.thresholdsByAgent);
+
+    const abstained = await leg.evaluate(guardInput("unknown"), {
+      thresholds: resolveThresholds(cfg, "other-bot"),
+    });
+    expect(abstained.bands?.embedBand).toBe("ambiguous");
+    expect(abstained.verdict).toBeUndefined();
+  });
+
+  it("no context at all falls back to deps.config — the direct-call contract is unchanged", async () => {
+    const { leg } = makeMidLeg();
+
+    const result = await leg.evaluate(guardInput("unknown"));
+    expect(result.bands?.embedBand).toBe("ambiguous");
+  });
+
+  it("the verdict cache is keyed per thresholds — one agent's cached verdict never serves another", async () => {
+    const cfg = config({ "support-bot": { tauPass: 0.75 } });
+    const { leg } = makeMidLeg(cfg.thresholdsByAgent);
+
+    // support-bot's set bands the utterance pass → the verdict is cached under THEIR key
+    const first = await leg.evaluate(guardInput("unknown"), {
+      thresholds: resolveThresholds(cfg, "support-bot"),
+    });
+    expect(first.verdict?.action).toBe("allow");
+
+    // the default set calls the same utterance ambiguous: the cache must NOT hand back
+    // support-bot's allow — a 1h verdict TTL would make the wrong banding stick
+    const second = await leg.evaluate(guardInput("unknown"), {
+      thresholds: resolveThresholds(cfg, "other-bot"),
+    });
+    expect(second.verdict).toBeUndefined();
+    expect(second.bands?.embedBand).toBe("ambiguous");
+  });
+
+  it("same thresholds, different agents — the cache still shares (identical keys)", async () => {
+    // two agents carrying the SAME override resolve to the same set, so they share one entry
+    const cfg = config({ "support-bot": { tauPass: 0.75 }, "other-bot": { tauPass: 0.75 } });
+    const { leg, calls } = makeMidLeg(cfg.thresholdsByAgent);
+
+    await leg.evaluate(guardInput("unknown"), { thresholds: resolveThresholds(cfg, "support-bot") });
+    await leg.evaluate(guardInput("unknown"), { thresholds: resolveThresholds(cfg, "other-bot") });
+    expect(calls).toHaveLength(1);   // one embed: the second turn hit the shared cache entry
   });
 });

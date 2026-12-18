@@ -98,6 +98,8 @@ function fakePg(opts: { verdict?: Record<string, unknown>; corpus?: Array<{ mode
 function makeCtx(
   opts: {
     pg?: PgDeps;
+    /** The schema the fake boot provisioned under; absent → storage-pg's default. */
+    schema?: string;
     /** A store without `nearest`, for the "cannot search" arms — a partial `AnchorStore`. */
     anchorStore?: StoresBundle["anchorStore"];
   } = {},
@@ -117,6 +119,8 @@ function makeCtx(
       corpusVersion: CORPUS_VERSION,
     } as unknown as AsguardAdminContext["wiring"],
     stores,
+    // the provider normalizes the boot's configured schema to storage-pg's default
+    schema: opts.schema ?? "asguard",
     // key-ABSENT when no pg — the convention the real provider holds
     ...(opts.pg === undefined ? {} : { pgDeps: opts.pg }),
   };
@@ -514,6 +518,23 @@ describe("POST promote — the verdict→anchor loop", () => {
     const result = await controller.promote({ ...BODY, modality: "text" });
     expect(result.modality).toBe("text");
     expect(result.corpusVersion).toBe(CORPUS_VERSION);
+  });
+
+  it("reads the ledger under the boot's own schema — a 'myapp' boot queries 'myapp' tables", async () => {
+    // the whole point of threading the schema: a consumer who provisioned under `myapp` gets
+    // their verdict READ from `myapp`, not from the default schema the reads would otherwise
+    // fall back to (which is a loud not-found on every id, and a promote that never reuses)
+    const pg = fakePg({ verdict: verdictRow(), corpus: [{ model_version: STUB_MODEL }] });
+    const { ctx, embed } = makeCtx({ pg: pg.deps, schema: "myapp" });
+    const { controller } = await boot(ctx);
+
+    const result = await controller.promote({ ...BODY });
+
+    expect(pg.query).toHaveBeenCalledWith(expect.stringContaining(`"myapp".asguard_verdicts`), [7]);
+    expect(pg.query).toHaveBeenCalledWith(expect.stringContaining(`"myapp".asguard_anchors`));
+    // the reads really did answer, so the assertions above pin LIVE queries, not refusals
+    expect(result.source).toBe("verdict-vector");
+    expect(embed.calls).toEqual([]);
   });
 });
 

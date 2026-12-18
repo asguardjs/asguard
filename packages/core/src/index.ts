@@ -22,7 +22,7 @@ export {
   DEFAULT_CONFIG, BLOCK_REASON, REDIRECT_REASON, resolveThresholds,
   type AnchorRow, type AnchorStore, type BandFields, type DecisionAnswer,
   type DecisionBand, type DecisionPort, type DriftRow, type DriftStore, type EmbedBand,
-  type EmbeddingPort, type GuardInput, type GuardLeg, type GuardMode,
+  type EmbeddingPort, type GuardInput, type GuardLeg, type GuardLegContext, type GuardMode,
   type LegResult, type LoggerPort, type Modality, type ModeStore,
   type ThresholdOverrides, type TopicGuardConfig, type Verdict, type VerdictAction,
   type VerdictSink,

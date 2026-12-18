@@ -1,9 +1,12 @@
 import {
   REDIRECT_REASON,
   type BandFields, type DecisionAnswer, type DecisionBand, type DecisionPort,
-  type GuardInput, type GuardLeg, type LegResult, type LoggerPort, type Modality,
-  type TopicGuardConfig, type Verdict, type VerdictAction,
+  type GuardInput, type GuardLeg, type GuardLegContext, type LegResult, type LoggerPort, type Modality,
+  type ThresholdOverrides, type TopicGuardConfig, type Verdict, type VerdictAction,
 } from "../types";
+
+/** The five thresholds a context (or the deps' globals) always carries in full. */
+type ResolvedThresholds = Required<ThresholdOverrides>;
 
 /**
  * Greeting carve-out threshold (spec §cascade ⑥c: "p ≥ 0.8 or greeting ──▶ ALLOW"). No
@@ -52,38 +55,47 @@ export class DecisionsLeg implements GuardLeg {
     return input.modality === this.modality;
   }
 
-  async evaluate(input: GuardInput): Promise<LegResult> {
+  async evaluate(input: GuardInput, ctx?: GuardLegContext): Promise<LegResult> {
     const startedAt = Date.now();
     try {
+      // the orchestrator resolves the turn agent's thresholds; a context-less direct call bands
+      // on the leg's own globals
+      const thresholds: ResolvedThresholds = ctx?.thresholds ?? this.deps.config;
       const answers = await this.ask(input);
       const p = answers[0]?.p;
       if (p === undefined) {
         // a response without Q1 is a broken port, not a calibrated 0 → fail-open below
         throw new Error(`decisions port returned no in-scope answer (${answers.length} answers)`);
       }
-      const bands = this.bands(p);
-      return { verdict: this.decide(p, answers[1]?.p ?? 0, Date.now() - startedAt, bands), bands };
+      const bands = this.bands(p, thresholds);
+      return { verdict: this.decide(p, answers[1]?.p ?? 0, Date.now() - startedAt, bands, thresholds), bands };
     } catch (err) {
       return this.failOpen(input, startedAt, err);                 // evaluate() never throws
     }
   }
 
   /** Thresholds on p only — the greeting carve-out changes the action, never the band. */
-  private bands(p: number): BandFields {
+  private bands(p: number, thresholds: ResolvedThresholds): BandFields {
     const band: DecisionBand =
-      p >= this.deps.config.llmAllow ? "allow"
-      : p <= this.deps.config.llmBlock ? "redirect"
+      p >= thresholds.llmAllow ? "allow"
+      : p <= thresholds.llmBlock ? "redirect"
       : "abstain";
     return { decisionsP: p, decisionsBand: band };
   }
 
   /** Q1 confident, or a greeting (which outranks a low Q1); confident out-of-scope redirects; else abstain. */
-  private decide(p: number, greetingP: number, latencyMs: number, bands: BandFields): Verdict | undefined {
-    if (p >= this.deps.config.llmAllow || greetingP >= GREETING_ALLOW) {
+  private decide(
+    p: number,
+    greetingP: number,
+    latencyMs: number,
+    bands: BandFields,
+    thresholds: ResolvedThresholds,
+  ): Verdict | undefined {
+    if (p >= thresholds.llmAllow || greetingP >= GREETING_ALLOW) {
       // confidence reports the in-scope probability so the verdict and bands.decisionsP agree
       return this.verdict("allow", p, latencyMs, bands, false);
     }
-    if (p <= this.deps.config.llmBlock) {
+    if (p <= thresholds.llmBlock) {
       return this.verdict("redirect", 1 - p, latencyMs, bands, false, REDIRECT_REASON);
     }
     return undefined;   // middle band — abstain and let the orchestrator decide
