@@ -135,7 +135,9 @@ jobs:
       - name: Version bumps — commit + PR back to main
         if: ${{ inputs.dry_run == false }}
         env:
-          GH_TOKEN: ${{ github.token }}
+          # the PAT, not GITHUB_TOKEN: org defaults forbid the Actions token from
+          # creating PRs, and a bookkeeping failure must not redden a real publish
+          GH_TOKEN: ${{ secrets.GIT_REPO_AUTH_TOKEN }}
         run: |
           set -euo pipefail
           npm install --package-lock-only --silent
@@ -150,8 +152,12 @@ jobs:
           git add packages/*/package.json package-lock.json
           git commit -m "chore(publish): version bumps from run ${{ github.run_id }}"
           git push origin "$branch"
-          gh pr create \
+          if gh pr create \
+            --repo "$GITHUB_REPOSITORY" \
             --base main --head "$branch" \
             --title "chore(publish): version bumps (run ${{ github.run_id }})" \
-            --body "Version bumps applied by the publish workflow so the committed versions match what GitHub Packages now has. Merge to keep main in sync; skipping it only means the next publish re-bumps from the stale versions."
-          echo "::notice::bumps opened as PR from $branch"
+            --body "Version bumps applied by the publish workflow so the committed versions match what GitHub Packages now has. Merge to keep main in sync; skipping it only means the next publish re-bumps from the stale versions."; then
+            echo "::notice::bumps opened as PR from $branch"
+          else
+            echo "::warning::PR creation failed — the bumps live on branch $branch; open the PR manually from https://github.com/$GITHUB_REPOSITORY/pull/new/$branch"
+          fi
