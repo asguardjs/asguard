@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard-anchors-hr",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "HR-domain asguard anchor pack — time off, benefits, payroll, onboarding (a small format-proving starter)",
   "license": "MIT",
   "main": "dist/index.js",

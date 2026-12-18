@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard-decisions-openai",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "description": "OpenAI decisions adapter for asguard — maps the openai SDK onto asguard-core's DecisionPort",
   "license": "MIT",
   "main": "dist/index.js",

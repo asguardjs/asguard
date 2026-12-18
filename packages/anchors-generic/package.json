@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard-anchors-generic",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "The standalone-usable asguard starter anchor pack — universal-in social, benign small talk, and the universal-out perimeter",
   "license": "MIT",
   "main": "dist/index.js",

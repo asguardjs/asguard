@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard-anchors-account-management",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Account-management asguard anchor pack — login, profile settings, subscription billing, data and privacy (a small format-proving starter)",
   "license": "MIT",
   "main": "dist/index.js",

@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "description": "asguard's simple front door — one call to arm the cascade (Gemini in, verdicts out)",
   "license": "MIT",
   "main": "dist/index.js",
