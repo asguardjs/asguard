@@ -34,7 +34,7 @@ export class ObservabilityAdminController {
     schema: { type: "integer", minimum: 0 },
   })
   @ApiOkResponse({
-    description: "The newest verdicts, newest first — the ten ledger fields per row, no raw "
+    description: "The newest verdicts, newest first — the eleven ledger fields per row, no raw "
       + "message text, no embedding.",
     type: VerdictsResult,
   })
@@ -59,7 +59,7 @@ export class ObservabilityAdminController {
     schema: { type: "integer" },
   })
   @ApiOkResponse({
-    description: "The whole record — the ten feed fields plus id, hasEmbedding, embedModel, "
+    description: "The whole record — the eleven feed fields plus id, hasEmbedding, embedModel, "
       + "lang and messageId. The stored embedding itself never serializes.",
     type: VerdictRecordDto,
   })
@@ -108,7 +108,7 @@ export class ObservabilityAdminController {
 // as a name-only `private x;`, and a non-exported module-level function is elided from the
 // emit — which is what keeps pg-typed helpers out of a .d.ts this package has to resolve.
 
-/** The feed's row: the ten ledger fields key by key, never a spread, with `ts` widened to ISO. */
+/** The feed's row: the eleven ledger fields key by key, never a spread, with `ts` widened to ISO. */
 function toLedgerRow(row: LedgerRow): LedgerRowDto {
   const dto: LedgerRowDto = {
     ts: row.ts.toISOString(),
@@ -121,11 +121,12 @@ function toLedgerRow(row: LedgerRow): LedgerRowDto {
     embedBand: row.embedBand,
     decisionsP: row.decisionsP,
     latencyMs: row.latencyMs,
+    sessionId: row.sessionId,
   };
   return dto;
 }
 
-/** The record route's reply: the feed's ten-field pick plus the four extras, with the stored
+/** The record route's reply: the feed's eleven-field pick plus the five extras, with the stored
  * embedding REPLACED by its presence — a present vector with a NULL stamp reads `hasEmbedding:
  * true` beside `embedModel: null`, and both facts survive (promote reads the stamp as provenance). */
 function toVerdictRecord(record: VerdictRecord): VerdictRecordDto {
@@ -140,6 +141,7 @@ function toVerdictRecord(record: VerdictRecord): VerdictRecordDto {
     embedBand: record.embedBand,
     decisionsP: record.decisionsP,
     latencyMs: record.latencyMs,
+    sessionId: record.sessionId,
     id: record.id,
     hasEmbedding: record.embedding !== undefined,
     embedModel: record.embedModel,

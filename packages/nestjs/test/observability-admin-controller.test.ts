@@ -60,7 +60,7 @@ async function boot(ctx: AsguardAdminContext) {
   return { moduleRef, controller: moduleRef.get(ObservabilityAdminController) };
 }
 
-/** One feed row, the ten fields `recentVerdicts` promises. */
+/** One feed row, the eleven fields `recentVerdicts` promises. */
 function ledgerRow(over: Partial<LedgerRow> = {}): LedgerRow {
   return {
     ts: new Date("2026-12-01T00:00:00.000Z"),
@@ -73,11 +73,12 @@ function ledgerRow(over: Partial<LedgerRow> = {}): LedgerRow {
     embedBand: null,
     decisionsP: null,
     latencyMs: 12,
+    sessionId: "s-feed",
     ...over,
   };
 }
 
-/** One record row, the fifteen fields `getVerdict` promises. */
+/** One record row, the sixteen fields `getVerdict` promises. */
 function verdictRecord(over: Partial<VerdictRecord> = {}): VerdictRecord {
   return {
     ...ledgerRow(),
@@ -97,10 +98,15 @@ beforeEach(() => {
 // ─── GET verdicts — the newest-first feed ──────────────────────────────────────
 
 describe("ObservabilityAdminController — GET verdicts", () => {
-  it("maps the feed through the explicit ten-field DTO — never a spread", async () => {
+  it("maps the feed through the explicit eleven-field DTO — never a spread", async () => {
     reads.recentVerdicts.mockResolvedValue([
       ledgerRow(),
-      ledgerRow({ ts: new Date("2026-12-02T00:00:00.000Z"), identityKey: "u2", originalAction: null }),
+      ledgerRow({
+        ts: new Date("2026-12-02T00:00:00.000Z"),
+        identityKey: "u2",
+        originalAction: null,
+        sessionId: null, // the row predates the column, or the write carried no session
+      }),
     ]);
     const { ctx } = makeCtx({ pg: PG_DEPS });
     const { controller } = await boot(ctx);
@@ -112,13 +118,16 @@ describe("ObservabilityAdminController — GET verdicts", () => {
     expect(first.ts).toBe("2026-12-01T00:00:00.000Z"); // the Date widened to its ISO string
     expect(first.action).toBe("redirect");
     expect(first.originalAction).toBe("block");
+    expect(first.sessionId).toBe("s-feed"); // the session the console drawer deep-links from
     expect(Object.keys(first).sort()).toEqual(
-      ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg", "originalAction", "ts"],
+      ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg",
+        "originalAction", "sessionId", "ts"],
     );
-    // NULL columns stay null — the feed's key set is fixed at ten fields, full row or not
+    // NULL columns stay null — the feed's key set is fixed at eleven fields, full row or not
     expect(result.verdicts[1].originalAction).toBeNull();
     expect(result.verdicts[1].embedBand).toBeNull();
     expect(result.verdicts[1].decisionsP).toBeNull();
+    expect(result.verdicts[1].sessionId).toBeNull();
     expect(Object.keys(result.verdicts[1]).sort()).toEqual(Object.keys(first).sort());
   });
 
@@ -162,7 +171,7 @@ describe("ObservabilityAdminController — GET verdicts", () => {
 // ─── GET verdicts/:id — the whole record ───────────────────────────────────────
 
 describe("ObservabilityAdminController — GET verdicts/:id", () => {
-  it("maps the record through the explicit fifteen-field DTO — the embedding becomes its presence", async () => {
+  it("maps the record through the explicit sixteen-field DTO — the embedding becomes its presence", async () => {
     reads.getVerdict.mockResolvedValue(verdictRecord());
     const { ctx } = makeCtx({ pg: PG_DEPS });
     const { controller } = await boot(ctx);
@@ -172,7 +181,7 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
     // `hasEmbedding` + `embedModel` carry the fact instead
     expect(Object.keys(dto).sort()).toEqual(
       ["action", "agent", "decisionsP", "embedBand", "embedModel", "flagged", "hasEmbedding", "id",
-        "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "ts"],
+        "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "sessionId", "ts"],
     );
     expect(Object.keys(dto)).not.toContain("embedding");
     expect(JSON.stringify(dto)).not.toContain("Float32Array");
@@ -181,6 +190,7 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
     expect(dto.embedModel).toBe("stub-embed@1");
     expect(dto.lang).toBe("en");
     expect(dto.messageId).toBe("m-1");
+    expect(dto.sessionId).toBe("s-feed");
     expect(dto.ts).toBe("2026-12-01T00:00:00.000Z");
     // the PARSED integer was passed, not the raw path string
     expect(reads.getVerdict).toHaveBeenCalledWith(PG_DEPS, 7, { schema: "asguard" });
@@ -200,8 +210,10 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
     expect(dto.embedModel).toBeNull(); // null, not absent — the fixed key set
   });
 
-  it("reads hasEmbedding false with no stored embedding, and the key set stays fifteen", async () => {
-    reads.getVerdict.mockResolvedValue(verdictRecord({ embedding: undefined, embedModel: null, lang: null, messageId: null }));
+  it("reads hasEmbedding false with no stored embedding, and the key set stays sixteen", async () => {
+    reads.getVerdict.mockResolvedValue(verdictRecord({
+      embedding: undefined, embedModel: null, lang: null, messageId: null, sessionId: null,
+    }));
     const { ctx } = makeCtx({ pg: PG_DEPS });
     const { controller } = await boot(ctx);
 
@@ -210,9 +222,10 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
     expect(dto.embedModel).toBeNull();
     expect(dto.lang).toBeNull();
     expect(dto.messageId).toBeNull();
+    expect(dto.sessionId).toBeNull(); // null, not absent — the fixed key set
     expect(Object.keys(dto).sort()).toEqual(
       ["action", "agent", "decisionsP", "embedBand", "embedModel", "flagged", "hasEmbedding", "id",
-        "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "ts"],
+        "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "sessionId", "ts"],
     );
   });
 
@@ -341,16 +354,18 @@ describe("ObservabilityAdminController route and swagger metadata", () => {
   it("Swagger documents the four reply shapes from runtime reflection", () => {
     const row = generateSchema(LedgerRowDto);
     expect(Object.keys(row.schema.properties as Record<string, SchemaObject>).sort()).toEqual(
-      ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg", "originalAction", "ts"],
+      ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg",
+        "originalAction", "sessionId", "ts"],
     );
     expect(row.schema.required?.sort()).toEqual(
-      ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg", "originalAction", "ts"],
+      ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg",
+        "originalAction", "sessionId", "ts"],
     );
 
     const record = generateSchema(VerdictRecordDto);
     expect(Object.keys(record.schema.properties as Record<string, SchemaObject>).sort()).toEqual(
       ["action", "agent", "decisionsP", "embedBand", "embedModel", "flagged", "hasEmbedding", "id",
-        "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "ts"],
+        "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "sessionId", "ts"],
     );
     expect(Object.keys(record.schema.properties as Record<string, SchemaObject>)).not.toContain("embedding");
 
@@ -362,5 +377,26 @@ describe("ObservabilityAdminController route and swagger metadata", () => {
     const feed = generateSchema(VerdictsResult);
     expect(Object.keys(feed.schema.properties as Record<string, SchemaObject>).sort()).toEqual(["verdicts"]);
     expect((feed.schema.properties?.verdicts as SchemaObject).type).toBe("array");
+  });
+
+  it("documents sessionId from its @ApiProperty decorator — a bare field vanishes from the doc", () => {
+    // The OpenAPI doc is reflected from decorator metadata, so the assertion reads the same key
+    // @nestjs/swagger writes: a field added without `@ApiProperty` would be absent here.
+    const prop = Reflect.getMetadata(
+      "swagger/apiModelProperties",
+      LedgerRowDto.prototype,
+      "sessionId",
+    ) as { type?: unknown; nullable?: boolean; description?: string };
+    expect(prop).toBeDefined();
+    expect(prop.type).toBe(String);
+    expect(prop.nullable).toBe(true); // a sessionless row reads null on the wire
+    expect(prop.description).toMatch(/session/i);
+    // inherited onto the record route's reply too — the drawer reads the whole record
+    expect(
+      Reflect.hasMetadata("swagger/apiModelProperties", VerdictRecordDto.prototype, "sessionId"),
+    ).toBe(true);
+    const wire = generateSchema(LedgerRowDto).schema.properties?.sessionId as SchemaObject;
+    expect(wire.type).toBe("string");
+    expect(wire.nullable).toBe(true);
   });
 });

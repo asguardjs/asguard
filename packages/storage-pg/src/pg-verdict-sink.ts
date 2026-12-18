@@ -19,13 +19,15 @@ export type PgSinkInput = Verdict & { agent: string; identityKey: string } & {
   embedding?: { vector: Float32Array; modelVersion: string };
   messageId?: string;
   lang?: string;
+  /** The chat session the verdict came from, when the caller names one. */
+  sessionId?: string;
 };
 
 /** Every column a verdict row carries, in binding order. */
 const VERDICT_COLUMNS = [
   "agent", "identity_key", "modality", "action", "leg", "flagged", "confidence",
   "sim_in", "sim_out", "embed_band", "decisions_p", "decisions_band", "latency_ms",
-  "reason", "original_action", "message_id", "lang",
+  "reason", "original_action", "message_id", "lang", "session_id",
 ] as const;
 
 const EMBEDDING_COLUMN = "embedding";
@@ -95,6 +97,7 @@ export function createPgVerdictSink(pool: Pool, opts: PgVerdictSinkOpts = {}): V
         originalAction,
         verdict.messageId ?? null,
         verdict.lang ?? null,
+        verdict.sessionId ?? null,
       ];
       // The stamp precedes its vector in the column list, so it binds first. `?? null` is the
       // fail-safe: NULL is what downstream must treat as "re-embed, do not reuse".

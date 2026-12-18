@@ -148,6 +148,10 @@ version together (Monorepo-wide versions, semver).
   verdict look like?" before promoting into a cluster. Optional on the port — a store
   without a search simply cannot answer, and the surfaces that need one say so loudly
   rather than replying "no suspects".
+- **`sessionId` on the `VerdictSink` input** — the sink-port input carries the optional
+  session id and the orchestrator forwards `input.meta.sessionId` on every write. A write
+  without one (or with a null one) never carries the key — downstream `?? null` stores the
+  same row either way, and pre-field callers are unaffected.
 
 ### Added — `@triptip-org/asguard-storage-pg`
 
@@ -227,6 +231,15 @@ version together (Monorepo-wide versions, semver).
   container for the main suites and a plain `postgres:17` for the missing-extension
   provisioning case (`ASGUARD_PG_NOEXT_URL`), so no pg case — including the extension-absent
   one — is skipped in CI. Locally the suites skip loudly, printing the docker one-liner.
+- **`session_id` on the verdicts table** — the chat session a verdict came from, stamped by
+  the sink from the sink-port input's new optional `sessionId` (core's orchestrator threads
+  `input.meta.sessionId` through every `emit()` path — blank-content, kill switch, a thrown
+  leg, the final verdict and the fail-open net alike — and a write without one never carries
+  the key). Fresh installs get the column straight in `verdictsDdl`; existing ones gain it
+  through `verdictsSessionIdDdl` — the same additive, idempotent `ADD COLUMN IF NOT EXISTS`
+  contract as `embed_model`, exported and wired into `verdictsSteps` — with pre-column rows
+  surviving NULL, the verdicts that predate session attribution. `recentVerdicts` and
+  `getVerdict` select and map it as `LedgerRow.sessionId: string | null`.
 
 ### Added — `@triptip-org/asguard-bench`
 
@@ -342,6 +355,11 @@ a working scope on day one.
   consumer's voice; `copy: { redirect, block }` replaces either half. Synthesizing the
   reply, streaming it, marking the conversation stay consumer-side, exactly like verdict
   execution itself: the package ships words, not endpoints.
+- **`sessionId` on the observability DTOs** — `LedgerRowDto` gains the nullable field
+  (`@ApiProperty`, `string | null`), mapped key-by-key onto both read routes — the feed
+  (`GET internal/guard/observability/verdicts`) and the record (`GET …/verdicts/:id`) — the
+  id an operator deep-links back to the conversation from; NULL when the write carried no
+  session or the row predates the column.
 
 ### Changed — `@triptip-org/asguard`
 

@@ -98,11 +98,11 @@ class FakeDriftStore implements DriftStore {
 }
 
 class FakeSink implements VerdictSink {
-  readonly writes: Array<Verdict & { agent: string; identityKey: string }> = [];
+  readonly writes: Array<Verdict & { agent: string; identityKey: string; sessionId?: string }> = [];
   /** "reject" → the write rejects; "hang" → it never settles. */
   behavior: "ok" | "reject" | "hang" = "ok";
 
-  write(verdict: Verdict & { agent: string; identityKey: string }): Promise<void> {
+  write(verdict: Verdict & { agent: string; identityKey: string; sessionId?: string }): Promise<void> {
     if (this.behavior === "reject") return Promise.reject(new Error("sink down"));
     if (this.behavior === "hang") return new Promise<void>(() => {});
     this.writes.push(verdict);
@@ -387,7 +387,9 @@ describe("createTopicGuard — shadow mode", () => {
     });
     // the sink sees the CONVERTED verdict, not the leg's redirect
     expect(sink.writes).toHaveLength(1);
-    expect(sink.writes[0]).toEqual({ ...verdict, agent: "abigail", identityKey: "identity-1" });
+    expect(sink.writes[0]).toEqual({
+      ...verdict, agent: "abigail", identityKey: "identity-1", sessionId: "session-1",
+    });
     expect(sink.writes[0].action).toBe("allow");
   });
 
@@ -609,6 +611,31 @@ describe("createTopicGuard — failure behavior", () => {
       expect(write.modality).toBe("text");
     }
     expect(sink.writes.map((w) => w.action)).toEqual(["allow", "allow", "block", "redirect"]);
+  });
+
+  it("the sink write carries the turn's sessionId from the input meta", async () => {
+    const legs = [stubLeg("embed-text", decide(verdictOf("redirect", "embed-text")))];
+    const { guard, sink } = harness({ legs, mode: "enforce" });
+
+    await guard.check(makeInput({ meta: { identityKey: "u1", sessionId: "s-abc" } }));
+
+    expect(sink.writes).toHaveLength(1);
+    expect(sink.writes[0]).toMatchObject({ agent: "abigail", identityKey: "u1", sessionId: "s-abc" });
+  });
+
+  it("an undefined OR null sessionId keeps the key off the write entirely", async () => {
+    const legs = [stubLeg("embed-text", decide(verdictOf("redirect", "embed-text")))];
+    const { guard, sink } = harness({ legs, mode: "enforce" });
+
+    // an older caller predating the field — the cast keeps the required-meta shape honest
+    await guard.check(makeInput({ meta: { identityKey: "u1", sessionId: undefined as unknown as string } }));
+    expect(sink.writes).toHaveLength(1);
+    expect("sessionId" in sink.writes[0]).toBe(false);
+
+    // a runtime null (only reachable through the malformed-input net) is dropped the same way
+    await guard.check(makeInput({ meta: { identityKey: "u1", sessionId: null as unknown as string } }));
+    expect(sink.writes).toHaveLength(2);
+    expect("sessionId" in sink.writes[1]).toBe(false);
   });
 });
 

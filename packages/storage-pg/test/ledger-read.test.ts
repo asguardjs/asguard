@@ -56,10 +56,10 @@ function unitVector768(): Float32Array {
   return vector;
 }
 
-/** The exact key set of a `VerdictRecord` — ten `LedgerRow` fields plus five row-only extras. */
+/** The exact key set of a `VerdictRecord` — eleven `LedgerRow` fields plus five row-only extras. */
 const RECORD_KEYS = [
   "action", "agent", "decisionsP", "embedBand", "embedModel", "embedding", "flagged",
-  "id", "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "ts",
+  "id", "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "sessionId", "ts",
 ].sort();
 
 /**
@@ -223,7 +223,7 @@ describePg("ledger read surface", () => {
     expect(await recentVerdicts({ pool })).toEqual([]);
   });
 
-  it("recentVerdicts is newest-first, carries the effective action, and exposes exactly ten fields — no raw text", async () => {
+  it("recentVerdicts is newest-first, carries the effective action, and exposes exactly eleven fields — no raw text", async () => {
     await seed(pool, { leg: "orchestrator", agent: "ledger-read/oldest" });
     await pause(5);
     await seed(pool, {
@@ -241,6 +241,7 @@ describePg("ledger read surface", () => {
       latencyMs: 34,
       bands: { embedBand: "ambiguous" },
       signals: { originalAction: "redirect" },
+      sessionId: "s-feed",
       agent: "ledger-read/newest",
     });
 
@@ -262,23 +263,26 @@ describePg("ledger read surface", () => {
     expect(newest.latencyMs).toBe(34);
     expect(newest.ts).toBeInstanceOf(Date);
     expect(newest.identityKey).toBe("ledger-read/identity");
+    expect(newest.sessionId).toBe("s-feed"); // mapped from session_id, verbatim
 
     const middle = rows[1]!;
     expect(middle.action).toBe("redirect"); // literal — nothing was rewritten
     expect(middle.originalAction).toBeNull();
     expect(middle.decisionsP).toBeCloseTo(0.98, 5); // float4 column — never compared exactly
+    expect(middle.sessionId).toBeNull(); // the row carries no session, the field still exists
 
     const oldest = rows[2]!;
     expect(oldest.action).toBe("allow");
     expect(oldest.originalAction).toBeNull();
     expect(oldest.embedBand).toBeNull();
     expect(oldest.decisionsP).toBeNull();
+    expect(oldest.sessionId).toBeNull();
 
-    // Privacy pin, by shape: exactly these ten fields — any stowaway key (`content`,
+    // Privacy pin, by shape: exactly these eleven fields — any stowaway key (`content`,
     // `utterance`, …) fails, because the ledger has nowhere for a user's words.
     const expectedKeys = [
-      "action", "agent", "decisionsP", "embedBand", "flagged",
-      "identityKey", "latencyMs", "leg", "originalAction", "ts",
+      "action", "agent", "decisionsP", "embedBand", "flagged", "identityKey",
+      "latencyMs", "leg", "originalAction", "sessionId", "ts",
     ].sort();
     for (const row of rows) {
       expect(Object.keys(row).sort()).toEqual(expectedKeys);
@@ -301,7 +305,7 @@ describePg("ledger read surface", () => {
     expect(await recentVerdicts({ pool }, { limit: 0 })).toEqual([]);
   });
 
-  it("getVerdict returns the full record — ten LedgerRow fields plus id, lang, messageId, and the round-tripped embedding with its stamp", async () => {
+  it("getVerdict returns the full record — eleven LedgerRow fields plus id, lang, messageId, and the round-tripped embedding with its stamp", async () => {
     await seed(pool, {
       leg: "embed-text",
       flagged: true,
@@ -310,13 +314,14 @@ describePg("ledger read surface", () => {
       embedding: { vector: verdictVector(), modelVersion: "ledger-read-m1" },
       messageId: "m-9",
       lang: "en",
+      sessionId: "s-record",
       agent: "ledger-read/by-id-embedded",
     });
 
     const record = await getVerdict({ pool }, await idByAgent(pool, "ledger-read/by-id-embedded"));
     expect(record).toBeDefined();
 
-    // The ten `LedgerRow` fields, carrying the same semantics the feed promises.
+    // The eleven `LedgerRow` fields, carrying the same semantics the feed promises.
     expect(record!.ts).toBeInstanceOf(Date);
     expect(record!.agent).toBe("ledger-read/by-id-embedded");
     expect(record!.identityKey).toBe("ledger-read/identity");
@@ -327,6 +332,7 @@ describePg("ledger read surface", () => {
     expect(record!.embedBand).toBe("pass");
     expect(record!.decisionsP).toBeCloseTo(0.63, 5);
     expect(record!.latencyMs).toBe(12);
+    expect(record!.sessionId).toBe("s-record");
 
     expect(record!.id).toBeGreaterThan(0);
     expect(record!.embedModel).toBe("ledger-read-m1");
@@ -342,11 +348,11 @@ describePg("ledger read surface", () => {
     expect(record!.embedding!.vector[767]).toBeCloseTo(0.5, 6);
     expect(record!.embedding!.modelVersion).toBe("ledger-read-m1");
 
-    // The shape pin: exactly the ten feed fields plus the five extras.
+    // The shape pin: exactly the eleven feed fields plus the five extras.
     expect(Object.keys(record!).sort()).toEqual(RECORD_KEYS);
   });
 
-  it("a verdict without an embedding carries no vector and null provenance — and the shape stays fifteen keys", async () => {
+  it("a verdict without an embedding carries no vector and null provenance — and the shape stays sixteen keys", async () => {
     await seed(pool, { leg: "orchestrator", agent: "ledger-read/by-id-plain" });
 
     const record = await getVerdict({ pool }, await idByAgent(pool, "ledger-read/by-id-plain"));
@@ -355,6 +361,7 @@ describePg("ledger read surface", () => {
     expect(record!.embedModel).toBeNull(); // no vector, no encoder to name
     expect(record!.lang).toBeNull();
     expect(record!.messageId).toBeNull();
+    expect(record!.sessionId).toBeNull(); // no session on the write, no session on the read
     expect(record!.originalAction).toBeNull();
 
     // The key set never grows or shrinks with a row's contents.
