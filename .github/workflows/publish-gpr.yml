@@ -9,7 +9,13 @@
 #   Flip "dry_run" to false to actually publish.
 # - `bench` is excluded: "private": true and operator-run by design.
 # - Publish order follows the dependency graph: core → packs → stores → adapters →
-#   umbrella → nestjs. Already-published versions are skipped, so re-running is safe.
+#   umbrella → nestjs.
+# - VERSIONS: feature PRs carry code, never version bumps. On a real publish, any
+#   package whose committed version is already on GPR gets patch+1 (loop, so re-runs
+#   stay safe even when bump PRs were never merged) and publishes under the fresh
+#   version. The bumps are then opened as a PR against main, keeping the committed
+#   versions in sync with what GPR actually has. Merging that PR is bookkeeping, not
+#   a release gate — skipping it only means the next run bumps again.
 
 name: Publish (GitHub Packages)
 
@@ -22,7 +28,8 @@ on:
         default: true
 
 permissions:
-  contents: read
+  contents: write
+  pull-requests: write
 
 concurrency:
   group: publish-gpr
@@ -69,16 +76,20 @@ jobs:
           set -euo pipefail
           echo "dry_run: $DRY_RUN"
           echo
-          echo "── publish plan ──"
+          echo "── publish plan (prospective versions after bump-if-taken) ──"
           for p in $PUBLISH_ORDER; do
             name=$(node -p "require('./packages/$p/package.json').name")
             version=$(node -p "require('./packages/$p/package.json').version")
-            if npm view "$name@$version" version >/dev/null 2>&1; then
-              status="already published (skip)"
-            else
-              status="will publish"
-            fi
-            printf "  %-52s %s\n" "$name@$version" "$status"
+            note=""
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              if npm view "$name@$version" version >/dev/null 2>&1; then
+                version="${version%.*}.$(( ${version##*.} + 1 ))"
+                note=" ← committed version taken, bumped"
+              else
+                break
+              fi
+            done
+            printf "  %-52s %s%s\n" "$name@$version" "will publish" "$note"
           done
           echo
           echo "── tarball contents (files arrays) ──"
@@ -97,9 +108,22 @@ jobs:
           for p in $PUBLISH_ORDER; do
             name=$(node -p "require('./packages/$p/package.json').name")
             version=$(node -p "require('./packages/$p/package.json').version")
-            if npm view "$name@$version" version >/dev/null 2>&1; then
-              echo "::notice::skip $name@$version — already on GitHub Packages"
-              continue
+            for _ in 1 2 3 4 5 6 7 8 9 10; do
+              if npm view "$name@$version" version >/dev/null 2>&1; then
+                version="${version%.*}.$(( ${version##*.} + 1 ))"
+              else
+                break
+              fi
+            done
+            if [[ "$version" != "$(node -p "require('./packages/$p/package.json').version")" ]]; then
+              node -e "
+                const fs = require('fs');
+                const f = 'packages/$p/package.json';
+                const pkg = JSON.parse(fs.readFileSync(f, 'utf8'));
+                pkg.version = '$version';
+                fs.writeFileSync(f, JSON.stringify(pkg, null, 2) + '\n');
+              "
+              echo "::notice::$name → $version (committed version was taken, bumped)"
             fi
             echo "publishing $name@$version …"
             npm publish --workspace "$name"
@@ -107,3 +131,27 @@ jobs:
           echo
           echo "published. Consumer setup:"
           cat .npmrc.example
+
+      - name: Version bumps — commit + PR back to main
+        if: ${{ inputs.dry_run == false }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          npm install --package-lock-only --silent
+          if git diff --quiet packages/*/package.json package-lock.json; then
+            echo "no version bumps needed — committed versions were fresh"
+            exit 0
+          fi
+          branch="publish-bumps/$(date +%Y%m%d-%H%M%S)"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add packages/*/package.json package-lock.json
+          git commit -m "chore(publish): version bumps from run ${{ github.run_id }}"
+          git push origin "$branch"
+          gh pr create \
+            --base main --head "$branch" \
+            --title "chore(publish): version bumps (run ${{ github.run_id }})" \
+            --body "Version bumps applied by the publish workflow so the committed versions match what GitHub Packages now has. Merge to keep main in sync; skipping it only means the next publish re-bumps from the stale versions."
+          echo "::notice::bumps opened as PR from $branch"
