@@ -792,6 +792,7 @@ const ledgerRow = (over: Partial<LedgerRow> = {}): LedgerRow => ({
   embedBand: "pass",
   decisionsP: null,
   latencyMs: 42,
+  sessionId: null, // the row predates the column, or the write carried no session
   ...over,
 });
 
