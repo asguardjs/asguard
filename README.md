@@ -88,7 +88,7 @@ providers, stores and wiring. The adapter packages are swappable per leg, and
 
 All packages are pre-1.0 (0.1.x): APIs may change between minor versions, so
 pin exact versions. In-repo the names use the `@triptip-org/*` scope; the
-public release renames the scope to `@asguard/*` on npmjs.com — package
+public release renames the scope to `@asguardjs/*` on npmjs.com — package
 identity and registry scope are deliberately decoupled.
 
 ## Installation
