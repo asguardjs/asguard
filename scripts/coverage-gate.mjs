@@ -42,7 +42,7 @@ if (targets.length === 0) {
 }
 
 // Walk the file from `start`, collecting one statement up to its terminating
-// `;` (brace-depth 0, capped at 40 lines). Returns the index AFTER the
+// `;` (brace-depth exactly 0, capped at 40 lines). Returns the index AFTER the
 // statement when the statement is pure module routing — an `import "…";`,
 // or an `import|export …` that ENDS with its `from "…"` specifier (a routing
 // statement never assigns, so nothing else ends that way). Anything else —
@@ -57,11 +57,18 @@ function routingStatementEnd(lines, start) {
       else if (ch === "}" || ch === ")" || ch === "]") depth--;
     }
     statement += ` ${lines[j].trim()}`;
-    if (depth <= 0 && /;\s*$/.test(lines[j].trim())) {
+    if (depth === 0 && /;\s*$/.test(lines[j].trim())) {
       const single = statement.replace(/\s+/g, " ").trim();
+      // Hardening: a routing statement never assigns or calls, so nothing
+      // legitimate contains `(`, `)` or `=` before its final `from`. Without
+      // this, a semicolon-less routing head followed by real code and closed
+      // by a genuine routing statement collapses the whole region into one
+      // "routing" statement — stripping uncovered code as imports.
       const routing =
         /^import\s*["'][^"']+["'];?$/.test(single) ||
-        (/^(?:import|export)\b/.test(single) && /\bfrom\s*["'][^"']+["'];?$/.test(single));
+        (/^(?:import|export)\b/.test(single) &&
+          /\bfrom\s*["'][^"']+["'];?$/.test(single) &&
+          !/[()=]/.test(single.slice(0, single.lastIndexOf("from "))));
       return routing ? j + 1 : null;
     }
   }
