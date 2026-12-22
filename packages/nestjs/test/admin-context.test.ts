@@ -2,15 +2,15 @@ import "reflect-metadata";
 import { Controller, Inject, Module } from "@nestjs/common";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Test } from "@nestjs/testing";
-import { createMemoryStores } from "@triptip-org/asguard-core";
+import { createMemoryStores } from "@asguardjs/asguard-core";
 // Type-only import proving both umbrella-root names resolve from the umbrella root (the
-// package's one dep is @triptip-org/asguard); `npm run typecheck` enforces it.
+// package's one dep is @asguardjs/asguard); `npm run typecheck` enforces it.
 import type {
   AsguardWiringResult,
   GuardMode,
   PgDeps,
   StoresBundle,
-} from "@triptip-org/asguard";
+} from "@asguardjs/asguard";
 import {
   ASGUARD_ADMIN,
   ASGUARD_OPTIONS,
@@ -27,7 +27,7 @@ const { createPgStoresMock, embedState } = vi.hoisted(() => ({
   embedState: { fail: false },
 }));
 
-vi.mock("@triptip-org/asguard-embeddings-google", () => ({
+vi.mock("@asguardjs/asguard-embeddings-google", () => ({
   createGeminiEmbedding: () => ({
     embed: async () => {
       if (embedState.fail) throw new Error("embed outage at seed");
@@ -35,12 +35,12 @@ vi.mock("@triptip-org/asguard-embeddings-google", () => ({
     },
   }),
 }));
-vi.mock("@triptip-org/asguard-decisions-google", () => ({
+vi.mock("@asguardjs/asguard-decisions-google", () => ({
   createGeminiDecisions: () => ({
     ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
   }),
 }));
-vi.mock("@triptip-org/asguard-storage-pg", () => ({
+vi.mock("@asguardjs/asguard-storage-pg", () => ({
   createPgStores: createPgStoresMock,
   // the schema constant the admin context normalizes against; the real one is storage-pg's
   DEFAULT_PG_SCHEMA: "asguard",

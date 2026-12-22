@@ -1,4 +1,4 @@
-# @triptip-org/asguard-anchors-hr
+# @asguardjs/asguard-anchors-hr
 
 > A small HR-domain anchor pack for asguard — time off, benefits, payroll, onboarding.
 
@@ -8,8 +8,8 @@ your own local anchors in one composed corpus. Rows are namespaced (`hr:payroll`
 the pack's provenance, and swept on a version bump — your own anchors are never touched.
 
 ```typescript
-import { anchorPack } from "@triptip-org/asguard-anchors-hr";
-import { createAsguard } from "@triptip-org/asguard";
+import { anchorPack } from "@asguardjs/asguard-anchors-hr";
+import { createAsguard } from "@asguardjs/asguard";
 
 const asguard = createAsguard({
   apiKey: process.env.GEMINI_API_KEY,
@@ -36,7 +36,7 @@ from your local anchors.
 | `in` | `payroll` | Pay dates, payslips, withholdings, and reimbursements |
 | `in` | `onboarding_paperwork` | First-day forms, orientation, and getting set up as a new hire |
 
-**In-only, on purpose.** It leans on `@triptip-org/asguard-anchors-generic` (or your own out
+**In-only, on purpose.** It leans on `@asguardjs/asguard-anchors-generic` (or your own out
 anchors) for redirection. Composing it alone is legal — `composeAnchors` warns once about the
 missing `out` family, a judge-only posture, and this pack's test pins that warning.
 

@@ -7,9 +7,9 @@ import type {
   StoresBundle,
   Verdict,
   VerdictSink,
-} from "@triptip-org/asguard-core";
-import { createMemoryStores } from "@triptip-org/asguard-core";
-import type { PgStorageInfo, PgStores } from "@triptip-org/asguard-storage-pg";
+} from "@asguardjs/asguard-core";
+import { createMemoryStores } from "@asguardjs/asguard-core";
+import type { PgStorageInfo, PgStores } from "@asguardjs/asguard-storage-pg";
 import {
   createAsguardFromPorts,
   createAsguard,
@@ -29,17 +29,17 @@ const { createPgStoresMock } = vi.hoisted(() => ({ createPgStoresMock: vi.fn() }
 
 // vendor imports mocked so createAsguard runs fully offline; the pg factory mock is what the
 // pg-option tests assert on
-vi.mock("@triptip-org/asguard-embeddings-google", () => ({
+vi.mock("@asguardjs/asguard-embeddings-google", () => ({
   createGeminiEmbedding: () => ({
     embed: async () => ({ vector: new Float32Array([1, 0, 0, 0]), modelVersion: "mock-embed@1" }),
   }),
 }));
-vi.mock("@triptip-org/asguard-decisions-google", () => ({
+vi.mock("@asguardjs/asguard-decisions-google", () => ({
   createGeminiDecisions: () => ({
     ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
   }),
 }));
-vi.mock("@triptip-org/asguard-storage-pg", () => ({ createPgStores: createPgStoresMock }));
+vi.mock("@asguardjs/asguard-storage-pg", () => ({ createPgStores: createPgStoresMock }));
 
 const PG_CONFIG = { connectionString: "postgres://triptip_user:triptip_password@pg.internal:5433/triptip?sslmode=disable" };
 const PG_INFO_FIXTURE: PgStorageInfo = { kind: "pg", host: "pg.internal", port: 5433, database: "triptip", schema: "myapp_asguard" };

@@ -2,7 +2,7 @@ import "reflect-metadata";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { Module } from "@nestjs/common";
 import { Test } from "@nestjs/testing";
-import { createMemoryStores, type StoresBundle } from "@triptip-org/asguard-core";
+import { createMemoryStores, type StoresBundle } from "@asguardjs/asguard-core";
 import {
   ASGUARD_OPTIONS,
   ASGUARD_WIRING,
@@ -19,7 +19,7 @@ const { createPgStoresMock, embedState } = vi.hoisted(() => ({
   embedState: { fail: false },
 }));
 
-vi.mock("@triptip-org/asguard-embeddings-google", () => ({
+vi.mock("@asguardjs/asguard-embeddings-google", () => ({
   createGeminiEmbedding: () => ({
     embed: async () => {
       if (embedState.fail) throw new Error("embed outage at seed");
@@ -27,12 +27,12 @@ vi.mock("@triptip-org/asguard-embeddings-google", () => ({
     },
   }),
 }));
-vi.mock("@triptip-org/asguard-decisions-google", () => ({
+vi.mock("@asguardjs/asguard-decisions-google", () => ({
   createGeminiDecisions: () => ({
     ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
   }),
 }));
-vi.mock("@triptip-org/asguard-storage-pg", () => ({
+vi.mock("@asguardjs/asguard-storage-pg", () => ({
   createPgStores: createPgStoresMock,
   DEFAULT_PG_SCHEMA: "asguard",   // the admin context normalizes options.schema against it
 }));

@@ -1,4 +1,4 @@
-// @triptip-org/asguard-anchors-hr — a small format-proving pack.
+// @asguardjs/asguard-anchors-hr — a small format-proving pack.
 //
 // Its job is to prove the pack FORMAT on a second domain, not to be a deep corpus: four
 // in-scope clusters (time off, benefits, payroll, onboarding paperwork) at the smaller
@@ -13,11 +13,11 @@
 // cluster clears the declared bar of 5 (`composeAnchors` throws below it). It is a
 // starter: a pack is a starter, never zero thought needed.
 
-import type { AsguardAnchorPack } from "@triptip-org/asguard-core";
+import type { AsguardAnchorPack } from "@asguardjs/asguard-core";
 
 export const anchorPack: AsguardAnchorPack = {
   id: "hr",
-  version: "0.1.0",
+  version: "0.2.0",
   license: "MIT",
   quality: { minUtterancesPerCluster: 5 },
   families: {

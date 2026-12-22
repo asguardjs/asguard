@@ -12,7 +12,7 @@ import type {
   TopicGuardConfig,
   Verdict,
   VerdictSink,
-} from "@triptip-org/asguard-core";
+} from "@asguardjs/asguard-core";
 import {
   composeAnchors,
   createMemoryStores,
@@ -21,11 +21,11 @@ import {
   DecisionsLeg,
   DriftTracker,
   EmbedTextLeg,
-} from "@triptip-org/asguard-core";
-import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
-import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
+} from "@asguardjs/asguard-core";
+import { createGeminiEmbedding } from "@asguardjs/asguard-embeddings-google";
+import { createGeminiDecisions } from "@asguardjs/asguard-decisions-google";
 // type-only: the runtime load is the lazy `await import` below — no `pg`, no pg stack loaded.
-import type { PgDeps } from "@triptip-org/asguard-storage-pg";
+import type { PgDeps } from "@asguardjs/asguard-storage-pg";
 
 /** cluster → family + exemplar utterances. */
 export interface AsguardAnchorGroup {
@@ -74,7 +74,7 @@ export interface AsguardOptions {
   stores?: Partial<StoresBundle>;
   /** pg connection details (`{ connectionString }` or `{ pool }`): the umbrella builds,
    *  provisions and wires the bundle itself, fail-open per storage-pg's boot contract, and
-   *  the arm-time art gains the `storage` row. Requires @triptip-org/asguard-storage-pg.
+   *  the arm-time art gains the `storage` row. Requires @asguardjs/asguard-storage-pg.
    *  Mutually exclusive with `stores`; absent → in-memory. */
   pg?: PgDeps;
   /** `pg` only — `false` withholds the verdicts ledger: no table, a quiet no-op sink, and
@@ -609,7 +609,7 @@ export async function createAsguardWiring(opts: AsguardOptions): Promise<Asguard
   if (opts.pg) {
     // lazy: never passing `pg` never loads the pg stack. Construction is fail-open
     // (storage-pg's boot contract); `info` feeds the art's storage row.
-    const { createPgStores } = await import("@triptip-org/asguard-storage-pg");
+    const { createPgStores } = await import("@asguardjs/asguard-storage-pg");
     const bundle = await createPgStores(opts.pg, {
       logger: opts.logger ?? console,
       telemetry: opts.telemetry,

@@ -38,9 +38,9 @@ import {
   type LoggerPort,
   type Verdict,
   type VerdictSink,
-} from "@triptip-org/asguard-core";
-import type { LedgerRow, LedgerSummary, PgDeps, PgSinkInput, PgStores } from "@triptip-org/asguard-storage-pg";
-import { createPgStores, recentVerdicts } from "@triptip-org/asguard-storage-pg";
+} from "@asguardjs/asguard-core";
+import type { LedgerRow, LedgerSummary, PgDeps, PgSinkInput, PgStores } from "@asguardjs/asguard-storage-pg";
+import { createPgStores, recentVerdicts } from "@asguardjs/asguard-storage-pg";
 
 const verdictFixture: Verdict = {
   action: "allow",
@@ -584,10 +584,10 @@ const { createGeminiEmbeddingMock, createGeminiDecisionsMock } = vi.hoisted(() =
   createGeminiEmbeddingMock: vi.fn(),
   createGeminiDecisionsMock: vi.fn(),
 }));
-vi.mock("@triptip-org/asguard-embeddings-google", () => ({
+vi.mock("@asguardjs/asguard-embeddings-google", () => ({
   createGeminiEmbedding: createGeminiEmbeddingMock,
 }));
-vi.mock("@triptip-org/asguard-decisions-google", () => ({
+vi.mock("@asguardjs/asguard-decisions-google", () => ({
   createGeminiDecisions: createGeminiDecisionsMock,
 }));
 

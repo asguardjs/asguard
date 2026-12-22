@@ -23,7 +23,7 @@ import {
   type EmbeddingPort,
   type LoggerPort,
   type Verdict,
-} from "@triptip-org/asguard-core";
+} from "@asguardjs/asguard-core";
 import {
   createPgStores,
   ledgerStats,
@@ -33,9 +33,9 @@ import {
   type PgDeps,
   type PgSinkInput,
   type PgStores,
-} from "@triptip-org/asguard-storage-pg";
-import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
-import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
+} from "@asguardjs/asguard-storage-pg";
+import { createGeminiEmbedding } from "@asguardjs/asguard-embeddings-google";
+import { createGeminiDecisions } from "@asguardjs/asguard-decisions-google";
 import { createAsguardFromPorts } from "./create-asguard.js";
 import type {
   AsguardAnchorGroup,

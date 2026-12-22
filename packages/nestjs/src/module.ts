@@ -3,7 +3,7 @@ import {
   createAsguardWiring,
   type AsguardOptions,
   type AsguardWiringResult,
-} from "@triptip-org/asguard";
+} from "@asguardjs/asguard";
 import { adminContextProvider } from "./admin-context";
 import { TopicGuardService } from "./service";
 import { ASGUARD_ADMIN, ASGUARD_OPTIONS, ASGUARD_WIRING } from "./tokens";

@@ -1,7 +1,7 @@
 import { Inject, Injectable, type OnModuleDestroy } from "@nestjs/common";
 // GuardMode/Verdict come from the umbrella, not core: a type-only core import would leak into
 // the emitted .d.ts and break type resolution on a non-hoisting install of the published package.
-import type { AsguardWiringResult, GuardMode, Verdict } from "@triptip-org/asguard";
+import type { AsguardWiringResult, GuardMode, Verdict } from "@asguardjs/asguard";
 import type { AsguardModuleOptions } from "./module";
 import { ASGUARD_OPTIONS, ASGUARD_WIRING } from "./tokens";
 

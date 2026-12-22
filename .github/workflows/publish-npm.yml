@@ -1,18 +1,19 @@
 # Manual-only publish of the PUBLIC packages to npmjs.com under the @asguardjs scope.
 #
-# Dormant until the public release:
-# - The package names on main are still @triptip-org/* until the release commit renames
-#   them to @asguardjs/* — a pre-release dispatch fails at the scope-check guard below.
-#   (The plain @asguard scope was already taken on npmjs; asguardjs is the claimed org.)
+# Live since the 0.2.0 public release:
+# - main carries the public names (@asguardjs/*); the scope-check guard below stays as
+#   a regression tripwire — any dispatch that sees a non-@asguardjs name fails loudly.
+#   (The plain @asguard scope was already taken on npmjs; asguardjs is the claimed org.
+#   The private line was @triptip-org/* on GitHub Packages, frozen at ≤ 0.1.x.)
 # - Auth is OIDC trusted publishing, not a token: each package's npmjs settings must name
 #   this repository + this workflow file as its Trusted Publisher, and the FIRST publish
 #   of each package is done manually (`npm publish --provenance --access public`) so the
 #   package exists to attach the trusted-publisher config to. After that, this workflow
 #   needs only `id-token: write` — no npm token exists anywhere in CI.
-# - `--provenance` attests every tarball to triptip-org/asguard + this workflow.
+# - `--provenance` attests every tarball to asguardjs/asguard + this workflow.
 #
-# Conventions mirror publish-gpr.yml: dispatch only, main-only guard, dry-run default,
-# dependency order, already-published versions skipped, bench excluded.
+# Conventions inherited from the retired publish-gpr.yml: dispatch only, main-only guard,
+# dry-run default, dependency order, already-published versions skipped, bench excluded.
 
 name: Publish (npmjs)
 
@@ -68,7 +69,7 @@ jobs:
       # own copy, and its files array must list it (release/go-public-readiness adds that).
       - name: License into tarballs
         run: |
-          cp LICENSE packages/*/
+          for d in packages/*/; do cp LICENSE "$d"; done
           ls packages/*/LICENSE >/dev/null
 
       - name: Preflight — scope, versions, duplicates, tarball contents

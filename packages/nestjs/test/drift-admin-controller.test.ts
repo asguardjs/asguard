@@ -4,7 +4,7 @@ import { RequestMethod } from "@nestjs/common";
 import { METHOD_METADATA, PATH_METADATA } from "@nestjs/common/constants";
 import { generateSchema, type SchemaObject } from "@nestjs/swagger";
 import { Test } from "@nestjs/testing";
-import { createMemoryStores, type StoresBundle } from "@triptip-org/asguard-core";
+import { createMemoryStores, type StoresBundle } from "@asguardjs/asguard-core";
 import {
   ASGUARD_ADMIN,
   DriftAdminController,

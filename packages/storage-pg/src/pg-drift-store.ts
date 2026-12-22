@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { DriftStore } from "@triptip-org/asguard-core";
+import type { DriftStore } from "@asguardjs/asguard-core";
 import { AsguardPgError } from "./error";
 import { assertSchemaName, DEFAULT_PG_SCHEMA } from "./schema";
 

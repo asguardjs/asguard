@@ -29,6 +29,6 @@ try {
   console.error(`SMOKE FAIL — ${err?.message ?? err}`);
   console.error("The Decisions API (v1beta /decisions) is not reachable for this key.");
   console.error("Remedies: enable/check model access for the key's project, or wire a");
-  console.error("different DecisionPort (e.g. @triptip-org/asguard-decisions-openai).");
+  console.error("different DecisionPort (e.g. @asguardjs/asguard-decisions-openai).");
   process.exit(1);
 }

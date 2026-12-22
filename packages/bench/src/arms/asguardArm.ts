@@ -5,9 +5,9 @@ import {
   type AnchorFamily, type AnchorStore, type DecisionPort, type DriftStore,
   type EmbeddingPort, type LoggerPort, type ModeStore, type TopicGuardConfig,
   type Verdict, type VerdictSink,
-} from "@triptip-org/asguard-core";
-import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
-import { SUGGESTED_THRESHOLDS, createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
+} from "@asguardjs/asguard-core";
+import { createGeminiEmbedding } from "@asguardjs/asguard-embeddings-google";
+import { SUGGESTED_THRESHOLDS, createGeminiDecisions } from "@asguardjs/asguard-decisions-google";
 import type { FittedThresholds } from "../calibrate";
 import { LABEL_OF_SUBSET, type CorpusCase, type Label, type SeedCluster } from "../types";
 

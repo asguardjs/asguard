@@ -1,4 +1,4 @@
-# @triptip-org/asguard-storage-pg
+# @asguardjs/asguard-storage-pg
 
 > Postgres/pgvector storage for asguard — maps `node-postgres` onto asguard-core's four storage ports.
 
@@ -112,8 +112,8 @@ const guard = await createAsguard({
 scheduled retention, custom schema, telemetry off):
 
 ```typescript
-import { createAsguard } from "@triptip-org/asguard";
-import { createPgStores } from "@triptip-org/asguard-storage-pg";
+import { createAsguard } from "@asguardjs/asguard";
+import { createPgStores } from "@asguardjs/asguard-storage-pg";
 
 const stores = await createPgStores({ connectionString: process.env.DATABASE_URL });
 
@@ -142,7 +142,7 @@ database is down, check `provision().ok` first, or catch the rejection from your
 `guard.check` / seeding tick and retry: seeding refuses to succeed silently, because a guard
 that armed with zero anchors would abstain in ways that look like enforcement. Compose-your-own
 wiring (`createTopicGuard` + the legs) takes the same bundle from
-`@triptip-org/asguard-core` — see [core's README](../core/README.md).
+`@asguardjs/asguard-core` — see [core's README](../core/README.md).
 
 ## Boot never fails: the provisioning contract
 
@@ -214,7 +214,7 @@ names, the pinned column list), the same parameterized posture, and no raw SQL i
 playground or any other consumer:
 
 ```typescript
-import { ledgerStats, recentVerdicts } from "@triptip-org/asguard-storage-pg";
+import { ledgerStats, recentVerdicts } from "@asguardjs/asguard-storage-pg";
 
 const stats = await ledgerStats({ connectionString: process.env.DATABASE_URL });
 // { total, allowed, deflected, ambiguous, byLeg: { "embed-text": 12, … } }
@@ -287,7 +287,7 @@ a cron tick, a k8s CronJob, whatever owns time in your deployment:
 ```typescript
 const { deleted } = await stores.runRetention({ verdictsDays: 30 }); // 30 is the default
 // or standalone, on a pool you already have:
-import { runRetention } from "@triptip-org/asguard-storage-pg";
+import { runRetention } from "@asguardjs/asguard-storage-pg";
 const { deleted } = await runRetention(pool, { verdictsDays: 30 });
 ```
 
@@ -331,7 +331,7 @@ unset the variable) and the suites connect.
 ## Plugin contract: how another backend proves itself
 
 The storage ports are the contract, and this package is one implementation of them — not the
-definition of them. A `@triptip-org/asguard-storage-redis` (or anything else) becomes a
+definition of them. A `@asguardjs/asguard-storage-redis` (or anything else) becomes a
 drop-in storage plugin the same way this package did:
 
 1. **Result shapes, not internals.** Expose a `StoresBundle` — the four ports, returning
@@ -372,7 +372,7 @@ this schema would score identically to today's in-JS cosine without a data migra
   schema; with an injected pool, the pool's own config is described instead. There is no user
   and no password field — not redacted, absent — so the object is safe to print, log or
   serialize (`JSON.stringify(info)` is pinned by a test), which is what makes the
-  `@triptip-org/asguard` config art able to render it.
+  `@asguardjs/asguard` config art able to render it.
 - `runRetention(pool, opts?)` — the standalone retention job the factory's method delegates
   to; `opts` is `verdictsDays` and `schema`.
 - `provisionStores` / `provisionAnchors` / `provisionModes` / `provisionDrift` /
@@ -398,5 +398,5 @@ this schema would score identically to today's in-JS cosine without a data migra
   extension — today the provisioner reports the raw pg message, which names `vector`,
   instead of mapping it to a code). Stores never swallow and never retry.
 
-Node ≥ 22. Depends on `pg` and `@triptip-org/asguard-core` — types and the port shapes only;
+Node ≥ 22. Depends on `pg` and `@asguardjs/asguard-core` — types and the port shapes only;
 the core still has zero runtime dependencies.

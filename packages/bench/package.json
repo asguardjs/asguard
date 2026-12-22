@@ -1,5 +1,5 @@
 {
-  "name": "@triptip-org/asguard-bench",
+  "name": "@asguardjs/asguard-bench",
   "version": "0.1.0",
   "description": "Benchmark tool measuring the asguard cascade against @openai/guardrails on a versioned labeled corpus (private, never published)",
   "license": "MIT",
@@ -15,9 +15,9 @@
   },
   "dependencies": {
     "@openai/guardrails": "^0.3.0",
-    "@triptip-org/asguard-core": "*",
-    "@triptip-org/asguard-decisions-google": "*",
-    "@triptip-org/asguard-embeddings-google": "*",
+    "@asguardjs/asguard-core": "^0.2.0",
+    "@asguardjs/asguard-decisions-google": "^0.2.0",
+    "@asguardjs/asguard-embeddings-google": "^0.2.0",
     "openai": "^6.0.0"
   },
   "devDependencies": {

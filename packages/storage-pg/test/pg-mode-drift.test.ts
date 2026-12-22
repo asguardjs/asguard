@@ -3,7 +3,7 @@
 // afterAll.
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
-import { createMemoryStores, type GuardMode, type StoresBundle } from "@triptip-org/asguard-core";
+import { createMemoryStores, type GuardMode, type StoresBundle } from "@asguardjs/asguard-core";
 import { AsguardPgError } from "../src/error";
 import { createPgDriftStore } from "../src/pg-drift-store";
 import { createPgModeStore } from "../src/pg-mode-store";

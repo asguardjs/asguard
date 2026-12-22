@@ -21,7 +21,7 @@ export default defineConfig({
       // module still resolves its own imports natively, and the tests would call real Gemini.)
       // Test-only: the build still resolves the specifier to dist.
       {
-        find: /^@triptip-org\/asguard$/,
+        find: /^@asguardjs\/asguard$/,
         replacement: path.resolve(here, "../asguard/src/index.ts"),
       },
     ],

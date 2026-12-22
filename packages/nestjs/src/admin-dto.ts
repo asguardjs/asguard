@@ -2,7 +2,7 @@ import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
 import { IsIn, IsInt, IsOptional, IsString, Length } from "class-validator";
 // GuardMode is a type-only import from the umbrella, same rule as service.ts: the emitted
 // .d.ts references only what this package declares.
-import type { GuardMode } from "@triptip-org/asguard";
+import type { GuardMode } from "@asguardjs/asguard";
 
 /** The three modes, spelled out for `@IsIn`/Swagger: `GuardMode` is type-only, not a runtime value. */
 const MODES = ["shadow", "enforce", "disabled"] as const;

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { DEFAULT_CONFIG } from "@triptip-org/asguard-core";
+import { DEFAULT_CONFIG } from "@asguardjs/asguard-core";
 import { fitTau, MARGIN_GRID } from "./calibrate";
 import { loadJudgeQuestions, buildAsguardArm } from "./arms/asguardArm";
 import { runOpenAIArm } from "./arms/openaiArm";

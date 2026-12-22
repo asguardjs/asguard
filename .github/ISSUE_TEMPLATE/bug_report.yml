@@ -6,31 +6,31 @@ body:
     attributes:
       value: |
         Security issues do not belong here — please use
-        [private vulnerability reporting](https://github.com/triptip-org/asguard/security/advisories/new).
+        [private vulnerability reporting](https://github.com/asguardjs/asguard/security/advisories/new).
   - type: dropdown
     id: package
     attributes:
       label: Package
       options:
-        - "@triptip-org/asguard"
-        - "@triptip-org/asguard-core"
-        - "@triptip-org/asguard-embeddings-google"
-        - "@triptip-org/asguard-embeddings-openai"
-        - "@triptip-org/asguard-decisions-google"
-        - "@triptip-org/asguard-decisions-openai"
-        - "@triptip-org/asguard-storage-pg"
-        - "@triptip-org/asguard-nestjs"
-        - "@triptip-org/asguard-anchors-generic"
-        - "@triptip-org/asguard-anchors-travel"
-        - "@triptip-org/asguard-anchors-hr"
-        - "@triptip-org/asguard-anchors-account-management"
+        - "@asguardjs/asguard"
+        - "@asguardjs/asguard-core"
+        - "@asguardjs/asguard-embeddings-google"
+        - "@asguardjs/asguard-embeddings-openai"
+        - "@asguardjs/asguard-decisions-google"
+        - "@asguardjs/asguard-decisions-openai"
+        - "@asguardjs/asguard-storage-pg"
+        - "@asguardjs/asguard-nestjs"
+        - "@asguardjs/asguard-anchors-generic"
+        - "@asguardjs/asguard-anchors-travel"
+        - "@asguardjs/asguard-anchors-hr"
+        - "@asguardjs/asguard-anchors-account-management"
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: asguard version
-      description: "`npm ls @triptip-org/asguard-core` — or the version you installed."
+      description: "`npm ls @asguardjs/asguard-core` — or the version you installed."
     validations:
       required: true
   - type: input

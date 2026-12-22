@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import {
   createMemoryStores, type AnchorFilter, type AnchorRow, type StoresBundle,
-} from "@triptip-org/asguard-core";
+} from "@asguardjs/asguard-core";
 import { AsguardPgError } from "../src/error";
 import { createPgAnchorStore } from "../src/pg-anchor-store";
 import { createPgDriftStore } from "../src/pg-drift-store";

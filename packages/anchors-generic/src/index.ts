@@ -1,4 +1,4 @@
-// @triptip-org/asguard-anchors-generic — the standalone-usable starter pack.
+// @asguardjs/asguard-anchors-generic — the standalone-usable starter pack.
 //
 // This is the pack a consumer installs when it has no domain pack yet: it carries the
 // social contract of ANY assistant (`in` — identity, capabilities), the benign surface
@@ -17,11 +17,11 @@
 // a pack is a starter, never zero thought needed — so review the clusters against your
 // product before you trust the verdicts.
 
-import type { AsguardAnchorPack } from "@triptip-org/asguard-core";
+import type { AsguardAnchorPack } from "@asguardjs/asguard-core";
 
 export const anchorPack: AsguardAnchorPack = {
   id: "generic",
-  version: "0.1.0",
+  version: "0.2.0",
   license: "MIT",
   quality: { minUtterancesPerCluster: 8 },
   families: {

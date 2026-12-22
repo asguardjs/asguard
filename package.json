@@ -14,10 +14,10 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/triptip-org/asguard.git"
+    "url": "git+https://github.com/asguardjs/asguard.git"
   },
-  "bugs": "https://github.com/triptip-org/asguard/issues",
-  "homepage": "https://github.com/triptip-org/asguard",
+  "bugs": "https://github.com/asguardjs/asguard/issues",
+  "homepage": "https://github.com/asguardjs/asguard",
   "engines": {
     "node": ">=22"
   },
@@ -25,7 +25,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run build --if-present -w @triptip-org/asguard-core && npm run build --if-present -w @triptip-org/asguard-anchors-generic && npm run build --if-present -w @triptip-org/asguard-anchors-travel && npm run build --if-present -w @triptip-org/asguard-anchors-hr && npm run build --if-present -w @triptip-org/asguard-anchors-account-management && npm run build --if-present -w @triptip-org/asguard-storage-pg && npm run build --if-present -w @triptip-org/asguard-embeddings-google && npm run build --if-present -w @triptip-org/asguard-embeddings-openai && npm run build --if-present -w @triptip-org/asguard-decisions-google && npm run build --if-present -w @triptip-org/asguard-decisions-openai && npm run build --if-present -w @triptip-org/asguard-bench && npm run build --if-present -w @triptip-org/asguard && npm run build --if-present -w @triptip-org/asguard-nestjs",
+    "build": "npm run build --if-present -w @asguardjs/asguard-core && npm run build --if-present -w @asguardjs/asguard-anchors-generic && npm run build --if-present -w @asguardjs/asguard-anchors-travel && npm run build --if-present -w @asguardjs/asguard-anchors-hr && npm run build --if-present -w @asguardjs/asguard-anchors-account-management && npm run build --if-present -w @asguardjs/asguard-storage-pg && npm run build --if-present -w @asguardjs/asguard-embeddings-google && npm run build --if-present -w @asguardjs/asguard-embeddings-openai && npm run build --if-present -w @asguardjs/asguard-decisions-google && npm run build --if-present -w @asguardjs/asguard-decisions-openai && npm run build --if-present -w @asguardjs/asguard-bench && npm run build --if-present -w @asguardjs/asguard && npm run build --if-present -w @asguardjs/asguard-nestjs",
     "test": "npm test --workspaces --if-present",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test:coverage": "npm test --workspaces --if-present -- --coverage.enabled --coverage.reporter=json-summary --coverage.reporter=text-summary --coverage.include=src/**"

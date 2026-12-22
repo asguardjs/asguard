@@ -1,4 +1,4 @@
-import type { EmbeddingPort, Modality } from "@triptip-org/asguard-core";
+import type { EmbeddingPort, Modality } from "@asguardjs/asguard-core";
 import { AsguardAdapterError } from "./error";
 
 /**

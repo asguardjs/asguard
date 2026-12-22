@@ -2,7 +2,7 @@ import { Controller, Get, Inject, Param, Query } from "@nestjs/common";
 import { ApiOkResponse, ApiParam, ApiQuery, ApiTags } from "@nestjs/swagger";
 // From the umbrella, not core/storage-pg — same rule as service.ts: the emitted .d.ts must
 // reference only this package's declared dependencies.
-import type { PgDeps } from "@triptip-org/asguard";
+import type { PgDeps } from "@asguardjs/asguard";
 // These read functions come from storage-pg, not the umbrella: the umbrella root is
 // deliberately pg-stack-free, and a root re-export would drag `pg` into every import of it.
 import {
@@ -11,7 +11,7 @@ import {
   recentVerdicts,
   type LedgerRow,
   type VerdictRecord,
-} from "@triptip-org/asguard-storage-pg";
+} from "@asguardjs/asguard-storage-pg";
 import { LedgerRowDto, LedgerSummaryDto, VerdictRecordDto, VerdictsResult } from "./admin-dto";
 import { AdminRequiresPgError, type AsguardAdminContext } from "./admin-context";
 import { ASGUARD_ADMIN } from "./tokens";

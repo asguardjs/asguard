@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: Security report
-    url: https://github.com/triptip-org/asguard/security/advisories/new
+    url: https://github.com/asguardjs/asguard/security/advisories/new
     about: Vulnerabilities go through private reporting — never a public issue (see SECURITY.md).

@@ -1,4 +1,4 @@
-# @triptip-org/asguard-anchors-account-management
+# @asguardjs/asguard-anchors-account-management
 
 > A small account-management anchor pack for asguard — login, profile settings, subscription
 > billing, and data/privacy requests.
@@ -10,8 +10,8 @@ your own local anchors in one composed corpus. Rows are namespaced
 version bump — your own anchors are never touched.
 
 ```typescript
-import { anchorPack } from "@triptip-org/asguard-anchors-account-management";
-import { createAsguard } from "@triptip-org/asguard";
+import { anchorPack } from "@asguardjs/asguard-anchors-account-management";
+import { createAsguard } from "@asguardjs/asguard";
 
 const asguard = createAsguard({
   apiKey: process.env.GEMINI_API_KEY,
@@ -25,7 +25,7 @@ const asguard = createAsguard({
 
 The **pack id is `account_management`** — pack ids are namespaces minted into every row id, so
 core's composer requires `/^[a-z][a-z0-9_]*$/`. The **npm package name keeps its hyphen**
-(`@triptip-org/asguard-anchors-account-management`), per npm naming conventions. Import the
+(`@asguardjs/asguard-anchors-account-management`), per npm naming conventions. Import the
 package, namespace as the underscore id.
 
 ## This is a format-proving pack
@@ -45,7 +45,7 @@ local anchors.
 | `in` | `subscription_and_billing` | Plans, charges, refunds, and payment methods for THIS product |
 | `in` | `data_and_privacy` | What the product keeps, and who it is shared with — export, delete, revoke |
 
-**In-only, on purpose.** It leans on `@triptip-org/asguard-anchors-generic` (or your own out
+**In-only, on purpose.** It leans on `@asguardjs/asguard-anchors-generic` (or your own out
 anchors) for redirection. Composing it alone is legal — `composeAnchors` warns once about the
 missing `out` family, a judge-only posture, and this pack's test pins that warning.
 

@@ -1,4 +1,4 @@
-# @triptip-org/asguard-embeddings-google
+# @asguardjs/asguard-embeddings-google
 
 > The Gemini embedding adapter for asguard — maps `@google/genai` onto asguard-core's `EmbeddingPort`.
 
@@ -6,8 +6,8 @@ Core defines *what* the cascade needs (a port); this package supplies the *who*.
 the embed-text leg and `gemini-embedding-001` becomes the encoder behind the L2a fast path:
 
 ```typescript
-import { createGeminiEmbedding } from "@triptip-org/asguard-embeddings-google";
-import { createTopicGuard, EmbedTextLeg, DEFAULT_CONFIG, /* …stores, logger, familyOf */ } from "@triptip-org/asguard-core";
+import { createGeminiEmbedding } from "@asguardjs/asguard-embeddings-google";
+import { createTopicGuard, EmbedTextLeg, DEFAULT_CONFIG, /* …stores, logger, familyOf */ } from "@asguardjs/asguard-core";
 
 const embedding = createGeminiEmbedding({ apiKey: process.env.GEMINI_API_KEY });
 

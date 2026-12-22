@@ -4,15 +4,15 @@ import { RequestMethod } from "@nestjs/common";
 import { METHOD_METADATA, PATH_METADATA, PIPES_METADATA } from "@nestjs/common/constants";
 import { generateSchema, type SchemaObject } from "@nestjs/swagger";
 import { Test } from "@nestjs/testing";
-import type { LedgerRow, LedgerSummary, VerdictRecord } from "@triptip-org/asguard-storage-pg";
-import type { PgDeps } from "@triptip-org/asguard";
+import type { LedgerRow, LedgerSummary, VerdictRecord } from "@asguardjs/asguard-storage-pg";
+import type { PgDeps } from "@asguardjs/asguard";
 // The read fns are mocked, not the pool beneath them (as the anchors suite does): the
 // controller's contract with the ledger read is call-and-shape, and vi.mock pins exactly that.
-vi.mock("@triptip-org/asguard-storage-pg", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@triptip-org/asguard-storage-pg")>();
+vi.mock("@asguardjs/asguard-storage-pg", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@asguardjs/asguard-storage-pg")>();
   return { ...actual, getVerdict: vi.fn(), ledgerStats: vi.fn(), recentVerdicts: vi.fn() };
 });
-import { getVerdict, ledgerStats, recentVerdicts } from "@triptip-org/asguard-storage-pg";
+import { getVerdict, ledgerStats, recentVerdicts } from "@asguardjs/asguard-storage-pg";
 import {
   AdminRequiresPgError,
   ASGUARD_ADMIN,

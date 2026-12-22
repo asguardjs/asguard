@@ -5,7 +5,7 @@ import {
   SUGGESTED_THRESHOLDS,
   type GeminiDecisionsClient,
 } from "../src/index";
-import type { GuardInput } from "@triptip-org/asguard-core";
+import type { GuardInput } from "@asguardjs/asguard-core";
 
 // every test injects a client, so this mock exists to prove the apiKey path is the only
 // one that ever reaches the SDK
