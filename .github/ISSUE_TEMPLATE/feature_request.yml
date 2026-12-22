@@ -1,0 +1,22 @@
+name: Feature request
+description: A capability or surface change you want from asguard.
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: |
+        What you are trying to do that asguard does not let you, or makes hard,
+        today — and any workaround you tried.
+    validations:
+      required: true
+  - type: textarea
+    id: surface
+    attributes:
+      label: Proposed surface
+      description: |
+        The API, config or CLI shape you would want — a sketch is fine.
+        Implementation is the maintainers' problem.
+    validations:
+      required: true
