@@ -111,10 +111,10 @@ flipping, scope re-stating. `GEMINI_API_KEY` gives you the real judge; without
 it (or with `--mock`) a toy classifier runs the whole flow offline:
 
 ```bash
-npx asguard-playground              # live Gemini judge (needs GEMINI_API_KEY)
-npx asguard-playground --mock       # toy classifier: no key, no network
-npx asguard-playground --anchors ./my-scope.json   # start from an anchors file
-npx asguard-playground --pg postgres://user:pass@localhost:5432/mydb   # persist in Postgres
+npx @triptip-org/asguard asguard-playground              # live Gemini judge (needs GEMINI_API_KEY)
+npx @triptip-org/asguard asguard-playground --mock       # toy classifier: no key, no network
+npx @triptip-org/asguard asguard-playground --anchors ./my-scope.json   # start from an anchors file
+npx @triptip-org/asguard asguard-playground --pg postgres://user:pass@localhost:5432/mydb   # persist in Postgres
 ```
 
 `--anchors` takes the same shape `createAsguard` does —
@@ -122,7 +122,7 @@ npx asguard-playground --pg postgres://user:pass@localhost:5432/mydb   # persist
 without TLS? Append `?sslmode=disable` to the URL:
 
 ```bash
-npx asguard-playground --pg "postgres://user:pass@localhost:5432/mydb?sslmode=disable"
+npx @triptip-org/asguard asguard-playground --pg "postgres://user:pass@localhost:5432/mydb?sslmode=disable"
 ```
 
 **Environment variables**

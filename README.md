@@ -48,82 +48,71 @@ flowchart TD
 ## Packages
 
 **What do I install?** Most consumers install the umbrella alone —
-`@triptip-org/asguard` pulls the core, the Google adapters and the Postgres
+`@asguardjs/asguard` pulls the core, the Google adapters and the Postgres
 stores transitively. Install `asguard-core` alone only to bring your own
 providers, stores and wiring. The adapter packages are swappable per leg, and
 `asguard-storage-pg` is only for Postgres persistence.
 
 **Mandatory**
 
-| Package | What it is | Version |
-|---|---|---|
-| [@triptip-org/asguard](https://github.com/triptip-org/asguard/wiki/asguard-umbrella) | **the front door** — `createAsguard()`, one call to arm everything | 0.1.19 |
-| [@triptip-org/asguard-core](https://github.com/triptip-org/asguard/wiki/asguard-core) | the engine — orchestrator, legs, scorer, drift, types; **zero dependencies**, ports-only | 0.1.26 |
+| Package | What it is |
+|---|---|
+| [@asguardjs/asguard](https://github.com/triptip-org/asguard/wiki/asguard-umbrella) | **the front door** — `createAsguard()`, one call to arm everything |
+| [@asguardjs/asguard-core](https://github.com/triptip-org/asguard/wiki/asguard-core) | the engine — orchestrator, legs, scorer, drift, types; **zero dependencies**, ports-only |
 
 **Choose one per leg**
 
-| Package | What it is | Version |
-|---|---|---|
-| [@triptip-org/asguard-embeddings-google](https://github.com/triptip-org/asguard/wiki/embeddings-google) | encoder leg — `gemini-embedding-001` | 0.1.20 |
-| [@triptip-org/asguard-embeddings-openai](https://github.com/triptip-org/asguard/wiki/embeddings-openai) | encoder leg — `text-embedding-3-small` | 0.1.4 |
-| [@triptip-org/asguard-decisions-google](https://github.com/triptip-org/asguard/wiki/decisions-google) | judge leg — `gemini-decision-1`, calibrated | 0.1.20 |
-| [@triptip-org/asguard-decisions-openai](https://github.com/triptip-org/asguard/wiki/decisions-openai) | judge leg — strict structured output; fills `p` with self-reported confidence, **not calibrated** | 0.1.20 |
+| Package | What it is |
+|---|---|
+| [@asguardjs/asguard-embeddings-google](https://github.com/triptip-org/asguard/wiki/embeddings-google) | encoder leg — `gemini-embedding-001` |
+| [@asguardjs/asguard-embeddings-openai](https://github.com/triptip-org/asguard/wiki/embeddings-openai) | encoder leg — `text-embedding-3-small` |
+| [@asguardjs/asguard-decisions-google](https://github.com/triptip-org/asguard/wiki/decisions-google) | judge leg — `gemini-decision-1`, calibrated |
+| [@asguardjs/asguard-decisions-openai](https://github.com/triptip-org/asguard/wiki/decisions-openai) | judge leg — strict structured output; fills `p` with self-reported confidence, **not calibrated** |
 
 **Optional**
 
-| Package | What it is | Version |
-|---|---|---|
-| [@triptip-org/asguard-storage-pg](https://github.com/triptip-org/asguard/wiki/asguard-storage-pg) | Postgres/pgvector stores via `createPgStores()` — replaces the in-memory defaults | 0.1.1 |
-| [@triptip-org/asguard-nestjs](https://github.com/triptip-org/asguard/wiki/asguard-nestjs) | `AsguardModule.forRoot()` + `TopicGuardService`, plus the operator admin API | 0.1.1 |
-| [@triptip-org/asguard-anchors-generic](https://github.com/triptip-org/asguard/wiki/anchors-generic) | starter anchor pack — universal-in social + universal-out perimeter; usable alone | 0.1.0 |
-| [@triptip-org/asguard-anchors-travel](https://github.com/triptip-org/asguard/wiki/anchors-travel) | starter anchor pack — travel domain: flights, hotels, day planning, billing | 0.1.0 |
-| [@triptip-org/asguard-anchors-hr](https://github.com/triptip-org/asguard/wiki/anchors-hr) | starter anchor pack — HR domain (small, format-proving) | 0.1.0 |
-| [@triptip-org/asguard-anchors-account-management](https://github.com/triptip-org/asguard/wiki/anchors-account-management) | starter anchor pack — account-management domain (small, format-proving) | 0.1.0 |
+| Package | What it is |
+|---|---|
+| [@asguardjs/asguard-storage-pg](https://github.com/triptip-org/asguard/wiki/asguard-storage-pg) | Postgres/pgvector stores via `createPgStores()` — replaces the in-memory defaults |
+| [@asguardjs/asguard-nestjs](https://github.com/triptip-org/asguard/wiki/asguard-nestjs) | `AsguardModule.forRoot()` + `TopicGuardService`, plus the operator admin API |
+| [@asguardjs/asguard-anchors-generic](https://github.com/triptip-org/asguard/wiki/anchors-generic) | starter anchor pack — universal-in social + universal-out perimeter; usable alone |
+| [@asguardjs/asguard-anchors-travel](https://github.com/triptip-org/asguard/wiki/anchors-travel) | starter anchor pack — travel domain: flights, hotels, day planning, billing |
+| [@asguardjs/asguard-anchors-hr](https://github.com/triptip-org/asguard/wiki/anchors-hr) | starter anchor pack — HR domain (small, format-proving) |
+| [@asguardjs/asguard-anchors-account-management](https://github.com/triptip-org/asguard/wiki/anchors-account-management) | starter anchor pack — account-management domain (small, format-proving) |
 
 **Dev tools**
 
-| Package | What it is | Version |
-|---|---|---|
-| [@triptip-org/asguard-bench](https://github.com/triptip-org/asguard/wiki/bench) | operator-run benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus | 0.1.0 |
+| Package | What it is |
+|---|---|
+| [@asguardjs/asguard-bench](https://github.com/triptip-org/asguard/wiki/bench) | operator-run benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus |
 
 All packages are pre-1.0 (0.1.x): APIs may change between minor versions, so
-pin exact versions. In-repo the names use the `@triptip-org/*` scope; the
-public release renames the scope to `@asguardjs/*` on npmjs.com — package
+pin exact versions — the published versions live in each `package.json` and on
+the registry. Packages publish to npmjs.com as `@asguardjs/*`; the private-phase
+GitHub Packages registry carried them as `@triptip-org/*` (≤ 0.1.x) — package
 identity and registry scope are deliberately decoupled.
 
 ## Installation
 
 **Requirements:** Node ≥ 22.
 
-**Today (pre-publish):** the packages are not yet on a registry — publishing
-(GitHub Packages under `@triptip-org/*`) is a later milestone. Consume the
-repository directly: clone it, and `packages/*` resolve as npm workspaces.
-
 ```bash
-git clone git@github.com:triptip-org/asguard.git
-cd asguard && npm ci && npm run build && npm test
+npm install @asguardjs/asguard
 ```
 
-**When published** (GitHub Packages under `@triptip-org/*`):
-
-```bash
-npm install @triptip-org/asguard
-```
-
-with registry auth in the consumer's `.npmrc` (see
-[.npmrc.example](.npmrc.example)):
-
-```ini
-@triptip-org:registry=https://npm.pkg.github.com
-//npm.pkg.github.com/:_authToken=${GITHUB_PACKAGES_TOKEN}
-```
+No registry auth needed — npmjs.com is the default registry. Pre-release
+versions (≤ 0.1.x) were distributed on GitHub Packages under the
+`@triptip-org/*` scope (auth per [.npmrc.example](.npmrc.example)); new
+versions land here only. To build from source instead — clone the repository
+and `npm ci && npm run build`; `packages/*` resolve as npm workspaces (see
+[Development](#development)).
 
 ## Try it in 30 seconds
 
 No code, no key needed for the toy mode:
 
 ```bash
-npx asguard-playground --mock
+npx @asguardjs/asguard asguard-playground --mock
 ```
 
 Type messages, watch verdict boxes, flip modes with `/mode enforce` — the full
@@ -131,19 +120,20 @@ cascade in your terminal. With `GEMINI_API_KEY` set, drop the flag for the real
 judge. (Details: [packages/asguard/README.md](packages/asguard/README.md).)
 
 Want the session to survive a restart? Point the playground at Postgres —
-`npx asguard-playground --pg postgres://…` puts anchors, verdicts, drift and
-mode flips in your database. Wiring storage into your own service is the same
+`npx @asguardjs/asguard asguard-playground --pg postgres://…` puts anchors,
+verdicts, drift and mode flips in your database. Wiring storage into your own
+service is the same
 one factory: `createPgStores()` — every option documented in
 [packages/storage-pg/README.md](packages/storage-pg/README.md#configuration).
 
 ## Usage
 
-**Simple path** — `@triptip-org/asguard` is the front door: one async call arms
+**Simple path** — `@asguardjs/asguard` is the front door: one async call arms
 the whole cascade (Gemini providers, in-memory stores, console telemetry and
 shadow mode are defaults).
 
 ```typescript
-import { createAsguard } from "@triptip-org/asguard";
+import { createAsguard } from "@asguardjs/asguard";
 
 const guard = await createAsguard({
   apiKey: process.env.GEMINI_API_KEY,
@@ -168,7 +158,7 @@ Flip to `mode: "enforce"` when your calibration data says you're ready; on
 `BLOCK_REASON`).
 
 **Compose-your-own path** — everything the simple call does is available à la
-carte from `@triptip-org/asguard-core`: build the legs, stores and config
+carte from `@asguardjs/asguard-core`: build the legs, stores and config
 yourself and call `createTopicGuard` (see
 [packages/core/README.md](packages/core/README.md) for the full walkthrough,
 including every verdict field and the drift/mode semantics). Durable storage is
@@ -199,7 +189,7 @@ CI: `ci-pr` verifies every pull request; `ci-main` verifies every push to
 
 ## Benchmark
 
-`@triptip-org/asguard-bench` runs the cascade head-to-head against
+`@asguardjs/asguard-bench` runs the cascade head-to-head against
 `@openai/guardrails`'s `Off Topic Prompts` check on a versioned labeled corpus and
 reports one verdict, the "Beats Good Enough" bar: **FPR < 2%**, **laundered-FNR no
 worse than theirs**, and **embed-leg p50 at most 1/5 of theirs**. Failing the bar is
@@ -208,7 +198,7 @@ not the numbers. It is operator-run: it needs `GEMINI_API_KEY` and
 `OPENAI_API_KEY`, and CI never calls the providers.
 
 ```bash
-GEMINI_API_KEY=... OPENAI_API_KEY=... npm run bench -w @triptip-org/asguard-bench
+GEMINI_API_KEY=... OPENAI_API_KEY=... npm run bench -w @asguardjs/asguard-bench
 ```
 
 Methodology, split, and the openai-arm invocation record:

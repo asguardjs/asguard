@@ -2,11 +2,34 @@
   "name": "@triptip-org/asguard-embeddings-openai",
   "version": "0.1.5",
   "description": "OpenAI embedding adapter for asguard — maps the openai SDK onto asguard-core's EmbeddingPort",
+  "keywords": [
+    "guardrails",
+    "llm",
+    "embeddings",
+    "openai",
+    "typescript"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/triptip-org/asguard.git",
+    "directory": "packages/embeddings-openai"
+  },
+  "bugs": "https://github.com/triptip-org/asguard/issues",
+  "homepage": "https://github.com/triptip-org/asguard",
+  "sideEffects": false,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=22"

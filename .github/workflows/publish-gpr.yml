@@ -72,6 +72,12 @@ jobs:
       - name: Build
         run: npm run build
 
+      # npm only auto-includes LICENSE from the repo root, so it is copied into
+      # every package dir before pack — each package's files array lists it, and
+      # every published tarball ships the license text.
+      - name: Copy LICENSE into the packages
+        run: cp LICENSE packages/*/
+
       - name: Preflight — versions, duplicates, tarball contents
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GIT_REPO_AUTH_TOKEN }}

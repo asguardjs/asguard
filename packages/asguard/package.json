@@ -2,11 +2,36 @@
   "name": "@triptip-org/asguard",
   "version": "0.1.21",
   "description": "asguard's simple front door — one call to arm the cascade (Gemini in, verdicts out)",
+  "keywords": [
+    "guardrails",
+    "llm",
+    "agents",
+    "topic-scoping",
+    "ai-safety",
+    "gemini",
+    "typescript"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/triptip-org/asguard.git",
+    "directory": "packages/asguard"
+  },
+  "bugs": "https://github.com/triptip-org/asguard/issues",
+  "homepage": "https://github.com/triptip-org/asguard",
+  "sideEffects": false,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=22"

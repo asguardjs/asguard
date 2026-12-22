@@ -1,0 +1,58 @@
+name: Bug report
+description: Something in an asguard package does not work as documented.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security issues do not belong here — please use
+        [private vulnerability reporting](https://github.com/triptip-org/asguard/security/advisories/new).
+  - type: dropdown
+    id: package
+    attributes:
+      label: Package
+      options:
+        - "@triptip-org/asguard"
+        - "@triptip-org/asguard-core"
+        - "@triptip-org/asguard-embeddings-google"
+        - "@triptip-org/asguard-embeddings-openai"
+        - "@triptip-org/asguard-decisions-google"
+        - "@triptip-org/asguard-decisions-openai"
+        - "@triptip-org/asguard-storage-pg"
+        - "@triptip-org/asguard-nestjs"
+        - "@triptip-org/asguard-anchors-generic"
+        - "@triptip-org/asguard-anchors-travel"
+        - "@triptip-org/asguard-anchors-hr"
+        - "@triptip-org/asguard-anchors-account-management"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: asguard version
+      description: "`npm ls @triptip-org/asguard-core` — or the version you installed."
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node version
+      description: "`node --version`"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal repro
+      description: |
+        The smallest code or steps that triggers it — include the mode
+        (`shadow` / `enforce`) and whether it reproduces with `--mock`.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected vs actual
+      description: What you expected, what happened instead. Verdict/log output verbatim helps.
+    validations:
+      required: true
