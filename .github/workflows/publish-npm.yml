@@ -64,6 +64,13 @@ jobs:
       - name: Build
         run: npm run build
 
+      # npm auto-includes LICENSE only from the package root; each workspace needs its
+      # own copy, and its files array must list it (release/go-public-readiness adds that).
+      - name: License into tarballs
+        run: |
+          cp LICENSE packages/*/
+          ls packages/*/LICENSE >/dev/null
+
       - name: Preflight — scope, versions, duplicates, tarball contents
         run: |
           set -euo pipefail
