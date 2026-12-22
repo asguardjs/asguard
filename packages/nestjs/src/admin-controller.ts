@@ -11,7 +11,7 @@ import {
 import { ApiCreatedResponse, ApiParam, ApiTags } from "@nestjs/swagger";
 // From the umbrella, not core: the emitted .d.ts must reference only this package's declared
 // dependencies, so a non-hoisting install still resolves its types.
-import type { GuardMode, Verdict } from "@triptip-org/asguard";
+import type { GuardMode, Verdict } from "@asguardjs/asguard";
 import {
   CheckBody,
   CheckResult,

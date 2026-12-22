@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_CONFIG,
   type DecisionPort, type EmbeddingPort, type GuardInput,
-} from "@triptip-org/asguard-core";
+} from "@asguardjs/asguard-core";
 import { LABEL_OF_SUBSET, type CorpusCase, type SeedCluster, type Subset } from "../src/types";
 import type { FittedThresholds } from "../src/calibrate";
 import { buildAsguardArm, buildAsguardArmFromPorts, loadJudgeQuestions } from "../src/arms/asguardArm";

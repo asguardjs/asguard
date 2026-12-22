@@ -10,8 +10,8 @@ import {
 import { METHOD_METADATA, PATH_METADATA, PIPES_METADATA } from "@nestjs/common/constants";
 import { generateSchema, type SchemaObject } from "@nestjs/swagger";
 import { Test } from "@nestjs/testing";
-import { createMemoryStores, type AnchorRow, type StoresBundle } from "@triptip-org/asguard-core";
-import type { PgDeps } from "@triptip-org/asguard";
+import { createMemoryStores, type AnchorRow, type StoresBundle } from "@asguardjs/asguard-core";
+import type { PgDeps } from "@asguardjs/asguard";
 import {
   AdminRequiresPgError,
   AnchorListResult,

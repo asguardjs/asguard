@@ -1,4 +1,4 @@
-# @triptip-org/asguard-embeddings-openai
+# @asguardjs/asguard-embeddings-openai
 
 > The OpenAI embedding adapter for asguard — maps the `openai` SDK onto asguard-core's `EmbeddingPort`.
 
@@ -6,8 +6,8 @@ Core defines *what* the cascade needs (a port); this package supplies the *who*.
 the embed-text leg and `text-embedding-3-small` becomes the encoder behind the L2a fast path:
 
 ```typescript
-import { createOpenAIEmbedding } from "@triptip-org/asguard-embeddings-openai";
-import { createTopicGuard, EmbedTextLeg, DEFAULT_CONFIG, /* …stores, logger, familyOf */ } from "@triptip-org/asguard-core";
+import { createOpenAIEmbedding } from "@asguardjs/asguard-embeddings-openai";
+import { createTopicGuard, EmbedTextLeg, DEFAULT_CONFIG, /* …stores, logger, familyOf */ } from "@asguardjs/asguard-core";
 
 const embedding = createOpenAIEmbedding({ apiKey: process.env.OPENAI_API_KEY });
 

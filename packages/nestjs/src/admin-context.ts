@@ -7,10 +7,10 @@ import type {
   AsguardWiringResult,
   PgDeps,
   StoresBundle,
-} from "@triptip-org/asguard";
+} from "@asguardjs/asguard";
 // The schema DEFAULT the reads normalize against — a value import, but only a `string` reaches
 // the .d.ts, so the emitted types still name nothing storage-pg-shaped.
-import { DEFAULT_PG_SCHEMA } from "@triptip-org/asguard-storage-pg";
+import { DEFAULT_PG_SCHEMA } from "@asguardjs/asguard-storage-pg";
 import type { AsguardModuleOptions } from "./module";
 import { ASGUARD_ADMIN, ASGUARD_OPTIONS, ASGUARD_WIRING } from "./tokens";
 

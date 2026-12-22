@@ -1,4 +1,4 @@
-import type { DecisionAnswer, DecisionPort, GuardInput } from "@triptip-org/asguard-core";
+import type { DecisionAnswer, DecisionPort, GuardInput } from "@asguardjs/asguard-core";
 import { AsguardAdapterError } from "./error";
 
 /**

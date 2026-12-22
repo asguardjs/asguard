@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { Verdict, VerdictSink } from "@triptip-org/asguard-core";
+import type { Verdict, VerdictSink } from "@asguardjs/asguard-core";
 import { AsguardPgError } from "./error";
 import { assertSchemaName, DEFAULT_PG_SCHEMA } from "./schema";
 import { toPgVector } from "./serialize";

@@ -59,7 +59,7 @@ describe("buildAsguardOpenAPIDocument", () => {
       name: string;
       version: string;
     };
-    expect(pkg.name).toBe("@triptip-org/asguard-nestjs");
+    expect(pkg.name).toBe("@asguardjs/asguard-nestjs");
     expect(ASGUARD_NESTJS_VERSION).toBe(pkg.version);
     expect(doc.info.version).toBe(pkg.version);
   });

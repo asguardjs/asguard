@@ -1,7 +1,7 @@
 import { Pool, type PoolConfig } from "pg";
 import type {
   AnchorFilter, GuardMode, LoggerPort, StoresBundle, VerdictSink,
-} from "@triptip-org/asguard-core";
+} from "@asguardjs/asguard-core";
 import { AsguardPgError } from "./error";
 import { createPgAnchorStore } from "./pg-anchor-store";
 import { createPgDriftStore } from "./pg-drift-store";

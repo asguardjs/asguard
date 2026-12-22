@@ -20,10 +20,10 @@ import {
 } from "@nestjs/swagger";
 // From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference only
 // this package's declared dependencies.
-import type { PgDeps } from "@triptip-org/asguard";
+import type { PgDeps } from "@asguardjs/asguard";
 // These two read functions come from storage-pg, not the umbrella: the umbrella root is
 // deliberately pg-stack-free, and a root re-export would drag `pg` into every import of it.
-import { corpusModelVersions, getVerdict, type VerdictRecord } from "@triptip-org/asguard-storage-pg";
+import { corpusModelVersions, getVerdict, type VerdictRecord } from "@asguardjs/asguard-storage-pg";
 import {
   AnchorListResult,
   AnchorRowDto,

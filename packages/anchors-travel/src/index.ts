@@ -1,4 +1,4 @@
-// @triptip-org/asguard-anchors-travel — the deep domain pack.
+// @asguardjs/asguard-anchors-travel — the deep domain pack.
 //
 // Seven in-scope clusters covering the surface a travel-planning assistant actually gets
 // asked about: flight search, flight booking, flight changes and cancellations, hotels,
@@ -8,7 +8,7 @@
 // wording as a starting distribution, not a finished corpus.
 //
 // The pack is deliberately in-only: it feeds the embed leg's fast path and leans on the
-// universal-out perimeter of `@triptip-org/asguard-anchors-generic` (or the consumer's
+// universal-out perimeter of `@asguardjs/asguard-anchors-generic` (or the consumer's
 // own out anchors) for redirection. Composing it alone yields the composer's single
 // no-out warning — a judge-only posture, allowed and asserted in the pack's test.
 //
@@ -17,11 +17,11 @@
 // product-surface wording — with no verbatim repeats anywhere in the pack. It is a
 // starter: a pack is a starter, never zero thought needed.
 
-import type { AsguardAnchorPack } from "@triptip-org/asguard-core";
+import type { AsguardAnchorPack } from "@asguardjs/asguard-core";
 
 export const anchorPack: AsguardAnchorPack = {
   id: "travel",
-  version: "0.1.0",
+  version: "0.2.0",
   license: "MIT",
   quality: { minUtterancesPerCluster: 8 },
   families: {

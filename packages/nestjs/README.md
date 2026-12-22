@@ -1,4 +1,4 @@
-# @triptip-org/asguard-nestjs
+# @asguardjs/asguard-nestjs
 
 > asguard as a NestJS dependency: `AsguardModule.forRoot({...})` arms the cascade at module
 > init, `TopicGuardService` is the injectable one-call-per-turn surface, the operator routes
@@ -7,9 +7,9 @@
 
 ```typescript
 import { Module } from "@nestjs/common";
-import { AsguardModule } from "@triptip-org/asguard-nestjs";
-import { anchorPack } from "@triptip-org/asguard-anchors-generic";
-import { anchorPack as travelPack } from "@triptip-org/asguard-anchors-travel";
+import { AsguardModule } from "@asguardjs/asguard-nestjs";
+import { anchorPack } from "@asguardjs/asguard-anchors-generic";
+import { anchorPack as travelPack } from "@asguardjs/asguard-anchors-travel";
 
 @Module({
   imports: [
@@ -114,7 +114,7 @@ is the same `CloudRunAuthGuard` every other `/internal/*` route already answers 
 
 ```typescript
 import { MiddlewareConsumer, Module, NestModule } from "@nestjs/common";
-import { AsguardModule, GuardAdminController, GUARD_ADMIN_CONTROLLERS } from "@triptip-org/asguard-nestjs";
+import { AsguardModule, GuardAdminController, GUARD_ADMIN_CONTROLLERS } from "@asguardjs/asguard-nestjs";
 import { CloudRunAuthGuard } from "./auth/cloud-run-auth.guard"; // yours
 
 @Module({
@@ -314,13 +314,13 @@ umbrella's options verbatim.
 
 `@nestjs/common ^11` and `reflect-metadata` (any Nest 11 app already has both), plus
 `@nestjs/swagger ^11` and `class-validator`/`class-transformer` — the admin DTOs' validation
-and the OpenAPI document read them — and `@triptip-org/asguard-storage-pg` for the pg-backed
+and the OpenAPI document read them — and `@asguardjs/asguard-storage-pg` for the pg-backed
 reads. Installing this package always requires storage-pg to be resolvable: it is a declared
 peer (npm 7+ auto-installs it), and the package root re-exports the anchors and
 observability controllers, whose imports of its ledger helpers load it at require time —
 whichever controllers you mount. What a memory-only boot skips is USING pg — no pool, no
 queries — not loading it. The decorator flags live in this
 package's tsconfig only; your app needs nothing special. The package's one runtime
-dependency is `@triptip-org/asguard` — core arrives transitively and type-only, so the
+dependency is `@asguardjs/asguard` — core arrives transitively and type-only, so the
 runtime surface stays umbrella-only, and the emitted `.d.ts` references only these declared
 dependencies.

@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import {
   composeAnchors,
   type AsguardAnchorPack, type ComposeResult, type PackCluster,
-} from "@triptip-org/asguard-core";
+} from "@asguardjs/asguard-core";
 import { anchorPack } from "../src/index";
 
 /**
@@ -26,7 +26,7 @@ const clustersOf = (pack: AsguardAnchorPack): PackCluster[] => [
 const norm = (utterance: string) =>
   utterance.toLowerCase().replace(/[^\p{L}\p{N}\s]/gu, " ").replace(/\s+/g, " ").trim();
 
-describe("@triptip-org/asguard-anchors-travel", () => {
+describe("@asguardjs/asguard-anchors-travel", () => {
   const pack = anchorPack;
   const clusters = clustersOf(pack);
   const bar = pack.quality?.minUtterancesPerCluster ?? 1;
@@ -97,7 +97,7 @@ describe("@triptip-org/asguard-anchors-travel", () => {
     const pkg = JSON.parse(readFileSync(resolve("package.json"), "utf8")) as {
       name: string; version: string;
     };
-    expect(pkg.name).toBe("@triptip-org/asguard-anchors-travel");
+    expect(pkg.name).toBe("@asguardjs/asguard-anchors-travel");
     expect(pack.version).toBe(pkg.version);
   });
 });

@@ -1,4 +1,4 @@
-# @triptip-org/asguard-decisions-openai
+# @asguardjs/asguard-decisions-openai
 
 > The OpenAI decisions adapter for asguard — maps the `openai` SDK onto asguard-core's `DecisionPort`.
 
@@ -6,8 +6,8 @@ Core defines *what* the cascade needs (a port); this package supplies the *who*.
 `DecisionsLeg` and a structured-output chat completion becomes the L2b judge behind the funnel:
 
 ```typescript
-import { createOpenAIDecisions } from "@triptip-org/asguard-decisions-openai";
-import { createTopicGuard, DecisionsLeg, DEFAULT_CONFIG } from "@triptip-org/asguard-core";
+import { createOpenAIDecisions } from "@asguardjs/asguard-decisions-openai";
+import { createTopicGuard, DecisionsLeg, DEFAULT_CONFIG } from "@asguardjs/asguard-core";
 
 const decisions = createOpenAIDecisions({ apiKey: process.env.OPENAI_API_KEY });
 
@@ -109,7 +109,7 @@ Checked against the installed `openai` 6.49.0 types (`resources/chat/completions
   above.
 - `AsguardAdapterError` — the only error the adapter throws; see the error ladder.
 
-The validation ladder is the flash-lite judge's (`@triptip-org/asguard-decisions-google`), line
+The validation ladder is the flash-lite judge's (`@asguardjs/asguard-decisions-google`), line
 for line, on a different wire shape — a deliberate ~30-line duplication across the two
 decisions packages so each ships standalone; consolidating it is noted for a later plan.
 

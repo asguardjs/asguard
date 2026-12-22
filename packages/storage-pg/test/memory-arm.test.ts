@@ -4,7 +4,7 @@
 //
 // Each `make` builds a fresh bundle, which is all the isolation the suite needs: the cases
 // key their writes so they never collide (see contract-suite.ts).
-import { createMemoryStores } from "@triptip-org/asguard-core";
+import { createMemoryStores } from "@asguardjs/asguard-core";
 import { defineAnchorFilterContract, defineStoreContract } from "./contract-suite";
 
 defineStoreContract("memory", async () => createMemoryStores());

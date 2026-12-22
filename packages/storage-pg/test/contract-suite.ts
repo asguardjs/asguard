@@ -2,7 +2,7 @@
 // is drop-in interchangeable. `make` returns a FRESH `StoresBundle` (empty state, never
 // closed — the pool-owning arm tears it down); cases key their writes, rows compare by VALUE.
 import { beforeAll, describe, expect, it } from "vitest";
-import type { AnchorFilter, AnchorRow, StoresBundle, Verdict } from "@triptip-org/asguard-core";
+import type { AnchorFilter, AnchorRow, StoresBundle, Verdict } from "@asguardjs/asguard-core";
 
 type AnchorInput = Omit<AnchorRow, "id"> & { id?: string };
 

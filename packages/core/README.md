@@ -1,4 +1,4 @@
-# @triptip-org/asguard-core
+# @asguardjs/asguard-core
 
 > Purpose-scoping guardrails for LLM agents — the tiered cascade as a zero-dependency library.
 
@@ -34,8 +34,8 @@ drift tracker, real orchestrator, and deterministic fakes behind the two ports �
 vocabulary for the encoder, a marker table for the judge. The outcomes in the table afterwards
 are that test's assertions. Real adapters (Google/OpenAI embeddings, the Gemini decisions leg,
 pgvector anchors, pg mode/drift storage) ship as sibling packages —
-`@triptip-org/asguard-embeddings-google`, `@triptip-org/asguard-embeddings-openai`,
-`@triptip-org/asguard-decisions-google`, `@triptip-org/asguard-storage-pg` — until you wire
+`@asguardjs/asguard-embeddings-google`, `@asguardjs/asguard-embeddings-openai`,
+`@asguardjs/asguard-decisions-google`, `@asguardjs/asguard-storage-pg` — until you wire
 them in, your ports can be fakes exactly like these.
 
 ```typescript
@@ -45,7 +45,7 @@ import {
   type AnchorFamily, type AnchorRow, type AnchorStore, type DecisionPort,
   type DriftStore, type EmbeddingPort, type GuardInput, type GuardMode,
   type LoggerPort, type ModeStore, type Verdict, type VerdictSink,
-} from "@triptip-org/asguard-core";
+} from "@asguardjs/asguard-core";
 
 // ─── the fake world: six orthogonal cluster axes, three in-domain, three out ───
 
@@ -135,7 +135,7 @@ const decisions: DecisionPort = {
   },
 };
 
-// ─── in-memory stores (Postgres versions ship in @triptip-org/asguard-storage-pg) ───
+// ─── in-memory stores (Postgres versions ship in @asguardjs/asguard-storage-pg) ───
 
 const driftStore: DriftStore = {
   streaks: new Map<string, number>(),

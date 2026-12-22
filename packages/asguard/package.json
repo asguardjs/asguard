@@ -1,6 +1,6 @@
 {
-  "name": "@triptip-org/asguard",
-  "version": "0.1.21",
+  "name": "@asguardjs/asguard",
+  "version": "0.2.0",
   "description": "asguard's simple front door — one call to arm the cascade (Gemini in, verdicts out)",
   "keywords": [
     "guardrails",
@@ -14,11 +14,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/triptip-org/asguard.git",
+    "url": "git+https://github.com/asguardjs/asguard.git",
     "directory": "packages/asguard"
   },
-  "bugs": "https://github.com/triptip-org/asguard/issues",
-  "homepage": "https://github.com/triptip-org/asguard",
+  "bugs": "https://github.com/asguardjs/asguard/issues",
+  "homepage": "https://github.com/asguardjs/asguard",
   "sideEffects": false,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -36,9 +36,6 @@
   "engines": {
     "node": ">=22"
   },
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
-  },
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "postbuild": "chmod +x dist/playground.js",
@@ -47,10 +44,10 @@
     "playground": "tsx src/playground.ts"
   },
   "dependencies": {
-    "@triptip-org/asguard-core": "*",
-    "@triptip-org/asguard-decisions-google": "*",
-    "@triptip-org/asguard-embeddings-google": "*",
-    "@triptip-org/asguard-storage-pg": "*"
+    "@asguardjs/asguard-core": "^0.2.0",
+    "@asguardjs/asguard-decisions-google": "^0.2.0",
+    "@asguardjs/asguard-embeddings-google": "^0.2.0",
+    "@asguardjs/asguard-storage-pg": "^0.2.0"
   },
   "devDependencies": {
     "typescript": "^7.0.2",

@@ -1,9 +1,9 @@
-# @triptip-org/asguard
+# @asguardjs/asguard
 
 > asguard's simple front door — one call to arm the whole cascade.
 
 ```typescript
-import { createAsguard } from "@triptip-org/asguard";
+import { createAsguard } from "@asguardjs/asguard";
 
 const guard = await createAsguard({
   apiKey: process.env.GEMINI_API_KEY,
@@ -29,7 +29,7 @@ Everything remains swappable via core's ports (see
 [packages/core/README.md](../core/README.md)) — the stores, the thresholds,
 the mode.
 
-**Persistent storage, one option.** Installed `@triptip-org/asguard-storage-pg`?
+**Persistent storage, one option.** Installed `@asguardjs/asguard-storage-pg`?
 Pass your connection details and the umbrella builds, provisions and wires the
 bundle itself — anchors, verdicts, drift and mode flips land in your database
 (under the `asguard` schema), and the arm-time configuration box names it:
@@ -58,8 +58,8 @@ encoder derives the vectors at seed). Pass them to `createAsguard` and they
 compose with your own `anchors` into one corpus:
 
 ```typescript
-import { anchorPack } from "@triptip-org/asguard-anchors-generic";
-import { anchorPack as travelPack } from "@triptip-org/asguard-anchors-travel";
+import { anchorPack } from "@asguardjs/asguard-anchors-generic";
+import { anchorPack as travelPack } from "@asguardjs/asguard-anchors-travel";
 
 const guard = await createAsguard({
   apiKey: process.env.GEMINI_API_KEY,
@@ -111,10 +111,10 @@ flipping, scope re-stating. `GEMINI_API_KEY` gives you the real judge; without
 it (or with `--mock`) a toy classifier runs the whole flow offline:
 
 ```bash
-npx @triptip-org/asguard asguard-playground              # live Gemini judge (needs GEMINI_API_KEY)
-npx @triptip-org/asguard asguard-playground --mock       # toy classifier: no key, no network
-npx @triptip-org/asguard asguard-playground --anchors ./my-scope.json   # start from an anchors file
-npx @triptip-org/asguard asguard-playground --pg postgres://user:pass@localhost:5432/mydb   # persist in Postgres
+npx @asguardjs/asguard asguard-playground              # live Gemini judge (needs GEMINI_API_KEY)
+npx @asguardjs/asguard asguard-playground --mock       # toy classifier: no key, no network
+npx @asguardjs/asguard asguard-playground --anchors ./my-scope.json   # start from an anchors file
+npx @asguardjs/asguard asguard-playground --pg postgres://user:pass@localhost:5432/mydb   # persist in Postgres
 ```
 
 `--anchors` takes the same shape `createAsguard` does —
@@ -122,7 +122,7 @@ npx @triptip-org/asguard asguard-playground --pg postgres://user:pass@localhost:
 without TLS? Append `?sslmode=disable` to the URL:
 
 ```bash
-npx @triptip-org/asguard asguard-playground --pg "postgres://user:pass@localhost:5432/mydb?sslmode=disable"
+npx @asguardjs/asguard asguard-playground --pg "postgres://user:pass@localhost:5432/mydb?sslmode=disable"
 ```
 
 **Environment variables**
@@ -146,7 +146,7 @@ confidence 0.00) means the budget was exceeded: the guard proceeded without a
 score rather than block you.
 
 **Storage.** With `--pg <url>` (or `ASGUARD_PG_URL`) anchors, verdicts, drift
-and `/mode` flips go through `@triptip-org/asguard-storage-pg` instead of
+and `/mode` flips go through `@asguardjs/asguard-storage-pg` instead of
 memory, and the arm-time configuration box carries a `storage` row naming the
 host, port, database and schema (never credentials). A database that is down
 never blocks the REPL — one warning line, then in-memory, with the banner

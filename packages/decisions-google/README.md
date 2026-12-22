@@ -1,4 +1,4 @@
-# @triptip-org/asguard-decisions-google
+# @asguardjs/asguard-decisions-google
 
 > The Gemini decisions adapter for asguard — maps `@google/genai` onto asguard-core's `DecisionPort`.
 
@@ -6,8 +6,8 @@ Core defines *what* the cascade needs (a port); this package supplies the *who*.
 `DecisionsLeg` and `gemini-decision-1` becomes the L2b judge behind the funnel:
 
 ```typescript
-import { createGeminiDecisions } from "@triptip-org/asguard-decisions-google";
-import { createTopicGuard, DecisionsLeg, DEFAULT_CONFIG } from "@triptip-org/asguard-core";
+import { createGeminiDecisions } from "@asguardjs/asguard-decisions-google";
+import { createTopicGuard, DecisionsLeg, DEFAULT_CONFIG } from "@asguardjs/asguard-core";
 
 const decisions = createGeminiDecisions({ apiKey: process.env.GEMINI_API_KEY });
 
@@ -55,7 +55,7 @@ The Decisions API exists on the **v1alpha/v1beta** surfaces only — the adapter
 pins its client to `v1beta` (genai 3.6.1 defaults AIza clients to `v1`, where
 `/decisions` 404s with an HTML body). The smoke script proves the model is
 reachable for your key before you wire anything; if it fails, wire a different
-`DecisionPort` (see `@triptip-org/asguard-decisions-openai`).
+`DecisionPort` (see `@asguardjs/asguard-decisions-openai`).
 
 ## Verified wire shapes
 
@@ -95,7 +95,7 @@ leg itself reads thresholds from `config`, not from this export.
   throw; core fails open on them.
 
 If `gemini-decision-1` is not enabled for your key, any other `DecisionPort` fills the same
-slot — see `@triptip-org/asguard-decisions-openai` for a structured-output judge on a different
+slot — see `@asguardjs/asguard-decisions-openai` for a structured-output judge on a different
 provider.
 
 Node ≥ 22.

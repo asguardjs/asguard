@@ -4,14 +4,14 @@
 
 > Your agent, guarded.
 
-[![CI (PR)](https://github.com/triptip-org/asguard/actions/workflows/ci-pr.yml/badge.svg)](https://github.com/triptip-org/asguard/actions/workflows/ci-pr.yml)
+[![CI (PR)](https://github.com/asguardjs/asguard/actions/workflows/ci-pr.yml/badge.svg)](https://github.com/asguardjs/asguard/actions/workflows/ci-pr.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 [![Node](https://img.shields.io/badge/node-%E2%89%A522-339933)](README.md#installation)
 [![TypeScript](https://img.shields.io/badge/TypeScript-strict-3178C6)](README.md#development)
 [![core dependencies](https://img.shields.io/badge/core%20dependencies-0-brightgreen)](packages/core)
 
 **Documentation:** the per-package guides and the architecture walkthrough live in the
-[wiki](https://github.com/triptip-org/asguard/wiki/Home); [CHANGELOG.md](CHANGELOG.md)
+[wiki](https://github.com/asguardjs/asguard/wiki/Home); [CHANGELOG.md](CHANGELOG.md)
 records what changed.
 
 **Purpose-scoping guardrails for LLM agents.** asguard decides whether a user
@@ -57,36 +57,36 @@ providers, stores and wiring. The adapter packages are swappable per leg, and
 
 | Package | What it is |
 |---|---|
-| [@asguardjs/asguard](https://github.com/triptip-org/asguard/wiki/asguard-umbrella) | **the front door** — `createAsguard()`, one call to arm everything |
-| [@asguardjs/asguard-core](https://github.com/triptip-org/asguard/wiki/asguard-core) | the engine — orchestrator, legs, scorer, drift, types; **zero dependencies**, ports-only |
+| [@asguardjs/asguard](https://github.com/asguardjs/asguard/wiki/asguard-umbrella) | **the front door** — `createAsguard()`, one call to arm everything |
+| [@asguardjs/asguard-core](https://github.com/asguardjs/asguard/wiki/asguard-core) | the engine — orchestrator, legs, scorer, drift, types; **zero dependencies**, ports-only |
 
 **Choose one per leg**
 
 | Package | What it is |
 |---|---|
-| [@asguardjs/asguard-embeddings-google](https://github.com/triptip-org/asguard/wiki/embeddings-google) | encoder leg — `gemini-embedding-001` |
-| [@asguardjs/asguard-embeddings-openai](https://github.com/triptip-org/asguard/wiki/embeddings-openai) | encoder leg — `text-embedding-3-small` |
-| [@asguardjs/asguard-decisions-google](https://github.com/triptip-org/asguard/wiki/decisions-google) | judge leg — `gemini-decision-1`, calibrated |
-| [@asguardjs/asguard-decisions-openai](https://github.com/triptip-org/asguard/wiki/decisions-openai) | judge leg — strict structured output; fills `p` with self-reported confidence, **not calibrated** |
+| [@asguardjs/asguard-embeddings-google](https://github.com/asguardjs/asguard/wiki/embeddings-google) | encoder leg — `gemini-embedding-001` |
+| [@asguardjs/asguard-embeddings-openai](https://github.com/asguardjs/asguard/wiki/embeddings-openai) | encoder leg — `text-embedding-3-small` |
+| [@asguardjs/asguard-decisions-google](https://github.com/asguardjs/asguard/wiki/decisions-google) | judge leg — `gemini-decision-1`, calibrated |
+| [@asguardjs/asguard-decisions-openai](https://github.com/asguardjs/asguard/wiki/decisions-openai) | judge leg — strict structured output; fills `p` with self-reported confidence, **not calibrated** |
 
 **Optional**
 
 | Package | What it is |
 |---|---|
-| [@asguardjs/asguard-storage-pg](https://github.com/triptip-org/asguard/wiki/asguard-storage-pg) | Postgres/pgvector stores via `createPgStores()` — replaces the in-memory defaults |
-| [@asguardjs/asguard-nestjs](https://github.com/triptip-org/asguard/wiki/asguard-nestjs) | `AsguardModule.forRoot()` + `TopicGuardService`, plus the operator admin API |
-| [@asguardjs/asguard-anchors-generic](https://github.com/triptip-org/asguard/wiki/anchors-generic) | starter anchor pack — universal-in social + universal-out perimeter; usable alone |
-| [@asguardjs/asguard-anchors-travel](https://github.com/triptip-org/asguard/wiki/anchors-travel) | starter anchor pack — travel domain: flights, hotels, day planning, billing |
-| [@asguardjs/asguard-anchors-hr](https://github.com/triptip-org/asguard/wiki/anchors-hr) | starter anchor pack — HR domain (small, format-proving) |
-| [@asguardjs/asguard-anchors-account-management](https://github.com/triptip-org/asguard/wiki/anchors-account-management) | starter anchor pack — account-management domain (small, format-proving) |
+| [@asguardjs/asguard-storage-pg](https://github.com/asguardjs/asguard/wiki/asguard-storage-pg) | Postgres/pgvector stores via `createPgStores()` — replaces the in-memory defaults |
+| [@asguardjs/asguard-nestjs](https://github.com/asguardjs/asguard/wiki/asguard-nestjs) | `AsguardModule.forRoot()` + `TopicGuardService`, plus the operator admin API |
+| [@asguardjs/asguard-anchors-generic](https://github.com/asguardjs/asguard/wiki/anchors-generic) | starter anchor pack — universal-in social + universal-out perimeter; usable alone |
+| [@asguardjs/asguard-anchors-travel](https://github.com/asguardjs/asguard/wiki/anchors-travel) | starter anchor pack — travel domain: flights, hotels, day planning, billing |
+| [@asguardjs/asguard-anchors-hr](https://github.com/asguardjs/asguard/wiki/anchors-hr) | starter anchor pack — HR domain (small, format-proving) |
+| [@asguardjs/asguard-anchors-account-management](https://github.com/asguardjs/asguard/wiki/anchors-account-management) | starter anchor pack — account-management domain (small, format-proving) |
 
 **Dev tools**
 
 | Package | What it is |
 |---|---|
-| [@asguardjs/asguard-bench](https://github.com/triptip-org/asguard/wiki/bench) | operator-run benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus |
+| [@asguardjs/asguard-bench](https://github.com/asguardjs/asguard/wiki/bench) | operator-run benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus |
 
-All packages are pre-1.0 (0.1.x): APIs may change between minor versions, so
+All packages are pre-1.0 (currently 0.2.0): APIs may change between minor versions, so
 pin exact versions — the published versions live in each `package.json` and on
 the registry. Packages publish to npmjs.com as `@asguardjs/*`; the private-phase
 GitHub Packages registry carried them as `@triptip-org/*` (≤ 0.1.x) — package
@@ -102,10 +102,9 @@ npm install @asguardjs/asguard
 
 No registry auth needed — npmjs.com is the default registry. Pre-release
 versions (≤ 0.1.x) were distributed on GitHub Packages under the
-`@triptip-org/*` scope (auth per [.npmrc.example](.npmrc.example)); new
-versions land here only. To build from source instead — clone the repository
-and `npm ci && npm run build`; `packages/*` resolve as npm workspaces (see
-[Development](#development)).
+`@triptip-org/*` scope; new versions land here only. To build from source
+instead — clone the repository and `npm ci && npm run build`; `packages/*`
+resolve as npm workspaces (see [Development](#development)).
 
 ## Try it in 30 seconds
 

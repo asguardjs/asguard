@@ -3,7 +3,7 @@
 // tears it down in afterAll. The sink only appends: cases TRUNCATE per beforeEach.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { Pool } from "pg";
-import type { StoresBundle } from "@triptip-org/asguard-core";
+import type { StoresBundle } from "@asguardjs/asguard-core";
 import { createPgStores } from "../src/create-pg-stores";
 import { createPgDriftStore } from "../src/pg-drift-store";
 import { createPgAnchorStore } from "../src/pg-anchor-store";

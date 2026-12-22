@@ -1,6 +1,6 @@
 {
-  "name": "@triptip-org/asguard-core",
-  "version": "0.1.28",
+  "name": "@asguardjs/asguard-core",
+  "version": "0.2.0",
   "description": "Purpose-scoping guardrails for LLM agents — the tiered cascade core (zero dependencies)",
   "keywords": [
     "guardrails",
@@ -14,11 +14,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/triptip-org/asguard.git",
+    "url": "git+https://github.com/asguardjs/asguard.git",
     "directory": "packages/core"
   },
-  "bugs": "https://github.com/triptip-org/asguard/issues",
-  "homepage": "https://github.com/triptip-org/asguard",
+  "bugs": "https://github.com/asguardjs/asguard/issues",
+  "homepage": "https://github.com/asguardjs/asguard",
   "sideEffects": false,
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -35,9 +35,6 @@
   ],
   "engines": {
     "node": ">=22"
-  },
-  "publishConfig": {
-    "registry": "https://npm.pkg.github.com"
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",

@@ -4,7 +4,12 @@ All notable changes to the asguard packages are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the packages
 version together (Monorepo-wide versions, semver).
 
-## Unreleased
+## [0.2.0] — 2026-12-22
+
+First public release. The packages move from GitHub Packages — `@triptip-org/asguard-*`,
+which freezes at the last private 0.1.x line — to npmjs as `@asguardjs/asguard-*`.
+A scope rename only: APIs, exports, and the tiered cascade are unchanged. Versions
+step to 0.2.0 across all twelve packages to mark the public debut.
 
 ### Changed
 
@@ -12,7 +17,7 @@ version together (Monorepo-wide versions, semver).
 - nestjs: the admin API threads the configured pg schema into every ledger read (custom-schema deployments: verdict reads and promote now hit the right schema).
 - nestjs: `GuardLeg.evaluate` accepts an optional context (thresholds view) — existing leg implementations keep conforming.
 
-### Added — `@triptip-org/asguard`
+### Added — `@asguardjs/asguard`
 
 - **Playground** — `npx asguard-playground`: an interactive REPL that arms the
   cascade and prints verdict boxes (action, leg, confidence, bands, shadow
@@ -51,10 +56,10 @@ version together (Monorepo-wide versions, semver).
 - **The simple front door**: `createAsguard({ apiKey, scope, anchors, mode })` — one async
   call arms the full cascade with Gemini providers, in-memory stores, console
   telemetry and shadow-mode defaults. Compose-your-own remains available via
-  `@triptip-org/asguard-core`.
+  `@asguardjs/asguard-core`.
 - **`stores`** — optional per-field storage override on `createAsguard`
   (`anchorStore` / `modeStore` / `driftStore` / `verdictSink`, e.g.
-  `createPgStores()` from `@triptip-org/asguard-storage-pg`). Unset fields
+  `createPgStores()` from `@asguardjs/asguard-storage-pg`). Unset fields
   keep core's in-memory reference; anchors seed through whatever store is
   wired.
 - **Durable playground state** — `npx asguard-playground --pg <url>` (or
@@ -105,7 +110,7 @@ version together (Monorepo-wide versions, semver).
   `corpusVersion` (the stamp a promoted anchor MUST carry, or the wiring's
   `anchorFilter.corpusVersion` load filter hides it from the cascade).
 
-### Added — `@triptip-org/asguard-core`
+### Added — `@asguardjs/asguard-core`
 
 - **Anchor packs** — the data-package contract and the composer that folds it into one
   corpus. `AsguardAnchorPack` (`{ id, version, license, families, quality? }` — `in` /
@@ -153,7 +158,7 @@ version together (Monorepo-wide versions, semver).
   without one (or with a null one) never carries the key — downstream `?? null` stores the
   same row either way, and pre-field callers are unaffected.
 
-### Added — `@triptip-org/asguard-storage-pg`
+### Added — `@asguardjs/asguard-storage-pg`
 
 - **Schema-qualified storage**: the four tables live under a dedicated schema — `"asguard"`
   by default, configurable with `createPgStores(deps, { schema })` — and never in `public`,
@@ -241,7 +246,7 @@ version together (Monorepo-wide versions, semver).
   surviving NULL, the verdicts that predate session attribution. `recentVerdicts` and
   `getVerdict` select and map it as `LedgerRow.sessionId: string | null`.
 
-### Added — `@triptip-org/asguard-bench`
+### Added — `@asguardjs/asguard-bench`
 
 - A benchmark harness for the "Beats Good Enough" bar: the asguard cascade measured
   head-to-head against `@openai/guardrails`'s `Off Topic Prompts` check on a versioned,
@@ -258,7 +263,7 @@ version together (Monorepo-wide versions, semver).
   providers — CI never runs the bench. Private like the rest of the repo; the package is
   `private: true` and never published.
 
-### Added — `@triptip-org/asguard-anchors-*`
+### Added — `@asguardjs/asguard-anchors-*`
 
 Four starter anchor packs — npm **data packages** of labeled utterances
 (`family → cluster → utterances`), text-only and encoder-neutral (the
@@ -269,27 +274,27 @@ the judge's questions stay consumer code). Install one (or generic plus a
 domain pack), pass it to `createAsguard({ packs: [...] })`, and the guard has
 a working scope on day one.
 
-- `@triptip-org/asguard-anchors-generic` — the standalone-usable pack:
+- `@asguardjs/asguard-anchors-generic` — the standalone-usable pack:
   universal-in social (identity, capabilities) and the benign small-talk
   surface it folds into, plus the universal-out perimeter (content generation,
   homework, regulated advice, other products) that lets the embed leg redirect
   rather than only judge. 10 clusters, ≥ 12 utterances each (121 total). Works
   alone as a degenerate guard — the umbrella logs a warning until a domain pack
   or local anchors arrive.
-- `@triptip-org/asguard-anchors-travel` — the deep domain draft: flight search,
+- `@asguardjs/asguard-anchors-travel` — the deep domain draft: flight search,
   booking, changes and cancellation, hotels, day planning and itineraries,
   landmarks, billing and account status. 7 clusters, ≥ 8 utterances each;
   drafted from the design's known travel domain — production saved sessions are
   the refinement source (shadow dogfooding, plan-11 mining).
-- `@triptip-org/asguard-anchors-hr` — a small format-proving pack: time off,
+- `@asguardjs/asguard-anchors-hr` — a small format-proving pack: time off,
   benefits, payroll, onboarding paperwork (4 clusters, ≥ 5 utterances each).
-- `@triptip-org/asguard-anchors-account-management` — a small format-proving
+- `@asguardjs/asguard-anchors-account-management` — a small format-proving
   pack: password and login, profile and settings, subscription and billing,
   data and privacy (4 clusters, ≥ 5 utterances each). Pack id
   `account_management` — npm names allow the hyphen, the frozen cluster-id
   validator does not.
 
-### Added — `@triptip-org/asguard-nestjs`
+### Added — `@asguardjs/asguard-nestjs`
 
 - **The cascade as a Nest dependency**: `AsguardModule.forRoot(options)` — the options are
   the umbrella's `AsguardOptions` verbatim (`pg` one-liner, `stores` bundle, `packs`,
@@ -361,14 +366,14 @@ a working scope on day one.
   id an operator deep-links back to the conversation from; NULL when the write carried no
   session or the row predates the column.
 
-### Changed — `@triptip-org/asguard`
+### Changed — `@asguardjs/asguard`
 
 - **`anchors: {}` fails loudly at seed** — an empty local composition (no
   clusters from packs or your own anchors) used to seed nothing and arm a guard
   whose embed leg abstained forever; the composer's validation now surfaces as
   a seeding error instead of silently seeding nothing.
 
-### Fixed — `@triptip-org/asguard`
+### Fixed — `@asguardjs/asguard`
 
 - **Playground `--pg` verdicts landed nowhere.** The REPL's rebuild replaced
   `wiring.sink.write` with a log-only function, cutting the delegation to the
@@ -398,7 +403,7 @@ a working scope on day one.
   per-package builds (core → adapters → bench → umbrella) instead of npm's
   alphabetical `--workspaces` iteration, which built `asguard`/`bench` before
   their dependencies' `dist/` existed and failed clean CI builds (Node 22 and
-  24) with `TS2307: Cannot find module '@triptip-org/asguard-core'`.
+  24) with `TS2307: Cannot find module '@asguardjs/asguard-core'`.
 
 ## [0.1.0] — 2026-11-27
 

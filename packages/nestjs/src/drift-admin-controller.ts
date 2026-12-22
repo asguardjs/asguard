@@ -2,7 +2,7 @@ import { Controller, Delete, Get, Inject, Param } from "@nestjs/common";
 import { ApiOkResponse, ApiParam, ApiTags } from "@nestjs/swagger";
 // From the umbrella, not core — same rule as service.ts: the emitted .d.ts must reference
 // only this package's declared dependencies.
-import type { DriftRow } from "@triptip-org/asguard";
+import type { DriftRow } from "@asguardjs/asguard";
 import { DriftEntryDto, DriftListResult } from "./admin-dto";
 import type { AsguardAdminContext } from "./admin-context";
 import { ASGUARD_ADMIN } from "./tokens";

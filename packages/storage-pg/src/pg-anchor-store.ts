@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { AnchorFilter, AnchorRow, AnchorStore, Modality } from "@triptip-org/asguard-core";
+import type { AnchorFilter, AnchorRow, AnchorStore, Modality } from "@asguardjs/asguard-core";
 import { AsguardPgError } from "./error";
 import { assertSchemaName, DEFAULT_PG_SCHEMA } from "./schema";
 import { assertUnitVector, fromPgVector, toPgVector } from "./serialize";

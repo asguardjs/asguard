@@ -1,18 +1,18 @@
-# @triptip-org/asguard-anchors-travel
+# @asguardjs/asguard-anchors-travel
 
 > The deep travel-domain anchor pack for asguard — flights, hotels, day planning, landmarks,
 > and the product's own billing and account status.
 
 A pack is an npm **data package** of labeled starter anchors: `family → cluster → utterances`.
-Install it alongside `@triptip-org/asguard-anchors-generic`, pass both to
+Install it alongside `@asguardjs/asguard-anchors-generic`, pass both to
 `createAsguard({ packs: [...] })`, and their clusters join your own local anchors in one composed
 corpus. Rows are namespaced (`travel:flight_search`), stamped with the pack's provenance, and
 swept on a version bump — your own anchors are never touched.
 
 ```typescript
-import { anchorPack as generic } from "@triptip-org/asguard-anchors-generic";
-import { anchorPack } from "@triptip-org/asguard-anchors-travel";
-import { createAsguard } from "@triptip-org/asguard";
+import { anchorPack as generic } from "@asguardjs/asguard-anchors-generic";
+import { anchorPack } from "@asguardjs/asguard-anchors-travel";
+import { createAsguard } from "@asguardjs/asguard";
 
 const asguard = createAsguard({
   apiKey: process.env.GEMINI_API_KEY,

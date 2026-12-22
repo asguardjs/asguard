@@ -1,4 +1,4 @@
-# @triptip-org/asguard-anchors-generic
+# @asguardjs/asguard-anchors-generic
 
 > The standalone-usable starter anchor pack for asguard — universal-in social, the benign
 > small-talk surface, and the universal-out perimeter.
@@ -9,8 +9,8 @@ anchors in one composed corpus. Rows are namespaced (`generic:identity`), stampe
 provenance, and swept on a version bump — your own anchors are never touched.
 
 ```typescript
-import { anchorPack } from "@triptip-org/asguard-anchors-generic";
-import { createAsguard } from "@triptip-org/asguard";
+import { anchorPack } from "@asguardjs/asguard-anchors-generic";
+import { createAsguard } from "@asguardjs/asguard";
 
 const asguard = createAsguard({
   apiKey: process.env.GEMINI_API_KEY,

@@ -1,4 +1,4 @@
-# @triptip-org/asguard-bench
+# @asguardjs/asguard-bench
 
 Benchmark tool measuring the asguard cascade against `@openai/guardrails` on a versioned
 labeled corpus. Private, never published.
@@ -140,7 +140,7 @@ references the bench, and the runner refuses to start without keys).
 export GEMINI_API_KEY=...   # asguard arm — Gemini embeddings + the decision judge
 export OPENAI_API_KEY=...   # openai arm — the gpt-4.1-mini judge behind `Off Topic Prompts`
 
-npm run bench -w @triptip-org/asguard-bench   # or: cd packages/bench && npm run bench
+npm run bench -w @asguardjs/asguard-bench   # or: cd packages/bench && npm run bench
 ```
 
 A missing key exits 1 naming every missing key and what it feeds, before any network call. A
