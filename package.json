@@ -1,6 +1,23 @@
 {
   "name": "asguard",
   "private": true,
+  "description": "Purpose-scoping guardrails for LLM agents — a tiered, fail-open gate that deflects out-of-scope requests before they reach your model.",
+  "keywords": [
+    "guardrails",
+    "llm",
+    "agents",
+    "ai-safety",
+    "topic-scoping",
+    "off-topic-detection",
+    "typescript",
+    "nestjs"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/triptip-org/asguard.git"
+  },
+  "bugs": "https://github.com/triptip-org/asguard/issues",
+  "homepage": "https://github.com/triptip-org/asguard",
   "engines": {
     "node": ">=22"
   },

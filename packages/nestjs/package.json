@@ -2,11 +2,34 @@
   "name": "@triptip-org/asguard-nestjs",
   "version": "0.1.2",
   "description": "NestJS module for asguard — forRoot/forRootAsync arms the cascade at init, TopicGuardService is the injectable one-call-per-turn surface",
+  "keywords": [
+    "guardrails",
+    "llm",
+    "nestjs",
+    "module",
+    "topic-scoping",
+    "typescript"
+  ],
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/triptip-org/asguard.git",
+    "directory": "packages/nestjs"
+  },
+  "bugs": "https://github.com/triptip-org/asguard/issues",
+  "homepage": "https://github.com/triptip-org/asguard",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
   "files": [
-    "dist"
+    "dist",
+    "LICENSE"
   ],
   "engines": {
     "node": ">=22"
@@ -29,6 +52,17 @@
     "class-transformer": "^0.5",
     "class-validator": "^0.14",
     "reflect-metadata": ">=0.2"
+  },
+  "peerDependenciesMeta": {
+    "@nestjs/swagger": {
+      "optional": true
+    },
+    "class-transformer": {
+      "optional": true
+    },
+    "class-validator": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@nestjs/common": "^11.1.27",
