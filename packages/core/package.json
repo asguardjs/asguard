@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard-core",
-  "version": "0.1.27",
+  "version": "0.1.28",
   "description": "Purpose-scoping guardrails for LLM agents — the tiered cascade core (zero dependencies)",
   "keywords": [
     "guardrails",

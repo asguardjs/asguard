@@ -1,6 +1,6 @@
 {
   "name": "@triptip-org/asguard-storage-pg",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Postgres/pgvector storage plugin for asguard — maps node-postgres onto asguard-core's storage ports",
   "keywords": [
     "guardrails",
