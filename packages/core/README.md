@@ -33,8 +33,10 @@ The example below is the e2e test's fake world (`test/e2e.test.ts`), condensed: 
 drift tracker, real orchestrator, and deterministic fakes behind the two ports — a fixed
 vocabulary for the encoder, a marker table for the judge. The outcomes in the table afterwards
 are that test's assertions. Real adapters (Google/OpenAI embeddings, the Gemini decisions leg,
-pgvector anchors, pg mode/drift storage) are the next plan — until you wire them in, your ports
-can be fakes exactly like these.
+pgvector anchors, pg mode/drift storage) ship as sibling packages —
+`@triptip-org/asguard-embeddings-google`, `@triptip-org/asguard-embeddings-openai`,
+`@triptip-org/asguard-decisions-google`, `@triptip-org/asguard-storage-pg` — until you wire
+them in, your ports can be fakes exactly like these.
 
 ```typescript
 import {
@@ -133,7 +135,7 @@ const decisions: DecisionPort = {
   },
 };
 
-// ─── in-memory stores (the real ones are the next plan) ───
+// ─── in-memory stores (Postgres versions ship in @triptip-org/asguard-storage-pg) ───
 
 const driftStore: DriftStore = {
   streaks: new Map<string, number>(),
@@ -195,4 +197,4 @@ await check("best time to visit Greece", "u1");
   `AnchorStore`, `ModeStore`, `DriftStore`, `VerdictSink`, `LoggerPort`, `GuardLeg`,
   `GuardInput`, `Verdict`, `BandFields`, `TopicGuardConfig`, and the rest.
 
-Node ≥ 22, zero runtime dependencies, ESM + types via `dist/`.
+Node ≥ 22, zero runtime dependencies, CommonJS build (`dist/`) with types included.
