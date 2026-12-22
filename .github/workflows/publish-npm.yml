@@ -1,9 +1,9 @@
-# Manual-only publish of the PUBLIC packages to npmjs.com under the @asguard scope.
+# Manual-only publish of the PUBLIC packages to npmjs.com under the @asguardjs scope.
 #
 # Dormant until the public release:
 # - The package names on main are still @triptip-org/* until the release commit renames
-#   them to @asguard/* — a pre-release dispatch reports 12× "will publish" against names
-#   that cannot be created (the @asguard scope must be claimed first) and publishes nothing.
+#   them to @asguardjs/* — a pre-release dispatch fails at the scope-check guard below.
+#   (The plain @asguard scope was already taken on npmjs; asguardjs is the claimed org.)
 # - Auth is OIDC trusted publishing, not a token: each package's npmjs settings must name
 #   this repository + this workflow file as its Trusted Publisher, and the FIRST publish
 #   of each package is done manually (`npm publish --provenance --access public`) so the
@@ -34,7 +34,7 @@ concurrency:
 
 jobs:
   publish:
-    name: npmjs.com (@asguard scope)
+    name: npmjs.com (@asguardjs scope)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -71,7 +71,7 @@ jobs:
           echo
           first_name=$(node -p "require('./packages/core/package.json').name")
           case "$first_name" in
-            @asguard/*) echo "scope check: names are public (@asguard/*) — OK" ;;
+            @asguardjs/*) echo "scope check: names are public (@asguardjs/*) — OK" ;;
             *) echo "::error::names are still $first_name — run the public-release rename commit first."; exit 1 ;;
           esac
           echo
