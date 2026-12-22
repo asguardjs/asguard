@@ -37,7 +37,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement by opening a GitHub issue at [https://github.com/triptip-org/asguard/issues](https://github.com/triptip-org/asguard/issues), or through the contact address on the [triptip organization profile](https://github.com/triptip-org). All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the community leaders responsible for enforcement — email the address on the [triptip organization profile](https://github.com/triptip-org) or contact `@adidaslevy` directly. Conduct reports do not go through public GitHub issues. All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 
