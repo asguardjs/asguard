@@ -1,0 +1,110 @@
+# Manual-only publish of the PUBLIC packages to npmjs.com under the @asguard scope.
+#
+# Dormant until the public release:
+# - The package names on main are still @triptip-org/* until the release commit renames
+#   them to @asguard/* — a pre-release dispatch reports 12× "will publish" against names
+#   that cannot be created (the @asguard scope must be claimed first) and publishes nothing.
+# - Auth is OIDC trusted publishing, not a token: each package's npmjs settings must name
+#   this repository + this workflow file as its Trusted Publisher, and the FIRST publish
+#   of each package is done manually (`npm publish --provenance --access public`) so the
+#   package exists to attach the trusted-publisher config to. After that, this workflow
+#   needs only `id-token: write` — no npm token exists anywhere in CI.
+# - `--provenance` attests every tarball to triptip-org/asguard + this workflow.
+#
+# Conventions mirror publish-gpr.yml: dispatch only, main-only guard, dry-run default,
+# dependency order, already-published versions skipped, bench excluded.
+
+name: Publish (npmjs)
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run — preflight + tarball listing only, publish nothing"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-npm
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: npmjs.com (@asguard scope)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PUBLISH_ORDER: >-
+        core anchors-generic anchors-travel anchors-hr anchors-account-management
+        storage-pg embeddings-google embeddings-openai decisions-google
+        decisions-openai asguard nestjs
+    steps:
+      - name: Guard — main only
+        run: |
+          if [[ "$GITHUB_REF_NAME" != "main" ]]; then
+            echo "::error::Publishing runs from main only (dispatch picked $GITHUB_REF_NAME)."
+            exit 1
+          fi
+
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          registry-url: "https://registry.npmjs.org"
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+      - name: Preflight — scope, versions, duplicates, tarball contents
+        run: |
+          set -euo pipefail
+          echo "dry_run: ${{ inputs.dry_run }}"
+          echo
+          first_name=$(node -p "require('./packages/core/package.json').name")
+          case "$first_name" in
+            @asguard/*) echo "scope check: names are public (@asguard/*) — OK" ;;
+            *) echo "::error::names are still $first_name — run the public-release rename commit first."; exit 1 ;;
+          esac
+          echo
+          echo "── publish plan ──"
+          for p in $PUBLISH_ORDER; do
+            name=$(node -p "require('./packages/$p/package.json').name")
+            version=$(node -p "require('./packages/$p/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              status="already published (skip)"
+            else
+              status="will publish"
+            fi
+            printf "  %-46s %s\n" "$name@$version" "$status"
+          done
+          echo
+          echo "── tarball contents (files arrays) ──"
+          for p in $PUBLISH_ORDER; do
+            name=$(node -p "require('./packages/$p/package.json').name")
+            echo "▸ $p"
+            npm pack --dry-run --workspace "$name" 2>&1 | grep -E "^npm notice.*(dist/|smoke|Tarball|filename)" || true
+          done
+
+      - name: Publish
+        if: ${{ inputs.dry_run == false }}
+        run: |
+          set -euo pipefail
+          for p in $PUBLISH_ORDER; do
+            name=$(node -p "require('./packages/$p/package.json').name")
+            version=$(node -p "require('./packages/$p/package.json').version")
+            if npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "::notice::skip $name@$version — already on npmjs"
+              continue
+            fi
+            echo "publishing $name@$version …"
+            npm publish --provenance --access public --workspace "$name"
+          done
