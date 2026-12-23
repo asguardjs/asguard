@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-anchors-hr",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "HR-domain asguard anchor pack — time off, benefits, payroll, onboarding (a small format-proving starter)",
   "keywords": [
     "guardrails",
@@ -41,7 +41,7 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
-    "@asguardjs/asguard-core": "^0.2.0"
+    "@asguardjs/asguard-core": "^0.2.2"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
