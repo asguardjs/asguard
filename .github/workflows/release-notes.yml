@@ -54,11 +54,15 @@ jobs:
           # Literal prefix match on the Keep-a-Changelog heading (index(), not a regex:
           # the version's dots must not become pattern wildcards, and the date separator
           # after `]` varies — both `-` and `—` are already in the file).
+          # The section ends at the next `## ` heading OR the link-reference footer at
+          # EOF (`[0.1.0]: https://...`). The terminator is tested BEFORE the start
+          # match so a duplicated `## [<version>]` heading terminates instead of
+          # concatenating the two bodies.
           # Leading and trailing blank lines are trimmed so the body starts and ends clean.
           awk -v ver="$VERSION" '
-            index($0, "## [" ver "]") == 1 { want = 1; next }
-            want && /^## / { exit }
-            want           { lines[++n] = $0 }
+            want && (/^## / || /^\[[^\]]*\]: /) { exit }
+            index($0, "## [" ver "]") == 1      { want = 1; next }
+            want                                { lines[++n] = $0 }
             END {
               while (n > 0 && lines[n] ~ /^[ \t]*$/) n--;
               for (i = 1; i <= n && lines[i] ~ /^[ \t]*$/; i++);
@@ -75,6 +79,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          VERSION: ${{ env.version }}
         run: |
           set -euo pipefail
           # Explicit fetch + --verify-tag: gh must find the owner's tag locally and fail
