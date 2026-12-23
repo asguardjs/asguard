@@ -184,7 +184,7 @@ npm test            # all suites
 ```
 
 CI: `ci-pr` verifies every pull request; `ci-main` verifies every push to
-`main` (Node 22 and 24).
+`main` (Node 24 and 26).
 
 ## Benchmark
 

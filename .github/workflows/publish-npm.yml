@@ -75,9 +75,11 @@ jobs:
 
       - uses: actions/checkout@v5
 
+      # Node 26 (its bundled npm >= 11.5.1 is what OIDC trusted publishing requires;
+      # Node 22's bundled npm 10.x signs provenance but cannot authenticate an OIDC publish)
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 26
           cache: npm
           registry-url: "https://registry.npmjs.org"
 
