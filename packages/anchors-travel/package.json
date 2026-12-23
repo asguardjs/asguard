@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-anchors-travel",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Travel-domain asguard anchor pack — flights, hotels, day planning, landmarks, billing and account status",
   "keywords": [
     "guardrails",

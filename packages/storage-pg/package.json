@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-storage-pg",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Postgres/pgvector storage plugin for asguard — maps node-postgres onto asguard-core's storage ports",
   "keywords": [
     "guardrails",

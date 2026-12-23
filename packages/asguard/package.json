@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "asguard's simple front door — one call to arm the cascade (Gemini in, verdicts out)",
   "keywords": [
     "guardrails",

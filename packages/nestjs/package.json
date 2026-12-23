@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-nestjs",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "NestJS module for asguard — forRoot/forRootAsync arms the cascade at init, TopicGuardService is the injectable one-call-per-turn surface",
   "keywords": [
     "guardrails",
