@@ -18,7 +18,8 @@
 # Version bumps: once a real publish actually lands something (dry_run=false, bump !=
 # none, ≥ 1 tarball published), a second `bump` job bumps every workspace to the next
 # version, re-points the sibling @asguardjs/* ranges at the bumped versions (a caret
-# range left behind would semver-exclude a minor/major sibling), and opens a
+# range left behind would semver-exclude a minor/major sibling), syncs the test-pinned
+# version surfaces (nestjs src/version.ts + the anchor-pack stamps), and opens a
 # `publish-bumps/<run_id>` PR so main keeps matching npmjs. The PR
 # rides the GIT_REPO_AUTH_TOKEN PAT (org default: GITHUB_TOKEN may not create PRs);
 # only the branch push uses GITHUB_TOKEN. Not merging is survivable — the next publish
@@ -221,6 +222,39 @@ jobs:
               }
             }
             if (touched) fs.writeFileSync(f, JSON.stringify(pkg, null, 2) + '\n');
+          }
+          // Version surfaces the tests pin against the manifests (openapi.test.ts,
+          // pack.test.ts): nestjs exports its version from source — plain tsc, nothing
+          // reads the manifest at build time — and each anchor pack stamps it inside the
+          // pack object. Sync them here or the bumps PR lands with a red suite
+          // ("expected '0.2.0' to be '0.2.1'"). Every swap is count-checked: a pattern
+          // that stops matching exactly once aborts the bump loudly, before the commit.
+          const swap = (file, re, build, what) => {
+            const src = fs.readFileSync(file, 'utf8');
+            const hits = src.match(re); // re is /g, so hits.length is the occurrence count
+            if (!hits || hits.length !== 1) {
+              throw new Error(`version surface ${what}: expected exactly 1 match in ${file}, found ${hits ? hits.length : 0} — bump aborted, no lockfile sync`);
+            }
+            fs.writeFileSync(file, src.replace(re, build));
+            return what;
+          };
+          const surfaces = [];
+          for (const d of dirs) {
+            const pkg = read(`packages/${d}/package.json`);
+            const v = version[pkg.name];
+            if (fs.existsSync(`packages/${d}/src/version.ts`)) {
+              surfaces.push(swap(`packages/${d}/src/version.ts`,
+                /export const (ASGUARD_\w+_VERSION) = "[^"]*";/g,
+                (_m, name) => `export const ${name} = "${v}";`, pkg.name));
+            }
+            if (d.startsWith('anchors-')) {
+              surfaces.push(swap(`packages/${d}/src/index.ts`,
+                /^  version: "[^"]*",$/gm, () => `  version: "${v}",`, pkg.name));
+            }
+          }
+          console.log(`version surfaces synced: ${surfaces.length} — ${surfaces.join(', ')}`);
+          if (surfaces.length !== 5) {
+            throw new Error(`expected 5 version surfaces (a src/version.ts + 4 anchor packs), synced ${surfaces.length} — bump aborted, no lockfile sync`);
           }
           NODE
           npm install --package-lock-only
