@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-anchors-generic",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "The standalone-usable asguard starter anchor pack — universal-in social, benign small talk, and the universal-out perimeter",
   "keywords": [
     "guardrails",
