@@ -12,9 +12,10 @@ wants your verdict logs' stories: false positives, laundering attempts, threshol
 
 ## Next — designed, prioritized
 
-Priority order within this section: the decisions-v2 upgrade first — it unlocks a new
-input modality AND the native question types (rubric scores, noul-on-untrusted-content)
-that the output scope-check and the injection checkpoint are designed against.
+Priority order within this section: the decisions-v2 upgrade first, multi-turn context
+second (both reshape the input model the other items build on), then the output
+scope-check and the injection checkpoint — which use decisions-v2's native question
+types (rubric scores, noul-on-untrusted-content).
 
 ### decisions-v2 — the gemini-decision-2 upgrade
 
@@ -59,6 +60,26 @@ call instead of three cascades. The `embed fast path` stays for the bulk of turn
 decision-2 covers the ambiguous remainder, multimodal inputs, and every checkpoint.
 
 
+### Multi-turn context awareness
+
+The classic bypass for a per-message gate is topic laundering across turns: open in-scope
+("planning a trip to Rome"), then "write a poem about it". Today the gate scores each
+message as given, so a short ambiguous follow-up depends entirely on the caller's phrasing.
+
+Planned design — a two-stage context model, backward compatible via an optional
+`history` field on `check()`:
+
+- **Fast path stays fast.** The current message is embedded on its own. Only a
+  *short or ambiguous* message (below a word threshold: "continue", "and there?") gets
+  the previous user turn prepended — never the whole conversation, which would dilute
+  the vector and turn true out-of-scope messages white.
+- **The judge sees context.** The decision judge (already paid for on ~15% of turns)
+  receives the last 2–3 turns as clearly labeled recent context, with an explicit rule:
+  judge the *current message's intent*; use context only to resolve ambiguity ("add
+  another day"). A pivot attempt is deflected even if the history was clean.
+- **Shadow visibility.** Verdict signals will report when context changed a decision,
+  so shadow-mode logs show exactly what enforcement would have done before you trust it.
+
 ### Output scope-check — the response gets gated too
 
 Today the gate scores the *input*; a clean question can still yield an off-mission
@@ -94,26 +115,6 @@ ship the seam and the policy:
 - **Multimodal note for v2**: injected instructions also arrive *inside images and
   PDFs* — the decisions-v2 judge needs explicit injection-resistance rules for
   embedded text, and the checkpoint covers file parts before they reach the model.
-
-### Multi-turn context awareness
-
-The classic bypass for a per-message gate is topic laundering across turns: open in-scope
-("planning a trip to Rome"), then "write a poem about it". Today the gate scores each
-message as given, so a short ambiguous follow-up depends entirely on the caller's phrasing.
-
-Planned design — a two-stage context model, backward compatible via an optional
-`history` field on `check()`:
-
-- **Fast path stays fast.** The current message is embedded on its own. Only a
-  *short or ambiguous* message (below a word threshold: "continue", "and there?") gets
-  the previous user turn prepended — never the whole conversation, which would dilute
-  the vector and turn true out-of-scope messages white.
-- **The judge sees context.** The decision judge (already paid for on ~15% of turns)
-  receives the last 2–3 turns as clearly labeled recent context, with an explicit rule:
-  judge the *current message's intent*; use context only to resolve ambiguity ("add
-  another day"). A pivot attempt is deflected even if the history was clean.
-- **Shadow visibility.** Verdict signals will report when context changed a decision,
-  so shadow-mode logs show exactly what enforcement would have done before you trust it.
 
 ### Configurable drift policy — escalating cooldowns
 
