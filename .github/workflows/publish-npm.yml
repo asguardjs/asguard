@@ -14,6 +14,15 @@
 #
 # Conventions inherited from the retired publish-gpr.yml: dispatch only, main-only guard,
 # dry-run default, dependency order, already-published versions skipped, bench excluded.
+#
+# Version bumps: once a real publish actually lands something (dry_run=false, bump !=
+# none, ≥ 1 tarball published), a second `bump` job bumps every workspace to the next
+# version and opens a `publish-bumps/<run_id>` PR so main keeps matching npmjs. The PR
+# rides the GIT_REPO_AUTH_TOKEN PAT (org default: GITHUB_TOKEN may not create PRs);
+# only the branch push uses GITHUB_TOKEN. Not merging is survivable — the next publish
+# skips what's already on npmjs and re-bumps from the same versions — but merge anyway.
+# Permissions are per-job on purpose: `publish` runs npm lifecycle scripts, so it stays
+# read-only + id-token, and only `bump` gets contents: write (branch push, nothing else).
 
 name: Publish (npmjs)
 
@@ -24,6 +33,15 @@ on:
         description: "Dry run — preflight + tarball listing only, publish nothing"
         type: boolean
         default: true
+      bump:
+        description: "After a real publish: bump every workspace + open a bumps PR to main"
+        type: choice
+        default: patch
+        options:
+          - patch
+          - minor
+          - major
+          - none
 
 permissions:
   contents: read
@@ -38,6 +56,8 @@ jobs:
     name: npmjs.com (@asguardjs scope)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      published_any: ${{ steps.publish.outputs.published_any }}
     env:
       PUBLISH_ORDER: >-
         core anchors-generic anchors-travel anchors-hr anchors-account-management
@@ -103,9 +123,11 @@ jobs:
           done
 
       - name: Publish
+        id: publish
         if: ${{ inputs.dry_run == false }}
         run: |
           set -euo pipefail
+          published_any=false
           for p in $PUBLISH_ORDER; do
             name=$(node -p "require('./packages/$p/package.json').name")
             version=$(node -p "require('./packages/$p/package.json').version")
@@ -115,4 +137,100 @@ jobs:
             fi
             echo "publishing $name@$version …"
             npm publish --provenance --access public --workspace "$name"
+            published_any=true
           done
+          echo "published_any=$published_any" >> "$GITHUB_OUTPUT"
+
+  # Bumps every workspace to the next version after a successful real publish and opens
+  # the bumps PR. Skipped outright if the publish job failed (default `needs` behavior),
+  # and a no-op that still reports why when nothing was published / bump=none / dry run.
+  bump:
+    name: Version bumps PR
+    needs: publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Gate — is there anything to bump?
+        id: gate
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          BUMP: ${{ inputs.bump }}
+          PUBLISHED_ANY: ${{ needs.publish.outputs.published_any }}
+        run: |
+          set -euo pipefail
+          if [[ "$DRY_RUN" == "true" ]]; then
+            echo "nothing to bump — dry run published nothing (bump=$BUMP)"
+            echo "bump_it=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$BUMP" == "none" ]]; then
+            echo "nothing to bump — bump=none (published_any=$PUBLISHED_ANY)"
+            echo "bump_it=false" >> "$GITHUB_OUTPUT"
+          elif [[ "$PUBLISHED_ANY" != "true" ]]; then
+            echo "nothing to bump — every version is already on npmjs (bump=$BUMP)"
+            echo "bump_it=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "publish landed; bumping every workspace by $BUMP"
+            echo "bump_it=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Bump every workspace + sync the lockfile
+        if: ${{ steps.gate.outputs.bump_it == 'true' }}
+        env:
+          BUMP: ${{ inputs.bump }}
+        run: |
+          set -euo pipefail
+          case "$BUMP" in
+            patch|minor|major) ;;
+            *) echo "::error::unsupported bump '$BUMP'"; exit 1 ;;
+          esac
+          # --workspaces covers packages/* — the 12 published packages plus the private,
+          # never-published bench (kept in lockstep so its caret ranges stay truthful).
+          # The root package has no version field, so it is not touched.
+          npm version "$BUMP" --workspaces --no-git-tag-version
+          npm install --package-lock-only
+          echo "── bumps ──"
+          git diff --stat
+
+      - name: Commit + push publish-bumps/<run_id>
+        if: ${{ steps.gate.outputs.bump_it == 'true' }}
+        env:
+          BRANCH: publish-bumps/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
+            echo "::notice::$BRANCH already exists (re-run of run ${GITHUB_RUN_ID}?) — leaving it and its PR alone."
+            exit 0
+          fi
+          # Plain git, unsigned on the branch — the squash-merge onto main is what gets
+          # signed, by GitHub's web merge.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -m "chore(publish): version bumps (run ${GITHUB_RUN_ID})" \
+            -m "Bumps every workspace to the next version after a successful npmjs publish (run ${GITHUB_RUN_ID}). Merge so main matches the registry — the publish workflow skips already-published versions, so an unmerged bumps PR just means the next publish re-bumps from these versions."
+          # Branch push rides GITHUB_TOKEN (contents: write on this job only). The PR
+          # below rides the PAT instead, since GITHUB_TOKEN may not create PRs here.
+          git push origin "$BRANCH"
+
+      # gh fails here (org policy flip, PAT scope/rotation) must not turn a successful
+      # publish red — warn loudly with the manual recipe and exit 0.
+      - name: Open the version-bumps PR
+        if: ${{ steps.gate.outputs.bump_it == 'true' }}
+        env:
+          GH_TOKEN: ${{ secrets.GIT_REPO_AUTH_TOKEN }}
+          BRANCH: publish-bumps/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          title="chore(publish): version bumps (run ${GITHUB_RUN_ID})"
+          body="Version bumps applied by the publish workflow so main matches what npmjs now has. Merge to keep main in sync; skipping it means the next publish re-bumps from these versions."
+          if gh pr create --base main --head "$BRANCH" --title "$title" --body "$body"; then
+            echo "bumps PR is up: merge it to put main back in sync with npmjs."
+          else
+            echo "::warning::The publish SUCCEEDED, but the bumps PR could not be created (gh failed — org policy or PAT scope)."
+            echo "::warning::Finish by hand: git fetch origin && git checkout $BRANCH, then open a PR into main titled \"$title\"."
+            exit 0
+          fi
