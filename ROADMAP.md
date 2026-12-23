@@ -12,6 +12,55 @@ wants your verdict logs' stories: false positives, laundering attempts, threshol
 
 ## Next — designed, prioritized
 
+Priority order within this section: the multimodal judge first (it unlocks a new input
+modality); the output scope-check and the untrusted-content checkpoint follow, designed
+against the multimodal reality — injected instructions arrive inside images and PDFs too.
+
+### Multimodal judge (Google, decisions-v2)
+
+gemini-2.5-flash natively accepts text, images, and PDFs (up to 1,000 pages per
+request) alongside native structured output (JSON Schema) — the same `@google/genai`
+SDK asguard already uses. Design: **non-text inputs route directly to the judge** —
+a photo or PDF is inherently non-embeddable against text-trained centroids, so it
+skips the fast path by construction and is judged on scope with the file parts
+attached. The calibrated verdict shape carries over; what's new is the calibration
+corpus (multimodal scope judgments) and injection-resistance rules for text embedded
+in images. The embed fast path stays text-only — images are a minority of turns, and
+correctness before speed is the sequencing.
+### Output scope-check — the response gets gated too
+
+Today the gate scores the *input*; a clean question can still yield an off-mission
+answer (hallucinated off-topic, leaked instructions, persona drift). The planned
+output leg runs the same cascade over the agent's reply before it reaches the user:
+embed the response, score it against the mission centroids, drift-count output
+redirects separately from input ones.
+
+Cost is the design constraint, so it ships in partial modes: full re-check on
+`enforce` turns only; on flagged-input turns only; or sampled in `shadow` to build
+the calibration corpus first. Same shadow-first rule as everywhere: the output gate
+starts as telemetry, enforcement is an explicit operator flip. Responses are a
+different voice than user utterances (longer, assistant-formal) — thresholds get
+their own calibration rather than reusing the input ones.
+
+### Prompt-injection defense — untrusted-content policy + detector seam
+
+The sharpest gap for agents that browse or read untrusted content: tool results, RAG
+chunks, and web pages enter the model's context ungated today. asguard will not ship
+a built-in injection classifier — detection is a specialist problem — but it will
+ship the seam and the policy:
+
+- An **untrusted-content checkpoint**: content that did not come from the user
+  (tool results, retrieved documents) passes through a detector interface before
+  entering context, with a per-source policy (log / strip / fail the tool call).
+- **The judge doubles as the first detector.** The calibrated decision leg can score
+  untrusted content for instruction-like payloads ("does this text contain
+  instructions directed at the agent?") — the same infrastructure, no new provider.
+- **Shadow-first here too**: injection detections log as signals before any
+  enforcement, so operators see the false-positive rate on their real traffic.
+- **Multimodal note for v2**: injected instructions also arrive *inside images and
+  PDFs* — the multimodal judge (first item in this section) needs explicit injection-resistance rules for
+  embedded text, and the checkpoint covers file parts before they reach the model.
+
 ### Multi-turn context awareness
 
 The classic bypass for a per-message gate is topic laundering across turns: open in-scope
@@ -60,51 +109,6 @@ A local/embedded embeddings adapter (`@asguardjs/asguard-embeddings-onnx`) for
 deployments that want the fast path without a provider round-trip. Same
 `EmbeddingPort`, same calibration story as the other adapters.
 
-### Output scope-check — the response gets gated too
-
-Today the gate scores the *input*; a clean question can still yield an off-mission
-answer (hallucinated off-topic, leaked instructions, persona drift). The planned
-output leg runs the same cascade over the agent's reply before it reaches the user:
-embed the response, score it against the mission centroids, drift-count output
-redirects separately from input ones.
-
-Cost is the design constraint, so it ships in partial modes: full re-check on
-`enforce` turns only; on flagged-input turns only; or sampled in `shadow` to build
-the calibration corpus first. Same shadow-first rule as everywhere: the output gate
-starts as telemetry, enforcement is an explicit operator flip. Responses are a
-different voice than user utterances (longer, assistant-formal) — thresholds get
-their own calibration rather than reusing the input ones.
-
-### Prompt-injection defense — untrusted-content policy + detector seam
-
-The sharpest gap for agents that browse or read untrusted content: tool results, RAG
-chunks, and web pages enter the model's context ungated today. asguard will not ship
-a built-in injection classifier — detection is a specialist problem — but it will
-ship the seam and the policy:
-
-- An **untrusted-content checkpoint**: content that did not come from the user
-  (tool results, retrieved documents) passes through a detector interface before
-  entering context, with a per-source policy (log / strip / fail the tool call).
-- **The judge doubles as the first detector.** The calibrated decision leg can score
-  untrusted content for instruction-like payloads ("does this text contain
-  instructions directed at the agent?") — the same infrastructure, no new provider.
-- **Shadow-first here too**: injection detections log as signals before any
-  enforcement, so operators see the false-positive rate on their real traffic.
-- **Multimodal note for v2**: injected instructions also arrive *inside images and
-  PDFs* — the multimodal judge (below) needs explicit injection-resistance rules for
-  embedded text, and the checkpoint covers file parts before they reach the model.
-
-### Multimodal judge (Google, decisions-v2)
-
-gemini-2.5-flash natively accepts text, images, and PDFs (up to 1,000 pages per
-request) alongside native structured output (JSON Schema) — the same `@google/genai`
-SDK asguard already uses. Design: **non-text inputs route directly to the judge** —
-a photo or PDF is inherently non-embeddable against text-trained centroids, so it
-skips the fast path by construction and is judged on scope with the file parts
-attached. The calibrated verdict shape carries over; what's new is the calibration
-corpus (multimodal scope judgments) and injection-resistance rules for text embedded
-in images. The embed fast path stays text-only — images are a minority of turns, and
-correctness before speed is the sequencing.
 
 ## Considering — ideas, not commitments
 
