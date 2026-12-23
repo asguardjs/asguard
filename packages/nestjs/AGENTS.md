@@ -4,11 +4,12 @@
 
 - `AsguardModule.forRoot(options)` — wires the umbrella into a Nest app;
   `TopicGuardService` is the injected check surface.
-- Admin API controllers: `GuardAdminController`, `AnchorAdminController` (plus
-  drift/mode surfaces via the `ASGUARD_ADMIN` / `ASGUARD_OPTIONS` /
-  `ASGUARD_WIRING` injection tokens); DTOs in `admin-dto`.
+- Admin API controllers, four: `GuardAdminController`, `AnchorAdminController`,
+  the drift/mode surfaces (via the `ASGUARD_ADMIN` / `ASGUARD_OPTIONS` /
+  `ASGUARD_WIRING` injection tokens), and `ObservabilityAdminController`
+  (pg-ledger reads). DTOs in `admin-dto`.
 - `buildAsguardOpenAPIDocument` — one tag per controller (`modes` / `anchors` /
-  `drift`); public surface changes update it in the same PR.
+  `drift` / `observability`); public surface changes update it in the same PR.
 
 ## Traps
 

@@ -1,7 +1,8 @@
 # @asguardjs/asguard-anchors-generic — Starter anchors: universal-in social + universal-out perimeter.
 
 A data package: it ships one `anchorPack: AsguardAnchorPack` and nothing else —
-no code, no dependencies. Consumers load it through the umbrella's `packs:`
+no code, one type-only dependency (core's `AsguardAnchorPack` interface).
+Consumers load it through the umbrella's `packs:`
 option; `composeAnchors` (core) merges and validates it.
 
 ## The pack contract (enforced by `composeAnchors`)

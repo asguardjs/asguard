@@ -1,7 +1,8 @@
 # @asguardjs/asguard-anchors-travel — Travel-domain anchors: flights, hotels, day planning, billing.
 
 A data package: it ships one `anchorPack: AsguardAnchorPack` and nothing else —
-no code, no dependencies. Consumers load it through the umbrella's `packs:`
+no code, one type-only dependency (core's `AsguardAnchorPack` interface).
+Consumers load it through the umbrella's `packs:`
 option; `composeAnchors` (core) merges and validates it.
 
 ## The pack contract (enforced by `composeAnchors`)
@@ -18,7 +19,9 @@ option; `composeAnchors` (core) merges and validates it.
 ```
 
 `in` = on-mission (flights, hotels, day planning, billing), `benign` = social
-noise, `out` = the deflect perimeter. This is the largest pack and the reference
+noise. **In-only by design** — the single no-out compose warning is expected
+and pinned in this pack's test; `out` coverage comes from a generic pack or
+the consumer's own anchors. This is the largest domain pack and the reference
 for domain packs — new utterances belong in an existing cluster unless the
 domain itself is new.
 

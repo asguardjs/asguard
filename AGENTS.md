@@ -49,8 +49,8 @@ ASGUARD_PG_NOEXT_URL='postgres://postgres:asguard@localhost:5433/postgres' npm t
 
 Without those URLs the pg suites skip loudly — they still pass, but confirm the
 skip count before believing a green run covered them, and do not bypass `npm
-test` with a bare `npx vitest run`: one package requires non-parallel file
-execution that only the battery's orchestration provides.
+test` with a bare `npx vitest run`: storage-pg's vitest config requires
+non-parallel file execution, which a root-level bare run bypasses.
 
 Engines floor is Node ≥ 22; CI tests Node 24 and 26.
 
@@ -90,8 +90,7 @@ Engines floor is Node ≥ 22; CI tests Node 24 and 26.
 
 `.github/workflows/publish-npm.yml` publishes `@asguardjs/*` to npmjs.com via
 OIDC trusted publishing on Node 26, and owns the post-publish version bumps.
-`release-notes.yml` cuts the GitHub Release from `CHANGELOG.md` when a `v*` tag
-lands. The old GitHub Packages loop is retired; GPR serves nothing newer than
+The old GitHub Packages loop is retired; GPR serves nothing newer than
 0.1.x — treat it as history, not a registry.
 
 ## Where to look

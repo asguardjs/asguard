@@ -18,7 +18,8 @@
   package README + wiki page must move with it (PR checklist item).
 - The umbrella may depend on adapters; the transitive set is the install
   surface — check `package.json` before assuming a provider ships in.
-- Keys are options (`apiKey`), never `process.env` reads in library code.
+- Keys are options (`apiKey`), never `process.env` reads in library code — the
+  shipped `asguard-playground` bin is a CLI, and its env reads are deliberate.
 
 ## Tests
 
