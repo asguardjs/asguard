@@ -11,8 +11,8 @@
 [![core dependencies](https://img.shields.io/badge/core%20dependencies-0-brightgreen)](packages/core)
 
 **Documentation:** the per-package guides and the architecture walkthrough live in the
-[wiki](https://github.com/asguardjs/asguard/wiki/Home); [CHANGELOG.md](CHANGELOG.md)
-records what changed.
+[wiki](https://github.com/asguardjs/asguard/wiki/Home); [ROADMAP.md](ROADMAP.md) is the
+direction; [CHANGELOG.md](CHANGELOG.md) records what changed.
 
 **Purpose-scoping guardrails for LLM agents.** asguard decides whether a user
 request is within your agent's product mission — travel planner, insurance
