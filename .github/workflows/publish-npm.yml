@@ -17,7 +17,9 @@
 #
 # Version bumps: once a real publish actually lands something (dry_run=false, bump !=
 # none, ≥ 1 tarball published), a second `bump` job bumps every workspace to the next
-# version and opens a `publish-bumps/<run_id>` PR so main keeps matching npmjs. The PR
+# version, re-points the sibling @asguardjs/* ranges at the bumped versions (a caret
+# range left behind would semver-exclude a minor/major sibling), and opens a
+# `publish-bumps/<run_id>` PR so main keeps matching npmjs. The PR
 # rides the GIT_REPO_AUTH_TOKEN PAT (org default: GITHUB_TOKEN may not create PRs);
 # only the branch push uses GITHUB_TOKEN. Not merging is survivable — the next publish
 # skips what's already on npmjs and re-bumps from the same versions — but merge anyway.
@@ -187,9 +189,40 @@ jobs:
             *) echo "::error::unsupported bump '$BUMP'"; exit 1 ;;
           esac
           # --workspaces covers packages/* — the 12 published packages plus the private,
-          # never-published bench (kept in lockstep so its caret ranges stay truthful).
-          # The root package has no version field, so it is not touched.
-          npm version "$BUMP" --workspaces --no-git-tag-version
+          # never-published bench, which gets the same increment (lockstep means the same
+          # bump, not equal versions: bench sits at 0.1.0). The root package has no
+          # version field, so it is not touched. --no-workspaces-update stops npm from
+          # reifying — a full install here would run dependency lifecycle scripts inside
+          # the one contents:write job we have — so the lockfile sync below is what
+          # actually carries the new versions into package-lock.json.
+          npm version "$BUMP" --workspaces --no-git-tag-version --no-workspaces-update
+          # npm version rewrites version fields only. Sibling ranges would stay ^0.2.0,
+          # which semver-excludes a 0.3.0/1.0.0 sibling — the PR would publish manifests
+          # that exclude what it just published. Re-point every @asguardjs/* range in the
+          # published packages at the TARGET package's new version, read from the map
+          # (not this package's version — bench is 0.1.0 and unpublished).
+          node <<'NODE'
+          const fs = require('fs');
+          const read = f => JSON.parse(fs.readFileSync(f, 'utf8'));
+          const dirs = fs.readdirSync('packages').filter(d => fs.existsSync(`packages/${d}/package.json`));
+          const version = {};
+          for (const d of dirs) { const p = read(`packages/${d}/package.json`); version[p.name] = p.version; }
+          for (const d of dirs) {
+            const f = `packages/${d}/package.json`;
+            const pkg = read(f);
+            if (pkg.private) continue; // bench: never published, its caret ranges stay as-is
+            let touched = false;
+            for (const section of ['dependencies', 'peerDependencies', 'optionalDependencies', 'devDependencies']) {
+              for (const name of Object.keys(pkg[section] || {})) {
+                if (name.startsWith('@asguardjs/') && version[name]) {
+                  pkg[section][name] = `^${version[name]}`;
+                  touched = true;
+                }
+              }
+            }
+            if (touched) fs.writeFileSync(f, JSON.stringify(pkg, null, 2) + '\n');
+          }
+          NODE
           npm install --package-lock-only
           echo "── bumps ──"
           git diff --stat
@@ -202,6 +235,9 @@ jobs:
           set -euo pipefail
           if git ls-remote --exit-code --heads origin "$BRANCH" >/dev/null 2>&1; then
             echo "::notice::$BRANCH already exists (re-run of run ${GITHUB_RUN_ID}?) — leaving it and its PR alone."
+            # This guard only covers re-run collisions on the push. Two separate
+            # dispatches can't both get here: the second publishes nothing, so its
+            # published_any stays false and the gate exits before this step.
             exit 0
           fi
           # Plain git, unsigned on the branch — the squash-merge onto main is what gets
@@ -230,7 +266,7 @@ jobs:
           if gh pr create --base main --head "$BRANCH" --title "$title" --body "$body"; then
             echo "bumps PR is up: merge it to put main back in sync with npmjs."
           else
-            echo "::warning::The publish SUCCEEDED, but the bumps PR could not be created (gh failed — org policy or PAT scope)."
+            echo "::warning::The publish SUCCEEDED, but the bumps PR could not be created or already exists (gh failed — org policy or PAT scope)."
             echo "::warning::Finish by hand: git fetch origin && git checkout $BRANCH, then open a PR into main titled \"$title\"."
             exit 0
           fi
