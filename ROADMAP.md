@@ -12,21 +12,53 @@ wants your verdict logs' stories: false positives, laundering attempts, threshol
 
 ## Next — designed, prioritized
 
-Priority order within this section: the multimodal judge first (it unlocks a new input
-modality); the output scope-check and the untrusted-content checkpoint follow, designed
-against the multimodal reality — injected instructions arrive inside images and PDFs too.
+Priority order within this section: the decisions-v2 upgrade first — it unlocks a new
+input modality AND the native question types (rubric scores, noul-on-untrusted-content)
+that the output scope-check and the injection checkpoint are designed against.
 
-### Multimodal judge (Google, decisions-v2)
+### decisions-v2 — the gemini-decision-2 upgrade
 
-gemini-2.5-flash natively accepts text, images, and PDFs (up to 1,000 pages per
-request) alongside native structured output (JSON Schema) — the same `@google/genai`
-SDK asguard already uses. Design: **non-text inputs route directly to the judge** —
-a photo or PDF is inherently non-embeddable against text-trained centroids, so it
-skips the fast path by construction and is judged on scope with the file parts
-attached. The calibrated verdict shape carries over; what's new is the calibration
-corpus (multimodal scope judgments) and injection-resistance rules for text embedded
-in images. The embed fast path stays text-only — images are a minority of turns, and
-correctness before speed is the sequencing.
+gemini-decision-2 is Google's dedicated decision model (Decisions API, December 2026):
+a calibrated judge that scores typed questions in a single prefill pass — zero output
+tokens, ~120–170 ms, $0.10 per 1M input tokens — and it is **natively multimodal**:
+text, images, audio, video, and PDFs (256K-token context) via the same
+`@google/genai` SDK asguard already uses (`ai.decisions.create`, v1beta).
+
+The decisions-google adapter upgrades from gemini-decision-1 to decision-2 as the v2
+line, and this upgrade unlocks three roadmap items at once:
+
+1. **Multimodal judging natively.** Photos and PDFs route to the judge with the file
+   parts attached — no generic-judge workaround. The calibrated verdict shape carries
+   over; the calibration corpus extends to multimodal scope judgments ("is this
+   uploaded photo within the travel-planning mission?").
+2. **The output scope-check becomes a native rubric question.** decision-2 adds a
+   `score` question type (2–255 ordered rubric levels, expected score, spread-aware
+   confidence) — "score this response against the mission" is a first-class API call,
+   not a prompt-engineering exercise.
+3. **The injection checkpoint becomes a native `noul` question on untrusted content**
+   ("does this text contain instructions directed at the agent?") — including text
+   embedded in images and PDFs, judged in the same multimodal call.
+
+**The real work is the calibration migration.** decision-2's `noul` spans the full
+0–1 range; decision-1 clamped it (0.01–0.99). The shipped `tauPass`/`tauBlock`
+thresholds were fitted on the decision-1 distribution and do not transfer. The
+migration runs exactly the way this architecture was designed to evolve: ship the
+decision-2 adapter in `shadow`, let it score live traffic beside the decision-1
+gate, re-fit the thresholds from the paired verdicts, then flip. Google publishes a
+calibration migration checklist for the model swap; the paired-verdict re-fit is
+our side of it.
+
+**Coexistence:** gemini-decision-1 stays supported during the migration — the two
+adapters ship side by side with distinct calibration profiles, so consumers migrate
+when their shadow data says they're ready.
+
+**One API call, several verdicts.** decision-2 answers up to 1,000 closed questions
+on one shared input: the input gate, the injection checkpoint on attached untrusted
+content, and the output rubric become questions on the same request — one 120 ms
+call instead of three cascades. The `embed fast path` stays for the bulk of turns;
+decision-2 covers the ambiguous remainder, multimodal inputs, and every checkpoint.
+
+
 ### Output scope-check — the response gets gated too
 
 Today the gate scores the *input*; a clean question can still yield an off-mission
@@ -52,13 +84,15 @@ ship the seam and the policy:
 - An **untrusted-content checkpoint**: content that did not come from the user
   (tool results, retrieved documents) passes through a detector interface before
   entering context, with a per-source policy (log / strip / fail the tool call).
-- **The judge doubles as the first detector.** The calibrated decision leg can score
-  untrusted content for instruction-like payloads ("does this text contain
-  instructions directed at the agent?") — the same infrastructure, no new provider.
+- **The judge doubles as the first detector.** The decisions-v2 `noul` question scores
+  untrusted content — including text embedded in images and PDFs — for
+  instruction-like payloads in the same multimodal call that judges the turn
+  ("does this text contain instructions directed at the agent?"). Same infrastructure,
+  no new provider, no separate model.
 - **Shadow-first here too**: injection detections log as signals before any
   enforcement, so operators see the false-positive rate on their real traffic.
 - **Multimodal note for v2**: injected instructions also arrive *inside images and
-  PDFs* — the multimodal judge (first item in this section) needs explicit injection-resistance rules for
+  PDFs* — the decisions-v2 judge needs explicit injection-resistance rules for
   embedded text, and the checkpoint covers file parts before they reach the model.
 
 ### Multi-turn context awareness
