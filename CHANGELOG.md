@@ -4,6 +4,11 @@ All notable changes to the asguard packages are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the packages
 version together (Monorepo-wide versions, semver).
 
+## [0.2.1] - 2026-12-23
+
+No functional changes — this release validates the npm trusted-publisher
+configuration from GitHub Actions (OIDC). 0.2.0 remains the public debut.
+
 ## [0.2.0] — 2026-12-22
 
 First public release. The packages move from GitHub Packages — `@triptip-org/asguard-*`,
