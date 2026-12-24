@@ -170,6 +170,10 @@ describe("route parameters", () => {
       type: "string",
       enum: ["text", "image", "pdf", "audio", "video"],
     });
+    // the session filter rides through as the string it is — a chat session id, not an integer
+    expect(schemaOf("/internal/guard/observability/verdicts", "get", "sessionId")).toMatchObject({
+      type: "string",
+    });
     const parameters = doc.paths["/internal/guard/anchors/near"]?.get?.parameters as
       | Array<{ description?: string }>
       | undefined;
