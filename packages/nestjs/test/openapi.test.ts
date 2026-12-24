@@ -137,7 +137,11 @@ describe("route parameters", () => {
       ],
       ["/internal/guard/anchors/{id}", "delete", [["id", "path", true]]],
       ["/internal/guard/drift/{identityKey}", "delete", [["identityKey", "path", true]]],
-      ["/internal/guard/observability/verdicts", "get", [["limit", "query", false]]],
+      [
+        "/internal/guard/observability/verdicts",
+        "get",
+        [["limit", "query", false], ["sessionId", "query", false]],
+      ],
       ["/internal/guard/observability/verdicts/{id}", "get", [["id", "path", true]]],
     ];
     for (const [path, verb, params] of pinned) {

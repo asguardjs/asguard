@@ -60,9 +60,10 @@ async function boot(ctx: AsguardAdminContext) {
   return { moduleRef, controller: moduleRef.get(ObservabilityAdminController) };
 }
 
-/** One feed row, the eleven fields `recentVerdicts` promises. */
+/** One feed row, the twelve fields `recentVerdicts` promises. */
 function ledgerRow(over: Partial<LedgerRow> = {}): LedgerRow {
   return {
+    id: 7, // the verdict table's identity PK, already widened from bigint text by the read
     ts: new Date("2026-12-01T00:00:00.000Z"),
     agent: "abigail",
     identityKey: "u1",
@@ -98,7 +99,7 @@ beforeEach(() => {
 // ─── GET verdicts — the newest-first feed ──────────────────────────────────────
 
 describe("ObservabilityAdminController — GET verdicts", () => {
-  it("maps the feed through the explicit eleven-field DTO — never a spread", async () => {
+  it("maps the feed through the explicit twelve-field DTO — never a spread", async () => {
     reads.recentVerdicts.mockResolvedValue([
       ledgerRow(),
       ledgerRow({
@@ -120,15 +121,68 @@ describe("ObservabilityAdminController — GET verdicts", () => {
     expect(first.originalAction).toBe("block");
     expect(first.sessionId).toBe("s-feed"); // the session the console drawer deep-links from
     expect(Object.keys(first).sort()).toEqual(
-      ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg",
-        "originalAction", "sessionId", "ts"],
+      ["action", "agent", "decisionsP", "embedBand", "flagged", "id", "identityKey", "latencyMs",
+        "leg", "originalAction", "sessionId", "ts"],
     );
-    // NULL columns stay null — the feed's key set is fixed at eleven fields, full row or not
+    // NULL columns stay null — the feed's key set is fixed at twelve fields, full row or not
     expect(result.verdicts[1].originalAction).toBeNull();
     expect(result.verdicts[1].embedBand).toBeNull();
     expect(result.verdicts[1].decisionsP).toBeNull();
     expect(result.verdicts[1].sessionId).toBeNull();
     expect(Object.keys(result.verdicts[1]).sort()).toEqual(Object.keys(first).sort());
+  });
+
+  it("feed projection carries the row id — the handle a verdict deep-link needs, still a number", async () => {
+    // storage widens the bigint text itself; the DTO must not drop what it was handed
+    reads.recentVerdicts.mockResolvedValue([
+      ledgerRow({ id: 41 }),
+      ledgerRow({ id: 42, sessionId: null }),
+    ]);
+    const { ctx } = makeCtx({ pg: PG_DEPS });
+    const { controller } = await boot(ctx);
+
+    const result: VerdictsResult = await controller.verdicts();
+    expect(result.verdicts[0]?.id).toBe(41);
+    expect(typeof result.verdicts[0]?.id).toBe("number"); // a widened number, not the raw text
+    expect(result.verdicts[1]?.id).toBe(42); // per row, not just the first
+  });
+
+  it("a ?sessionId= query param scopes the feed — forwarded verbatim beside schema/limit", async () => {
+    reads.recentVerdicts.mockResolvedValue([]);
+    const { ctx } = makeCtx({ pg: PG_DEPS });
+    const { controller } = await boot(ctx);
+
+    await controller.verdicts(undefined, "s1");
+    expect(reads.recentVerdicts).toHaveBeenCalledWith(PG_DEPS, {
+      schema: "asguard",
+      sessionId: "s1",
+    });
+    // the filter composes with the limit rather than displacing it
+    await controller.verdicts("5", "s1");
+    expect(reads.recentVerdicts).toHaveBeenLastCalledWith(PG_DEPS, {
+      limit: 5,
+      schema: "asguard",
+      sessionId: "s1",
+    });
+  });
+
+  it("an absent ?sessionId= forwards undefined — the read's own unfiltered feed", async () => {
+    reads.recentVerdicts.mockResolvedValue([]);
+    const { ctx } = makeCtx({ pg: PG_DEPS });
+    const { controller } = await boot(ctx);
+
+    await controller.verdicts();
+    await controller.verdicts("2");
+    // read the forwarded opts directly: deep equality silently forgives a missing key, so the
+    // pin here is key PRESENCE — the param is named at the boundary and forwards undefined.
+    const flat = reads.recentVerdicts.mock.calls[0]?.[1] as Record<string, unknown>;
+    const limited = reads.recentVerdicts.mock.calls[1]?.[1] as Record<string, unknown>;
+    expect(Object.keys(flat)).toContain("sessionId");
+    expect(flat.sessionId).toBeUndefined();
+    expect(flat.schema).toBe("asguard");
+    expect(Object.keys(limited)).toContain("sessionId");
+    expect(limited.sessionId).toBeUndefined();
+    expect(limited.limit).toBe(2);
   });
 
   it("forwards THE boot's pgDeps, and no limit when ?limit= is absent", async () => {
@@ -194,6 +248,20 @@ describe("ObservabilityAdminController — GET verdicts/:id", () => {
     expect(dto.ts).toBe("2026-12-01T00:00:00.000Z");
     // the PARSED integer was passed, not the raw path string
     expect(reads.getVerdict).toHaveBeenCalledWith(PG_DEPS, 7, { schema: "asguard" });
+  });
+
+  it("record reply still carries id exactly once — the feed's field, inherited not re-declared", async () => {
+    reads.getVerdict.mockResolvedValue(verdictRecord({ id: 7 }));
+    const { ctx } = makeCtx({ pg: PG_DEPS });
+    const { controller } = await boot(ctx);
+
+    const dto: VerdictRecordDto = await controller.verdict("7");
+    expect(Object.keys(dto).filter((k) => k === "id")).toHaveLength(1);
+    expect(dto.id).toBe(7);
+    // the declaration lives on the row DTO; the record adds only its four extras, so the same
+    // id documents identically on both routes (no second @ApiProperty shadowing the first)
+    expect(Reflect.hasOwnMetadata("swagger/apiModelProperties", LedgerRowDto.prototype, "id")).toBe(true);
+    expect(Reflect.hasOwnMetadata("swagger/apiModelProperties", VerdictRecordDto.prototype, "id")).toBe(false);
   });
 
   it("reads hasEmbedding true beside a NULL stamp — the pre-plan-9 row's honest state", async () => {
@@ -354,12 +422,12 @@ describe("ObservabilityAdminController route and swagger metadata", () => {
   it("Swagger documents the four reply shapes from runtime reflection", () => {
     const row = generateSchema(LedgerRowDto);
     expect(Object.keys(row.schema.properties as Record<string, SchemaObject>).sort()).toEqual(
-      ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg",
-        "originalAction", "sessionId", "ts"],
+      ["action", "agent", "decisionsP", "embedBand", "flagged", "id", "identityKey", "latencyMs",
+        "leg", "originalAction", "sessionId", "ts"],
     );
     expect(row.schema.required?.sort()).toEqual(
-      ["action", "agent", "decisionsP", "embedBand", "flagged", "identityKey", "latencyMs", "leg",
-        "originalAction", "sessionId", "ts"],
+      ["action", "agent", "decisionsP", "embedBand", "flagged", "id", "identityKey", "latencyMs",
+        "leg", "originalAction", "sessionId", "ts"],
     );
 
     const record = generateSchema(VerdictRecordDto);
