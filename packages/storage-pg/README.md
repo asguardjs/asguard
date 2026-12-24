@@ -234,10 +234,10 @@ the buckets; `byLeg` is one entry per leg that has written at least once.
 
 `recentVerdicts` is the feed: `limit` rows (default 10), newest first, each reporting the
 effective `action` with the raw `originalAction` beside it so a caller can tell a rewritten
-deflection from a literal one — `ts`, `agent`, `identityKey`, `action`, `originalAction`,
-`leg`, `flagged`, `embedBand`, `decisionsP`, `latencyMs`. Ten fields, none of them raw text:
-the read surface never selects `reason` either, because a scripted reason is still free text
-a calibration summary does not need.
+deflection from a literal one — `id`, `ts`, `agent`, `identityKey`, `action`, `originalAction`,
+`leg`, `flagged`, `embedBand`, `decisionsP`, `latencyMs`, `sessionId`. Twelve fields, none of
+them raw text: the read surface never selects `reason` either, because a scripted reason is
+still free text a calibration summary does not need.
 
 Both take the same `deps` shape as `createPgStores` (`{ connectionString }` or `{ pool }`) —
 a connection string means a short-lived pool built for the call and ended in `finally`, an
