@@ -547,7 +547,7 @@ export class DriftListResult {
 
 /** One recent verdict — the feed's twelve fields, `LedgerRow` verbatim. */
 export class LedgerRowDto {
-  @ApiProperty({ description: "The verdict row's identity PK.", type: Number })
+  @ApiProperty({ description: "The verdict row's identity PK.", type: Number, example: 7 })
   id!: number;
 
   @ApiProperty({
