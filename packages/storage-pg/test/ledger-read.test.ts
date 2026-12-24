@@ -56,7 +56,7 @@ function unitVector768(): Float32Array {
   return vector;
 }
 
-/** The exact key set of a `VerdictRecord` — eleven `LedgerRow` fields plus five row-only extras. */
+/** The exact key set of a `VerdictRecord` — the twelve `LedgerRow` fields plus four row-only extras. */
 const RECORD_KEYS = [
   "action", "agent", "decisionsP", "embedBand", "embedModel", "embedding", "flagged",
   "id", "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "sessionId", "ts",
@@ -223,7 +223,7 @@ describePg("ledger read surface", () => {
     expect(await recentVerdicts({ pool })).toEqual([]);
   });
 
-  it("recentVerdicts is newest-first, carries the effective action, and exposes exactly eleven fields — no raw text", async () => {
+  it("recentVerdicts is newest-first, carries the effective action, and exposes exactly twelve fields — no raw text", async () => {
     await seed(pool, { leg: "orchestrator", agent: "ledger-read/oldest" });
     await pause(5);
     await seed(pool, {
@@ -278,10 +278,10 @@ describePg("ledger read surface", () => {
     expect(oldest.decisionsP).toBeNull();
     expect(oldest.sessionId).toBeNull();
 
-    // Privacy pin, by shape: exactly these eleven fields — any stowaway key (`content`,
+    // Privacy pin, by shape: exactly these twelve fields — any stowaway key (`content`,
     // `utterance`, …) fails, because the ledger has nowhere for a user's words.
     const expectedKeys = [
-      "action", "agent", "decisionsP", "embedBand", "flagged", "identityKey",
+      "action", "agent", "decisionsP", "embedBand", "flagged", "id", "identityKey",
       "latencyMs", "leg", "originalAction", "sessionId", "ts",
     ].sort();
     for (const row of rows) {
@@ -305,7 +305,107 @@ describePg("ledger read surface", () => {
     expect(await recentVerdicts({ pool }, { limit: 0 })).toEqual([]);
   });
 
-  it("getVerdict returns the full record — eleven LedgerRow fields plus id, lang, messageId, and the round-tripped embedding with its stamp", async () => {
+  // The feed's identity and scoping: every row names its ledger row, and a caller can ask for
+  // one session's slice without losing the feed's ordering rules.
+  describe("recentVerdicts — id and session filter", () => {
+    it("feed rows carry an integer id equal to the row PK", async () => {
+      await seed(pool, { agent: "ledger-read/feed-id/one" });
+      await pause(5);
+      await seed(pool, { agent: "ledger-read/feed-id/two", leg: "decisions" });
+
+      const rows = await recentVerdicts({ pool });
+
+      expect(rows).toHaveLength(2);
+      // bigint reaches node-postgres as text; the feed hands back the WIDE form — a number,
+      // not the raw column — and it is the row's actual identity PK.
+      const pkByAgent = new Map<string, number>();
+      for (const agent of ["ledger-read/feed-id/one", "ledger-read/feed-id/two"]) {
+        pkByAgent.set(agent, await idByAgent(pool, agent));
+      }
+      for (const row of rows) {
+        expect(typeof row.id).toBe("number");
+        expect(Number.isInteger(row.id)).toBe(true);
+        expect(row.id).toBeGreaterThan(0);
+        expect(row.id).toBe(pkByAgent.get(row.agent));
+      }
+    });
+
+    it("sessionId filter returns only that session's rows, newest first", async () => {
+      // Interleaved sessions: the filter must pick s1's rows out of a mixed feed.
+      await seed(pool, { sessionId: "s1", agent: "ledger-read/sess/one-oldest" });
+      await pause(5);
+      await seed(pool, { sessionId: "s2", agent: "ledger-read/sess/two-a" });
+      await pause(5);
+      await seed(pool, { sessionId: "s1", agent: "ledger-read/sess/one-middle" });
+      await pause(5);
+      await seed(pool, { sessionId: "s2", agent: "ledger-read/sess/two-b" });
+      await pause(5);
+      await seed(pool, { sessionId: "s1", agent: "ledger-read/sess/one-newest" });
+
+      const rows = await recentVerdicts({ pool }, { sessionId: "s1" });
+
+      expect(rows.map((row) => row.agent)).toEqual([
+        "ledger-read/sess/one-newest",
+        "ledger-read/sess/one-middle",
+        "ledger-read/sess/one-oldest",
+      ]);
+      expect(rows.every((row) => row.sessionId === "s1")).toBe(true);
+      // The untouched feed still carries both sessions — the filter scoped THIS read only.
+      expect(await recentVerdicts({ pool })).toHaveLength(5);
+    });
+
+    it("rows sharing a ts read in id DESC order — the tiebreak, forced by pinning one instant", async () => {
+      await seed(pool, { sessionId: "s-tie", agent: "ledger-read/sess/tie-lower-id" });
+      await pause(5);
+      await seed(pool, { sessionId: "s-tie", agent: "ledger-read/sess/tie-higher-id" });
+
+      // The real sink cannot mint a tie (one transaction per row, `ts` = that transaction's
+      // now()), so this fixture pins both rows to a single instant — one statement, one
+      // transaction, one now(). With the clock out of the picture, only the `id DESC`
+      // tiebreak can order them.
+      await pool.query(`UPDATE "asguard".asguard_verdicts SET ts = now() WHERE session_id = 's-tie'`);
+
+      const rows = await recentVerdicts({ pool }, { sessionId: "s-tie" });
+
+      expect(rows.map((row) => row.agent)).toEqual([
+        "ledger-read/sess/tie-higher-id", // minted second, so the higher id — reads first
+        "ledger-read/sess/tie-lower-id",
+      ]);
+    });
+
+    it("absent sessionId reads the unfiltered feed", async () => {
+      await seed(pool, { sessionId: "s1", agent: "ledger-read/sess/unfiltered-a" });
+      await pause(5);
+      await seed(pool, { sessionId: "s2", agent: "ledger-read/sess/unfiltered-b" });
+      await pause(5);
+      await seed(pool, { agent: "ledger-read/sess/unfiltered-null" }); // sessionless write
+
+      const rows = await recentVerdicts({ pool });
+
+      expect(rows.map((row) => row.agent)).toEqual([
+        "ledger-read/sess/unfiltered-null",
+        "ledger-read/sess/unfiltered-b",
+        "ledger-read/sess/unfiltered-a",
+      ]);
+      expect(rows[0]!.sessionId).toBeNull(); // the NULL session rides through, unmapped
+    });
+
+    it("empty-string sessionId matches nothing", async () => {
+      await seed(pool, { sessionId: "s1", agent: "ledger-read/sess/empty-s1" });
+      await seed(pool, { agent: "ledger-read/sess/empty-null" });
+
+      // '' is PRESENT, so it rides to pg as a verbatim '' — no write ever stores it, so [].
+      expect(await recentVerdicts({ pool }, { sessionId: "" })).toEqual([]);
+    });
+
+    it("limit 0 with a filter is a valid empty page", async () => {
+      await seed(pool, { sessionId: "s1", agent: "ledger-read/sess/limit-zero" });
+
+      expect(await recentVerdicts({ pool }, { sessionId: "s1", limit: 0 })).toEqual([]);
+    });
+  });
+
+  it("getVerdict returns the full record — the twelve LedgerRow fields plus lang, messageId, and the round-tripped embedding with its stamp", async () => {
     await seed(pool, {
       leg: "embed-text",
       flagged: true,
@@ -321,7 +421,7 @@ describePg("ledger read surface", () => {
     const record = await getVerdict({ pool }, await idByAgent(pool, "ledger-read/by-id-embedded"));
     expect(record).toBeDefined();
 
-    // The eleven `LedgerRow` fields, carrying the same semantics the feed promises.
+    // The twelve `LedgerRow` fields, carrying the same semantics the feed promises.
     expect(record!.ts).toBeInstanceOf(Date);
     expect(record!.agent).toBe("ledger-read/by-id-embedded");
     expect(record!.identityKey).toBe("ledger-read/identity");
@@ -348,7 +448,7 @@ describePg("ledger read surface", () => {
     expect(record!.embedding!.vector[767]).toBeCloseTo(0.5, 6);
     expect(record!.embedding!.modelVersion).toBe("ledger-read-m1");
 
-    // The shape pin: exactly the eleven feed fields plus the five extras.
+    // The shape pin: exactly the twelve feed fields plus the four row-only extras.
     expect(Object.keys(record!).sort()).toEqual(RECORD_KEYS);
   });
 
