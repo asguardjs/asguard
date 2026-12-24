@@ -237,7 +237,8 @@ effective `action` with the raw `originalAction` beside it so a caller can tell 
 deflection from a literal one — `id`, `ts`, `agent`, `identityKey`, `action`, `originalAction`,
 `leg`, `flagged`, `embedBand`, `decisionsP`, `latencyMs`, `sessionId`. Twelve fields, none of
 them raw text: the read surface never selects `reason` either, because a scripted reason is
-still free text a calibration summary does not need.
+still free text a calibration summary does not need. Passing `sessionId` scopes the feed to
+one chat session; absent, it reads the whole feed.
 
 Both take the same `deps` shape as `createPgStores` (`{ connectionString }` or `{ pool }`) —
 a connection string means a short-lived pool built for the call and ended in `finally`, an
@@ -254,7 +255,8 @@ edges: `ledgerStats` runs its aggregates and its `GROUP BY leg` as two statement
 snapshot, so a retention delete landing between them can tear the view by a few rows (a
 telemetry summary tolerates that; taking a transaction would cost every caller one it does
 not need), and both statements scan the whole ledger — fine at dogfooding scale, something to
-index or snapshot past it.
+index or snapshot past it. A session-scoped feed is the one exception: `(session_id, ts DESC)`
+is indexed, so the `sessionId` filter is not a scan of rows it is about to drop.
 
 ## Dimensions are pinned at 768
 
@@ -291,7 +293,7 @@ import { runRetention } from "@asguardjs/asguard-storage-pg";
 const { deleted } = await runRetention(pool, { verdictsDays: 30 });
 ```
 
-One parameterized DELETE by `ts` (the ledger's only index), counting what it removed. The
+One parameterized DELETE by `ts` (the ledger's `ts` index), counting what it removed. The
 comparison is strictly `<`, so a row exactly `verdictsDays` old survives — a daily job at the
 default leaves each verdict a full thirtieth day.
 
@@ -378,9 +380,10 @@ this schema would score identically to today's in-JS cosine without a data migra
 - `provisionStores` / `provisionAnchors` / `provisionModes` / `provisionDrift` /
   `provisionVerdicts` — the provisioners; `ProvisionResult` is `{ ok: true } | { ok: false; error }`.
 - `ANCHORS_DDL`, `ANCHORS_INDEX_DDL`, `MODES_DDL`, `DRIFT_DDL`, `VERDICTS_DDL`,
-  `VERDICTS_TS_INDEX_DDL`, `VECTOR_EXTENSION_DDL` — the schema of record for the default
-  `"asguard"` schema, for migration systems. `anchorsDdl` / `anchorsIndexDdl` / `modesDdl` /
-  `driftDdl` / `verdictsDdl` / `verdictsTsIndexDdl` / `createSchemaDdl` build the same
+  `VERDICTS_TS_INDEX_DDL`, `VERDICTS_SESSION_TS_INDEX_DDL`, `VECTOR_EXTENSION_DDL` — the
+  schema of record for the default `"asguard"` schema, for migration systems. `anchorsDdl` /
+  `anchorsIndexDdl` / `modesDdl` / `driftDdl` / `verdictsDdl` / `verdictsTsIndexDdl` /
+  `verdictsSessionTsIndexDdl` / `createSchemaDdl` build the same
   statements for a custom schema; `DEFAULT_PG_SCHEMA` is that default.
 - `ledgerStats(deps, opts?)` → `LedgerSummary` (`total`, `allowed`, `deflected`, `ambiguous`,
   `byLeg`) and `recentVerdicts(deps, opts?)` → `LedgerRow[]` — the read surface
