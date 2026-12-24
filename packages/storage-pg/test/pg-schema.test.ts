@@ -335,6 +335,88 @@ describePg("verdicts session_id", () => {
   });
 });
 
+// The verdicts ledger's session index (the verdict-feed filter): `recentVerdicts({ sessionId })`
+// reads `WHERE session_id = $2 ORDER BY ts DESC, id DESC`, so the pair is provisioned as an
+// index — same idempotent `CREATE INDEX IF NOT EXISTS` statement as the ts index, riding the
+// same step list, so a table boot already made gains it at the next boot.
+
+/** One index's key columns under `schema`, as `[name, descending]` in key order (pg_index truth). */
+async function indexKeys(pool: Pool, schema: string, indexName: string): Promise<Array<[string, boolean]>> {
+  // `indkey` names TABLE attributes, `indoption` rides beside it in the same order — so the
+  // names resolve against the indexed table and the DESC bit (INDOPTION_DESC = 1) per key.
+  // Both columns are `int2vector`, whose lower bound is 0, hence `indoption[ord - 1]` against
+  // ordinality's 1-based `ord`.
+  const result = await pool.query<{ name: string; descending: boolean }>(
+    "SELECT a.attname AS name, ((i.indoption[k.ord - 1] & 1) = 1) AS descending" +
+      " FROM pg_index i" +
+      " JOIN pg_class ic ON ic.oid = i.indexrelid" +
+      " JOIN pg_namespace n ON n.oid = ic.relnamespace" +
+      " JOIN unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord) ON true" +
+      " JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum" +
+      " WHERE n.nspname = $1 AND ic.relname = $2 ORDER BY k.ord",
+    [schema, indexName],
+  );
+  return result.rows.map((row) => [row.name, row.descending]);
+}
+
+describePg("verdicts session index", () => {
+  it("a fresh boot indexes (session_id, ts DESC) — the filter leads, the order follows", async () => {
+    await withFreshDb("asguard_session_idx_fresh", async (pool) => {
+      // Twice, like boot is: the CREATE INDEX itself must be idempotent too.
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+
+      expect(await indexKeys(pool, "asguard", "asguard_verdicts_session_ts_idx")).toEqual([
+        ["session_id", false],
+        ["ts", true],
+      ]);
+      // The ts index stands beside it, still ascending — retention's column, untouched.
+      expect(await indexKeys(pool, "asguard", "asguard_verdicts_ts_idx")).toEqual([["ts", false]]);
+    });
+  });
+
+  it("a table provisioned before the index gains it at boot — with its existing row intact", async () => {
+    await withFreshDb("asguard_session_idx_legacy", async (pool) => {
+      // The database as a pre-index deployment holds it: extension, schema, yesterday's table.
+      await pool.query(VECTOR_EXTENSION_DDL);
+      await pool.query(createSchemaDdl("asguard"));
+      await pool.query(PRE_SESSION_VERDICTS_DDL);
+      expect(await indexKeys(pool, "asguard", "asguard_verdicts_session_ts_idx")).toEqual([]);
+
+      await insertLegacyVerdict(pool, "legacy/index/agent");
+
+      // The boot DDL, run twice: the index statement is additive, the row untouched.
+      expect(await provisionVerdicts(pool)).toEqual({ ok: true });
+      expect(await provisionVerdicts(pool)).toEqual({ ok: true });
+
+      expect(await indexKeys(pool, "asguard", "asguard_verdicts_session_ts_idx")).toEqual([
+        ["session_id", false],
+        ["ts", true],
+      ]);
+      const row = await pool.query<{ n: number }>(
+        'SELECT count(*)::int AS n FROM "asguard".asguard_verdicts WHERE agent = $1',
+        ["legacy/index/agent"],
+      );
+      expect(row.rows[0]?.n).toBe(1);
+    });
+  });
+
+  it("a custom schema builds its own index, and telemetry: false withholds it like the table", async () => {
+    await withFreshDb("asguard_session_idx_schema", async (pool) => {
+      const SCHEMA = "asguard_test_session_idx";
+      expect(await provisionStores(pool, { schema: SCHEMA })).toEqual({ ok: true });
+      expect(await indexKeys(pool, SCHEMA, "asguard_verdicts_session_ts_idx")).toEqual([
+        ["session_id", false],
+        ["ts", true],
+      ]);
+
+      const off = "asguard_test_session_idx_off";
+      expect(await provisionStores(pool, { schema: off, telemetry: false })).toEqual({ ok: true });
+      expect(await indexKeys(pool, off, "asguard_verdicts_session_ts_idx")).toEqual([]);
+    });
+  });
+});
+
 /**
  * A pool that must never be reached: the schema name is interpolated into statement text, so
  * a non-identifier must be refused before any connection — a caller-config error, never SQL.
