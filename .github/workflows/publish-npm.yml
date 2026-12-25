@@ -225,6 +225,38 @@ jobs:
             if (touched) fs.writeFileSync(f, JSON.stringify(pkg, null, 2) + '\n');
           }
           NODE
+          # Source version literals ride the same bump: the anchor packs'
+          # `anchorPack.version` and any `*_VERSION` constants (nestjs stamps the
+          # OpenAPI doc with one) are test-pinned to their package's version — a
+          # bumps PR that skips them fails main CI. Old version comes from HEAD
+          # (the bump is not committed yet); the sync is scoped per-package, so a
+          # matching literal only changes inside its own package's src.
+          node <<'NODE'
+          const fs = require('fs');
+          const { execSync } = require('child_process');
+          const dirs = fs.readdirSync('packages').filter(d => fs.existsSync(`packages/${d}/package.json`));
+          let synced = 0;
+          for (const d of dirs) {
+            const manifest = `packages/${d}/package.json`;
+            const oldV = JSON.parse(execSync(`git show HEAD:${manifest}`).toString()).version;
+            const newV = JSON.parse(fs.readFileSync(manifest, 'utf8')).version;
+            if (oldV === newV) continue;
+            const srcDir = `packages/${d}/src`;
+            if (!fs.existsSync(srcDir)) continue;
+            const esc = oldV.replace(/\./g, '\\.');
+            const re = new RegExp(`(version:\\s*"|_VERSION\\s*=\\s*")${esc}"`, 'g');
+            for (const name of fs.readdirSync(srcDir)) {
+              if (!name.endsWith('.ts')) continue;
+              const p = `${srcDir}/${name}`;
+              const body = fs.readFileSync(p, 'utf8');
+              if (body.match(re)) {
+                fs.writeFileSync(p, body.replace(re, `$1${newV}"`));
+                synced++;
+              }
+            }
+          }
+          console.log(`source version literals synced: ${synced} file(s)`);
+          NODE
           npm install --package-lock-only
           echo "── bumps ──"
           git diff --stat
