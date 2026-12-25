@@ -17,7 +17,7 @@ import type { AsguardAnchorPack } from "@asguardjs/asguard-core";
 
 export const anchorPack: AsguardAnchorPack = {
   id: "hr",
-  version: "0.2.2",
+  version: "0.2.3",
   license: "MIT",
   quality: { minUtterancesPerCluster: 5 },
   families: {
