@@ -25,6 +25,8 @@ export interface LedgerSummary {
 
 /** One recent verdict, the feed `recentVerdicts` returns. */
 export interface LedgerRow {
+  /** The verdict row's identity PK. bigint arrives from node-postgres as text, widened here to a number. */
+  id: number;
   ts: Date;
   agent: string;
   identityKey: string;
@@ -56,12 +58,15 @@ const byLegSql = (schema: string): string =>
 
 /**
  * Newest first by `ts`, with `id DESC` as the tiebreak — same-transaction rows share `now()`,
- * so the feed's order must never depend on pg's whim. The column list is `LedgerRow` verbatim.
+ * so the feed's order must never depend on pg's whim. The column list is `LedgerRow` verbatim,
+ * `id` included; `filtered` swaps the whole feed for one session's slice, the session riding
+ * `$2` behind the limit in `$1`.
  */
-const recentSql = (schema: string): string => `
-  SELECT ts, agent, identity_key, COALESCE(original_action, action) AS action, original_action,
+const recentSql = (schema: string, filtered: boolean): string => `
+  SELECT id, ts, agent, identity_key, COALESCE(original_action, action) AS action, original_action,
          leg, flagged, embed_band, decisions_p, latency_ms, session_id
   FROM "${schema}".asguard_verdicts
+  ${filtered ? 'WHERE session_id = $2' : ''}
   ORDER BY ts DESC, id DESC
   LIMIT $1`;
 
@@ -138,6 +143,12 @@ export interface LedgerStatsOpts {
 export interface RecentVerdictsOpts extends LedgerStatsOpts {
   /** Rows to return, newest first. Must be a non-negative integer; default 10. */
   limit?: number;
+  /**
+   * The chat session to scope the feed to. Present — even as `''` — only rows whose
+   * `session_id` equals it verbatim come back, so `''` matches nothing; absent, no clause
+   * and the whole feed. A row's NULL `session_id` matches neither.
+   */
+  sessionId?: string;
 }
 
 export interface GetVerdictOpts {
@@ -152,11 +163,10 @@ export interface CorpusModelVersionsOpts {
 
 /**
  * One verdict as its row stores it — the promote flow's SOURCE; the `LedgerRow` fields mean
- * what the feed promises, and the five extras are what the row alone knows.
+ * what the feed promises (`id` inherited from the feed shape), and the four extras are what
+ * the row alone knows.
  */
 export interface VerdictRecord extends LedgerRow {
-  /** The identity PK. bigint arrives from node-postgres as text, widened here to a number. */
-  id: number;
   /**
    * Present iff the `embedding` column is non-NULL; `modelVersion` follows `embed_model`. A
    * vector beside a NULL stamp (a pre-plan-9 row, or a version-less embedding) stays readable
@@ -200,12 +210,16 @@ export async function recentVerdicts(deps: PgDeps, opts: RecentVerdictsOpts = {}
   try {
     return await withPool(deps, async (pool) => {
       const result = await pool.query<{
-        ts: Date; agent: string; identity_key: string; action: string;
+        id: string; ts: Date; agent: string; identity_key: string; action: string;
         original_action: string | null; leg: string; flagged: boolean;
         embed_band: string | null; decisions_p: number | null; latency_ms: number;
         session_id: string | null;
-      }>(recentSql(schema), [limit]);
+      }>(
+        recentSql(schema, opts.sessionId !== undefined),
+        opts.sessionId === undefined ? [limit] : [limit, opts.sessionId],
+      );
       return result.rows.map((row) => ({
+        id: Number(row.id), // bigint arrives as text — widened here, see `LedgerRow.id`
         ts: row.ts,
         agent: row.agent,
         identityKey: row.identity_key,
@@ -250,7 +264,7 @@ export async function getVerdict(
       const row = result.rows[0];
       if (row === undefined) return undefined;
       return {
-        id: Number(row.id), // bigint arrives as text — widened here, see `VerdictRecord.id`
+        id: Number(row.id), // bigint arrives as text — widened here, see `LedgerRow.id`
         ts: row.ts,
         agent: row.agent,
         identityKey: row.identity_key,

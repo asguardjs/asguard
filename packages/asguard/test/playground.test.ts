@@ -782,6 +782,7 @@ describe("the sink chain — verdicts reach the ledger", () => {
  * render preserves the order it is given).
  */
 const ledgerRow = (over: Partial<LedgerRow> = {}): LedgerRow => ({
+  id: 7, // the verdict table's identity PK, already widened from bigint text by the read
   ts: new Date("2026-12-04T10:00:00.000Z"),
   agent: "playground",
   identityKey: "playground",

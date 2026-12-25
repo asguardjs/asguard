@@ -168,7 +168,7 @@ decorator on those handlers — so the document gives each a bare 200 with no sh
 | `modes` | `GET /internal/guard/status` · `GET /internal/guard/mode/:agent` · `POST /internal/guard/mode` · `POST /internal/guard/check` |
 | `anchors` | `GET /internal/guard/anchors?modality=` · `GET /internal/guard/anchors/near?verdictId=&limit=` · `POST /internal/guard/anchors` · `POST /internal/guard/anchors/promote` · `GET /internal/guard/anchors/promote-preview?verdictId=` · `DELETE /internal/guard/anchors/pack/:packId?keepVersion=` · `DELETE /internal/guard/anchors/:id` |
 | `drift` | `GET /internal/guard/drift` · `DELETE /internal/guard/drift/:identityKey` |
-| `observability` | `GET /internal/guard/observability/verdicts?limit=` · `GET /internal/guard/observability/verdicts/:id` · `GET /internal/guard/observability/ledger` |
+| `observability` | `GET /internal/guard/observability/verdicts?limit=&sessionId=` · `GET /internal/guard/observability/verdicts/:id` · `GET /internal/guard/observability/ledger` |
 
 The pg-dependent routes — `anchors/near`, `anchors/promote-preview` (whole route: it reads
 the verdict before anything else), a verdict-seeded `anchors/promote`, and all of

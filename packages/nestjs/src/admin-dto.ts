@@ -545,8 +545,11 @@ export class DriftListResult {
 // (never a spread), `ts` widens to the ISO string the wire carries, NULL columns stay null.
 // The stored embedding never serializes: the record narrows it to `hasEmbedding` + `embedModel`.
 
-/** One recent verdict — the feed's eleven fields, `LedgerRow` verbatim. */
+/** One recent verdict — the feed's twelve fields, `LedgerRow` verbatim. */
 export class LedgerRowDto {
+  @ApiProperty({ description: "The verdict row's identity PK.", type: Number, example: 7 })
+  id!: number;
+
   @ApiProperty({
     description: "When the verdict landed, ISO 8601 — the column retention deletes by.",
     type: String,
@@ -634,12 +637,9 @@ export class VerdictsResult {
   verdicts!: LedgerRowDto[];
 }
 
-/** One verdict, whole — the record route's reply: the eleven feed fields plus id, hasEmbedding,
+/** One verdict, whole — the record route's reply: the twelve feed fields plus hasEmbedding,
  * embedModel, lang and messageId. The vector itself is deliberately unreachable here. */
 export class VerdictRecordDto extends LedgerRowDto {
-  @ApiProperty({ description: "The verdict row's identity PK.", type: Number, example: 7 })
-  id!: number;
-
   @ApiProperty({
     description: "Whether the row stores an embedding — the operator's answer to 'can this "
       + "verdict seed an anchor' before a promote is attempted.",

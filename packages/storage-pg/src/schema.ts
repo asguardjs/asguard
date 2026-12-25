@@ -130,9 +130,21 @@ export function verdictsSessionIdDdl(schema: string): string {
   return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS session_id text`;
 }
 
-/** Retention (Task 9) deletes by `ts`, so that column carries the only index. */
+/** Retention (Task 9) deletes by `ts`, so the column carries an index of its own. */
 export function verdictsTsIndexDdl(schema: string): string {
   return `CREATE INDEX IF NOT EXISTS asguard_verdicts_ts_idx ON ${qualified(schema, "asguard_verdicts")} (ts)`;
+}
+
+/**
+ * The session-scoped feed's index: `recentVerdicts({ sessionId })` reads
+ * `WHERE session_id = $2 ORDER BY ts DESC, id DESC`, so the filter column leads and `ts`
+ * follows — the filter becomes an index scan over that one session's rows instead of a scan
+ * of the whole ledger (the `id` tiebreak stays out of the key; pg sorts the survivors).
+ * Same idempotent provisioning as ts_idx — a table boot already made gains it at the next
+ * boot, and an unfiltered read never consults it.
+ */
+export function verdictsSessionTsIndexDdl(schema: string): string {
+  return `CREATE INDEX IF NOT EXISTS asguard_verdicts_session_ts_idx ON ${qualified(schema, "asguard_verdicts")} (session_id, ts DESC)`;
 }
 
 /** The default schema's statements; custom schemas build from the functions above. */
@@ -142,6 +154,7 @@ export const MODES_DDL = modesDdl(DEFAULT_PG_SCHEMA);
 export const DRIFT_DDL = driftDdl(DEFAULT_PG_SCHEMA);
 export const VERDICTS_DDL = verdictsDdl(DEFAULT_PG_SCHEMA);
 export const VERDICTS_TS_INDEX_DDL = verdictsTsIndexDdl(DEFAULT_PG_SCHEMA);
+export const VERDICTS_SESSION_TS_INDEX_DDL = verdictsSessionTsIndexDdl(DEFAULT_PG_SCHEMA);
 
 /** Each provisioner's statements, in order: the schema, the extension, then that store's DDL. */
 function anchorsSteps(schema: string): string[] {
@@ -161,6 +174,7 @@ function verdictsSteps(schema: string): string[] {
     verdictsEmbedModelDdl(schema),
     verdictsSessionIdDdl(schema),
     verdictsTsIndexDdl(schema),
+    verdictsSessionTsIndexDdl(schema),
   ];
 }
 

@@ -24,8 +24,15 @@ import { ASGUARD_ADMIN } from "./tokens";
 export class ObservabilityAdminController {
   constructor(@Inject(ASGUARD_ADMIN) private readonly admin: AsguardAdminContext) {}
 
-  /** The feed: newest verdicts first, truncated to `?limit=` (absent → the read's default 10). */
+  /** The feed: newest verdicts first, truncated to `?limit=` (absent → the read's default 10),
+   * optionally scoped to one chat session with `?sessionId=`. */
   @Get("verdicts")
+  @ApiQuery({
+    name: "sessionId",
+    required: false,
+    description: "Only this session's verdicts. Absent reads the unfiltered feed.",
+    schema: { type: "string" },
+  })
   @ApiQuery({
     name: "limit",
     required: false,
@@ -34,17 +41,20 @@ export class ObservabilityAdminController {
     schema: { type: "integer", minimum: 0 },
   })
   @ApiOkResponse({
-    description: "The newest verdicts, newest first — the eleven ledger fields per row, no raw "
+    description: "The newest verdicts, newest first — the twelve ledger fields per row, no raw "
       + "message text, no embedding.",
     type: VerdictsResult,
   })
-  async verdicts(@Query("limit") limit?: string): Promise<VerdictsResult> {
+  async verdicts(
+    @Query("limit") limit?: string,
+    @Query("sessionId") sessionId?: string,
+  ): Promise<VerdictsResult> {
     const parsed = assertLimit(limit);
     const rows = await recentVerdicts(
       this.requirePg("verdicts"),
       parsed === undefined
-        ? { schema: this.admin.schema }
-        : { limit: parsed, schema: this.admin.schema },
+        ? { schema: this.admin.schema, sessionId }
+        : { limit: parsed, schema: this.admin.schema, sessionId },
     );
     return { verdicts: rows.map(toLedgerRow) };
   }
@@ -59,7 +69,7 @@ export class ObservabilityAdminController {
     schema: { type: "integer" },
   })
   @ApiOkResponse({
-    description: "The whole record — the eleven feed fields plus id, hasEmbedding, embedModel, "
+    description: "The whole record — the twelve feed fields plus hasEmbedding, embedModel, "
       + "lang and messageId. The stored embedding itself never serializes.",
     type: VerdictRecordDto,
   })
@@ -108,9 +118,10 @@ export class ObservabilityAdminController {
 // as a name-only `private x;`, and a non-exported module-level function is elided from the
 // emit — which is what keeps pg-typed helpers out of a .d.ts this package has to resolve.
 
-/** The feed's row: the eleven ledger fields key by key, never a spread, with `ts` widened to ISO. */
+/** The feed's row: the twelve ledger fields key by key, never a spread, with `ts` widened to ISO. */
 function toLedgerRow(row: LedgerRow): LedgerRowDto {
   const dto: LedgerRowDto = {
+    id: row.id,
     ts: row.ts.toISOString(),
     agent: row.agent,
     identityKey: row.identityKey,
@@ -126,7 +137,7 @@ function toLedgerRow(row: LedgerRow): LedgerRowDto {
   return dto;
 }
 
-/** The record route's reply: the feed's eleven-field pick plus the five extras, with the stored
+/** The record route's reply: the feed's twelve fields plus the four extras, with the stored
  * embedding REPLACED by its presence — a present vector with a NULL stamp reads `hasEmbedding:
  * true` beside `embedModel: null`, and both facts survive (promote reads the stamp as provenance). */
 function toVerdictRecord(record: VerdictRecord): VerdictRecordDto {

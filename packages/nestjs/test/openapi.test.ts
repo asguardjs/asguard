@@ -137,7 +137,11 @@ describe("route parameters", () => {
       ],
       ["/internal/guard/anchors/{id}", "delete", [["id", "path", true]]],
       ["/internal/guard/drift/{identityKey}", "delete", [["identityKey", "path", true]]],
-      ["/internal/guard/observability/verdicts", "get", [["limit", "query", false]]],
+      [
+        "/internal/guard/observability/verdicts",
+        "get",
+        [["limit", "query", false], ["sessionId", "query", false]],
+      ],
       ["/internal/guard/observability/verdicts/{id}", "get", [["id", "path", true]]],
     ];
     for (const [path, verb, params] of pinned) {
@@ -165,6 +169,10 @@ describe("route parameters", () => {
     expect(schemaOf("/internal/guard/anchors", "get", "modality")).toMatchObject({
       type: "string",
       enum: ["text", "image", "pdf", "audio", "video"],
+    });
+    // the session filter rides through as the string it is — a chat session id, not an integer
+    expect(schemaOf("/internal/guard/observability/verdicts", "get", "sessionId")).toMatchObject({
+      type: "string",
     });
     const parameters = doc.paths["/internal/guard/anchors/near"]?.get?.parameters as
       | Array<{ description?: string }>
