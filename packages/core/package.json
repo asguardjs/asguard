@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-core",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Purpose-scoping guardrails for LLM agents — the tiered cascade core (zero dependencies)",
   "keywords": [
     "guardrails",

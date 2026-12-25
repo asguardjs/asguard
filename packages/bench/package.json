@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-bench",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Benchmark tool measuring the asguard cascade against @openai/guardrails on a versioned labeled corpus (private, never published)",
   "license": "MIT",
   "private": true,

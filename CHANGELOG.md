@@ -4,6 +4,21 @@ All notable changes to the asguard packages are documented here. The format
 follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); the packages
 version together (Monorepo-wide versions, semver).
 
+## [0.2.2] — 2026-12-25
+
+First content release since the public debut: the observability verdict feed
+gains row identity and session scoping, and the repository grows AGENTS.md
+guidance files for contributors and coding agents.
+
+### Added
+
+- storage-pg: rows in the recent-verdicts feed carry the row's identity `id`; `recentVerdicts` accepts a session filter.
+- nestjs: `LedgerRowDto` / `VerdictRecordDto` carry `id` (the feed's twelve fields, PK first); `GET /internal/guard/observability/verdicts` takes `?sessionId=` to scope the feed to one chat session.
+
+### Changed
+
+- Repo guidance: `AGENTS.md` files added at the root and in every package (working rules, per-package entry points and traps). The tag-push release-notes workflow lands with this cycle.
+
 ## [0.2.1] - 2026-12-23
 
 No functional changes — this release validates the npm trusted-publisher

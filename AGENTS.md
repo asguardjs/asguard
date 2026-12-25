@@ -62,8 +62,10 @@ Engines floor is Node ≥ 22; CI tests Node 24 and 26.
 - **Signed commits:** the `main` ruleset rejects unsigned commits.
 - **Conventional commits** (`feat(core): …`, `fix(storage-pg): …`) — the
   changelog is assembled from them.
-- **No version bumps in feature PRs.** Versions move in the publish workflow
-  after merge. A PR that edits `version` fields is wrong, even for a release.
+- **No version bumps in feature PRs.** Versions move in exactly two places: the
+  publish workflow's post-publish bumps PR (after a real publish lands), and an
+  explicit `chore(release)` prep PR when main's manifests have fallen into sync
+  with npmjs — otherwise every dispatch skips all-"already published".
 - **Tests observed failing first:** behavior changes carry a test you watched
   fail, then pass.
 - One maintainer review (CODEOWNERS).
