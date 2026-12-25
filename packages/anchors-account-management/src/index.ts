@@ -19,7 +19,7 @@ import type { AsguardAnchorPack } from "@asguardjs/asguard-core";
 
 export const anchorPack: AsguardAnchorPack = {
   id: "account_management",
-  version: "0.2.1",
+  version: "0.2.2",
   license: "MIT",
   quality: { minUtterancesPerCluster: 5 },
   families: {
