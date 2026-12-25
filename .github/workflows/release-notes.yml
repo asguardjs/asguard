@@ -1,0 +1,92 @@
+# The human half of a release is one owner command: sign and push a v<version> tag
+# (`git tag -s v0.2.0 -m "..." && git push origin v0.2.0`). The protected-release-tags
+# ruleset enforces the signature and who may create tags; this workflow deliberately
+# does none of that — it only READS the tag that already landed and does everything
+# after it, which is the repetitive half:
+#
+# - The release body is the matching `## [<version>]` section of CHANGELOG.md, because
+#   the changelog is the source of truth. A tag without a matching section is a process
+#   bug (notes were never written), so the run FAILS rather than shipping an empty or
+#   auto-generated body.
+# - The release attaches to the pushed tag (--verify-tag after an explicit fetch), so
+#   gh can never invent a tag of its own.
+#
+# Permissions: contents: write is what release creation needs, nothing else.
+
+name: Release notes
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: GitHub Release from CHANGELOG
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # full history + tags: the tag must exist locally for --verify-tag, and
+          # CHANGELOG.md is read from the commit the tag points at
+          fetch-depth: 0
+
+      - name: Derive the version from the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::tag '$TAG' is not v<semver> — not guessing a version from it."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_ENV"
+
+      - name: Extract the CHANGELOG.md section for this version
+        env:
+          VERSION: ${{ env.version }}
+        run: |
+          set -euo pipefail
+          # Literal prefix match on the Keep-a-Changelog heading (index(), not a regex:
+          # the version's dots must not become pattern wildcards, and the date separator
+          # after `]` varies — both `-` and `—` are already in the file).
+          # The section ends at the next `## ` heading OR the link-reference footer at
+          # EOF (`[0.1.0]: https://...`). The terminator is tested BEFORE the start
+          # match so a duplicated `## [<version>]` heading terminates instead of
+          # concatenating the two bodies.
+          # Leading and trailing blank lines are trimmed so the body starts and ends clean.
+          awk -v ver="$VERSION" '
+            want && (/^## / || /^\[[^\]]*\]: /) { exit }
+            index($0, "## [" ver "]") == 1      { want = 1; next }
+            want                                { lines[++n] = $0 }
+            END {
+              while (n > 0 && lines[n] ~ /^[ \t]*$/) n--;
+              for (i = 1; i <= n && lines[i] ~ /^[ \t]*$/; i++);
+              for (; i <= n; i++) print lines[i];
+            }
+          ' CHANGELOG.md > "$RUNNER_TEMP/release-body.md"
+          if [[ ! -s "$RUNNER_TEMP/release-body.md" ]]; then
+            echo "::error::CHANGELOG.md has no '## [$VERSION]' section. The changelog is the source of truth for release notes — add the section on main first, then re-tag."
+            exit 1
+          fi
+          echo "notes: $(wc -l < "$RUNNER_TEMP/release-body.md") lines of CHANGELOG [$VERSION]"
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ env.version }}
+        run: |
+          set -euo pipefail
+          # Explicit fetch + --verify-tag: gh must find the owner's tag locally and fail
+          # if it is missing — the one thing this workflow must never do is create a tag.
+          git fetch --no-tags origin "refs/tags/$TAG:refs/tags/$TAG"
+          gh release create "$TAG" \
+            --verify-tag \
+            --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/release-body.md"
+          echo "release $TAG published with the CHANGELOG [$VERSION] section"
