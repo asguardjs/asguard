@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-anchors-account-management",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Account-management asguard anchor pack — login, profile settings, subscription billing, data and privacy (a small format-proving starter)",
   "keywords": [
     "guardrails",
@@ -41,7 +41,7 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
-    "@asguardjs/asguard-core": "^0.2.2"
+    "@asguardjs/asguard-core": "^0.2.3"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

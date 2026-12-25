@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-anchors-travel",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Travel-domain asguard anchor pack — flights, hotels, day planning, landmarks, billing and account status",
   "keywords": [
     "guardrails",
@@ -41,7 +41,7 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
-    "@asguardjs/asguard-core": "^0.2.2"
+    "@asguardjs/asguard-core": "^0.2.3"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

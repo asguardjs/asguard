@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-decisions-openai",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "OpenAI decisions adapter for asguard — maps the openai SDK onto asguard-core's DecisionPort",
   "keywords": [
     "guardrails",
@@ -41,7 +41,7 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
-    "@asguardjs/asguard-core": "^0.2.2",
+    "@asguardjs/asguard-core": "^0.2.3",
     "openai": "^6.0.0"
   },
   "devDependencies": {

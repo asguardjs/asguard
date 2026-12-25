@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-decisions-google",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Gemini decisions adapter for asguard — maps @google/genai onto asguard-core's DecisionPort",
   "keywords": [
     "guardrails",
@@ -42,7 +42,7 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
-    "@asguardjs/asguard-core": "^0.2.2",
+    "@asguardjs/asguard-core": "^0.2.3",
     "@google/genai": "^3.6.0"
   },
   "devDependencies": {
