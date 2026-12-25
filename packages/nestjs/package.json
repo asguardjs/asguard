@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-nestjs",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "NestJS module for asguard — forRoot/forRootAsync arms the cascade at init, TopicGuardService is the injectable one-call-per-turn surface",
   "keywords": [
     "guardrails",
@@ -40,12 +40,12 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@asguardjs/asguard": "^0.2.2"
+    "@asguardjs/asguard": "^0.2.3"
   },
   "peerDependencies": {
     "@nestjs/common": "^11",
     "@nestjs/swagger": "^11",
-    "@asguardjs/asguard-storage-pg": "^0.2.2",
+    "@asguardjs/asguard-storage-pg": "^0.2.3",
     "class-transformer": "^0.5",
     "class-validator": "^0.14",
     "reflect-metadata": ">=0.2"
@@ -67,7 +67,7 @@
     "@nestjs/swagger": "^11",
     "@nestjs/testing": "^11.1.27",
     "@types/node": "^22.20.7",
-    "@asguardjs/asguard-storage-pg": "^0.2.2",
+    "@asguardjs/asguard-storage-pg": "^0.2.3",
     "class-transformer": "^0.5",
     "class-validator": "^0.14",
     "reflect-metadata": "^0.2",

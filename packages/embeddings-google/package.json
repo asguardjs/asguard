@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-embeddings-google",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Gemini embedding adapter for asguard — maps @google/genai onto asguard-core's EmbeddingPort",
   "keywords": [
     "guardrails",
@@ -41,7 +41,7 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
-    "@asguardjs/asguard-core": "^0.2.2",
+    "@asguardjs/asguard-core": "^0.2.3",
     "@google/genai": "^3.6.0"
   },
   "devDependencies": {

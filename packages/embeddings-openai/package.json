@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard-embeddings-openai",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "OpenAI embedding adapter for asguard — maps the openai SDK onto asguard-core's EmbeddingPort",
   "keywords": [
     "guardrails",
@@ -40,7 +40,7 @@
     "typecheck": "tsc -p tsconfig.test.json --noEmit"
   },
   "dependencies": {
-    "@asguardjs/asguard-core": "^0.2.2",
+    "@asguardjs/asguard-core": "^0.2.3",
     "openai": "^6.0.0"
   },
   "devDependencies": {
