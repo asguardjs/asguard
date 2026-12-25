@@ -1,6 +1,6 @@
 {
   "name": "@asguardjs/asguard",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "asguard's simple front door — one call to arm the cascade (Gemini in, verdicts out)",
   "keywords": [
     "guardrails",
@@ -44,10 +44,10 @@
     "playground": "tsx src/playground.ts"
   },
   "dependencies": {
-    "@asguardjs/asguard-core": "^0.2.0",
-    "@asguardjs/asguard-decisions-google": "^0.2.0",
-    "@asguardjs/asguard-embeddings-google": "^0.2.0",
-    "@asguardjs/asguard-storage-pg": "^0.2.0"
+    "@asguardjs/asguard-core": "^0.2.2",
+    "@asguardjs/asguard-decisions-google": "^0.2.2",
+    "@asguardjs/asguard-embeddings-google": "^0.2.2",
+    "@asguardjs/asguard-storage-pg": "^0.2.2"
   },
   "devDependencies": {
     "typescript": "^7.0.2",
