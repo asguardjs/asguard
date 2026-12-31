@@ -6,6 +6,7 @@ import { AsguardPgError } from "./error";
 import { createPgAnchorStore } from "./pg-anchor-store";
 import { createPgDriftStore } from "./pg-drift-store";
 import { createPgModeStore } from "./pg-mode-store";
+import { createPgFailModeStore } from "./pg-fail-mode-store";
 import { createPgThresholdStore } from "./pg-threshold-store";
 import { createPgVerdictSink } from "./pg-verdict-sink";
 import { runRetention } from "./retention";
@@ -196,6 +197,9 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
     // The bands are provisioned like modes and drift — always, never telemetry-gated — so the
     // bundle carries the real store even when the ledger is withheld.
     thresholdStore: createPgThresholdStore(pool, { schema }),
+    // the operator's fail-mode switch. Provisioned like modes and drift — always, never
+    // telemetry-gated — because it is a control, not a record.
+    failModeStore: createPgFailModeStore(pool, { schema }),
     verdictSink: telemetry ? createPgVerdictSink(pool, { schema }) : QUIET_SINK,
     provision: () => provisionStores(pool, { telemetry, schema }),
     runRetention: (retentionOpts) => runRetention(pool, { ...retentionOpts, schema }),

@@ -362,6 +362,40 @@ export function defineStoreContract(name: string, make: () => Promise<StoresBund
       });
     });
 
+    // `failModeStore` is optional on `StoresBundle` for the same reason thresholdStore is, so
+    // the `!` is load-bearing the same way: an arm that ships without one fails HERE, loudly,
+    // instead of silently leaving every outage to fail open.
+    describe("failModeStore", () => {
+      it("an unknown agent resolves to open — fail-open is the default, never a stored row", async () => {
+        expect(await stores.failModeStore!.resolve("contract/agent/unknown")).toBe("open");
+      });
+
+      it("set then resolve roundtrips, and never leaks to another agent", async () => {
+        await stores.failModeStore!.set("contract/agent/strict", "closed");
+        expect(await stores.failModeStore!.resolve("contract/agent/strict")).toBe("closed");
+        expect(await stores.failModeStore!.resolve("contract/agent/untouched")).toBe("open");
+      });
+
+      it("flip it back and the row says open — a closed switch is not a one-way door", async () => {
+        await stores.failModeStore!.set("contract/agent/strict", "open");
+        expect(await stores.failModeStore!.resolve("contract/agent/strict")).toBe("open");
+      });
+
+      it("peek returns the stored row, with a Date where the arm tracks one", async () => {
+        await stores.failModeStore!.set("contract/agent/peeked", "closed");
+        const peeked = await stores.failModeStore!.peek!("contract/agent/peeked");
+        expect(peeked?.mode).toBe("closed");
+        // updatedAt is arm-dependent (absent on memory); present, it must be a Date, not a string.
+        if (peeked?.updatedAt !== undefined) expect(peeked.updatedAt).toBeInstanceOf(Date);
+      });
+
+      it("peek is undefined for an unknown agent — the raw read, not the default fallback", async () => {
+        const agent = "contract/agent/never-peeked";
+        expect(await stores.failModeStore!.resolve(agent)).toBe("open");
+        expect(await stores.failModeStore!.peek!(agent)).toBeUndefined();
+      });
+    });
+
     // `thresholdStore` is optional on `StoresBundle`, so the `!` is load-bearing: an arm that
     // ships without one fails HERE, loudly, instead of silently leaving the bands to the
     // config globals. Cases compare with `toBeCloseTo` because pg's `real` column rounds —

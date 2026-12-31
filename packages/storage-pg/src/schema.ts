@@ -73,6 +73,21 @@ export function modesDdl(schema: string): string {
 )`;
 }
 
+/**
+ * The per-agent fail-mode switch. The CHECK pins the two modes core's FailMode admits, because
+ * the API layers are not the only writers — an external psql or migration write can reach the
+ * table directly, and a value outside the pair would silently become a third behaviour that
+ * neither the guard nor an operator surface has a name for.
+ */
+export function failModesDdl(schema: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${qualified(schema, "asguard_fail_modes")} (
+  agent text PRIMARY KEY,
+  mode text NOT NULL CHECK (mode IN ('open','closed')),
+  updated_at timestamptz,
+  updated_by text
+)`;
+}
+
 /** Per-identity drift streaks and block windows. */
 export function driftDdl(schema: string): string {
   return `CREATE TABLE IF NOT EXISTS ${qualified(schema, "asguard_drift")} (
@@ -188,6 +203,9 @@ export function verdictsSessionTsIndexDdl(schema: string): string {
 export const ANCHORS_DDL = anchorsDdl(DEFAULT_PG_SCHEMA);
 export const ANCHORS_INDEX_DDL = anchorsIndexDdl(DEFAULT_PG_SCHEMA);
 export const MODES_DDL = modesDdl(DEFAULT_PG_SCHEMA);
+
+/** The fail-mode switch's DDL, for a caller that provisions one store at a time. */
+export const FAIL_MODES_DDL = failModesDdl(DEFAULT_PG_SCHEMA);
 export const DRIFT_DDL = driftDdl(DEFAULT_PG_SCHEMA);
 export const THRESHOLDS_DDL = thresholdsDdl(DEFAULT_PG_SCHEMA);
 export const VERDICTS_DDL = verdictsDdl(DEFAULT_PG_SCHEMA);
@@ -200,6 +218,9 @@ function anchorsSteps(schema: string): string[] {
 }
 function modesSteps(schema: string): string[] {
   return [createSchemaDdl(schema), VECTOR_EXTENSION_DDL, modesDdl(schema)];
+}
+function failModesSteps(schema: string): string[] {
+  return [createSchemaDdl(schema), failModesDdl(schema)];
 }
 function driftSteps(schema: string): string[] {
   return [createSchemaDdl(schema), VECTOR_EXTENSION_DDL, driftDdl(schema)];
@@ -249,6 +270,12 @@ export function provisionModes(pool: Pool, schema: string = DEFAULT_PG_SCHEMA): 
   return runSteps(pool, modesSteps(schema));
 }
 
+/** Fail-mode switch table — the operator's call on what a model outage costs. */
+export function provisionFailModes(pool: Pool, schema: string = DEFAULT_PG_SCHEMA): Promise<ProvisionResult> {
+  assertSchemaName(schema);
+  return runSteps(pool, failModesSteps(schema));
+}
+
 /** Drift table (extension first, for uniformity with its siblings). */
 export function provisionDrift(pool: Pool, schema: string = DEFAULT_PG_SCHEMA): Promise<ProvisionResult> {
   assertSchemaName(schema);
@@ -286,6 +313,7 @@ export async function provisionStores(pool: Pool, opts?: ProvisionOpts): Promise
     provisionAnchors,
     provisionModes,
     provisionDrift,
+    provisionFailModes,
     provisionThresholds,
   ];
   if (opts?.telemetry !== false) steps.push(provisionVerdicts);

@@ -7,6 +7,7 @@ import type { StoresBundle } from "@asguardjs/asguard-core";
 import { createPgStores } from "../src/create-pg-stores";
 import { createPgDriftStore } from "../src/pg-drift-store";
 import { createPgAnchorStore } from "../src/pg-anchor-store";
+import { createPgFailModeStore } from "../src/pg-fail-mode-store";
 import { createPgModeStore } from "../src/pg-mode-store";
 import { createPgThresholdStore } from "../src/pg-threshold-store";
 import { createPgVerdictSink, type PgSinkInput } from "../src/pg-verdict-sink";
@@ -90,13 +91,14 @@ describePg("pg verdict sink", () => {
   const make = async (): Promise<StoresBundle> => {
     await pool.query(
       "TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift, " +
-        '"asguard".asguard_thresholds, "asguard".asguard_verdicts',
+        '"asguard".asguard_fail_modes, "asguard".asguard_thresholds, "asguard".asguard_verdicts',
     );
     return {
       anchorStore: createPgAnchorStore(pool),
       modeStore: createPgModeStore(pool),
       driftStore: createPgDriftStore(pool),
       thresholdStore: createPgThresholdStore(pool),
+      failModeStore: createPgFailModeStore(pool),
       verdictSink: createPgVerdictSink(pool),
     };
   };
