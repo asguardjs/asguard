@@ -1,5 +1,5 @@
 import { TtlCache, hashContent } from "../cache";
-import { retryWithBackoff } from "./retry";
+import { retryPolicyOf, retryWithBackoff } from "./retry";
 import {
   REDIRECT_REASON,
   type AnchorRow, type AnchorStore, type BandFields, type EmbedBand, type EmbeddingPort,
@@ -259,7 +259,7 @@ export class EmbedTextLeg implements GuardLeg {
    */
   private async embed(input: GuardInput): Promise<Float32Array> {
     return retryWithBackoff(
-      this.deps.config.retryBackoffMs ?? [],
+      retryPolicyOf(this.deps.config),
       () => this.embedOnce(input),
       sleep,
       (failure, delayMs) =>

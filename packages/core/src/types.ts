@@ -158,17 +158,27 @@ export interface TopicGuardConfig {
    *  satisfy the port (same contract as `multimodalEnforce`); the legs fall back to 10_000. */
   timeoutDecisionsFileMs?: number;
   /**
-   * Delay before each retry of a failing model port, in ms — one entry per retry, so the array's
-   * length IS the retry count and `[]` disables retrying. The default grows exponentially: a
-   * provider shedding load answers fast, and asking again immediately is how a client turns a
-   * hiccup into an outage.
+   * The retry policy for a failing model port, in the shape Google's client libraries use —
+   * "truncated exponential backoff with jitter" — an order of magnitude faster, because a chat
+   * turn cannot wait out a mail sync. Each is optional and falls back to its default.
    *
-   * Each attempt races its own budget, so the worst case is (retries + 1) budgets plus the sum of
-   * the delays. With the defaults that is 300ms×3 + 600ms for an embed and 1.5s×3 + 600ms for a
-   * text decision — and a file turn, at 10s a try, is 30.6s. That is the deliberate price of not
-   * failing open on the first hiccup; shorten the schedule rather than the budgets to reduce it.
+   * The wait before retry n is `retryInitialDelayMs * retryMultiplier^(n-1)`, capped at
+   * `retryMaxDelayMs` and spread by `retryJitter`. The loop stops at `retryMaxAttempts` OR when
+   * `retryTotalTimeoutMs` of wall clock has been spent, whichever comes first — and the window
+   * wins, exactly as `totalTimeout` does in gax: an outage should stop costing the user time
+   * rather than keep spending it because a count has not run out. Set `retryMaxAttempts: 1` to
+   * disable retrying entirely.
+   *
+   * The FIRST retry is unconditional, whatever the window says — see `legs/retry.ts` for why
+   * that is a security property and not a convenience.
    */
-  retryBackoffMs?: readonly number[];
+  retryInitialDelayMs?: number;
+  retryMultiplier?: number;
+  retryMaxDelayMs?: number;
+  /** Spread around the nominal delay: 0.5 means half to one-and-a-half times. 0 disables. */
+  retryJitter?: number;
+  retryMaxAttempts?: number;
+  retryTotalTimeoutMs?: number;
   cacheMaxEntries: number; cacheTtlMs: number; modeCacheTtlMs: number;
   /** TTL for the cache in front of a `ThresholdStore`; read sites apply `?? 120_000`. Optional —
    *  pre-existing implementers satisfy the port (same contract as `multimodalEnforce`). */
@@ -196,7 +206,13 @@ export const DEFAULT_CONFIG: Readonly<TopicGuardConfig> = Object.freeze({
   timeoutEmbedMs: 300,
   timeoutDecisionsMs: 1500,
   timeoutDecisionsFileMs: 10_000,
-  retryBackoffMs: [100, 500],     // two retries, growing — the guard outlasts a provider hiccup
+  // the guard outlasts a provider hiccup: 50ms, 100, 200, 400, then 500 capped, jittered
+  retryInitialDelayMs: 50,
+  retryMultiplier: 2,
+  retryMaxDelayMs: 500,
+  retryJitter: 0.5,
+  retryMaxAttempts: 5,
+  retryTotalTimeoutMs: 5_000,
   cacheMaxEntries: 5000,
   cacheTtlMs: 3_600_000,
   modeCacheTtlMs: 15_000,

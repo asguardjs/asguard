@@ -36,7 +36,9 @@ function makeLeg(opts: {
   modalities?: readonly Modality[];
   respond?: (input: GuardInput, questions: readonly string[]) => Promise<DecisionAnswer[]>;
 } = {}) {
-  const config: TopicGuardConfig = { ...DEFAULT_CONFIG, ...opts.config };
+  // jitter pinned to 0: with a spread, the number of attempts that fit inside the retry
+  // window is random, and an exact log count would flake
+  const config: TopicGuardConfig = { ...DEFAULT_CONFIG, retryJitter: 0, ...opts.config };
   const { decisions, calls } = fakeDecisions(opts.respond ?? (() => Promise.resolve(q123(0.9))));
   const { logger, errors } = fakeLogger();
   const deps: DecisionsLegDeps = { decisions, config, logger };
@@ -158,12 +160,12 @@ describe("DecisionsLeg", () => {
     const { leg, errors } = makeLeg({ respond: () => Promise.reject(new Error("decision model down")) });
     const result = await leg.evaluate(guardInput("change my flight"));
     expect(result.verdict).toMatchObject({ action: "allow", leg: "decisions", flagged: true, confidence: 0 });
-    // the port is retried on the whole schedule before the leg gives up: two retry notices,
-    // then the fail-open. A single 429 used to switch the guardrail off for that turn outright.
-    expect(errors).toHaveLength(3);
+    // A rejection costs no time, so the ATTEMPT cap binds before the 5s window: all five
+    // attempts land, then the fail-open. A single 429 used to switch the guardrail off outright.
+    expect(errors).toHaveLength(5);
     expect(errors[0]?.message).toMatch(/retrying/);
-    expect(errors[1]?.message).toMatch(/retrying/);
-    expect(errors[2]?.meta?.timedOut).toBe(false);
+    expect(errors[3]?.message).toMatch(/retrying/);
+    expect(errors[4]?.meta?.timedOut).toBe(false);
   });
 
   it("malformed port response (no in-scope answer) → fail-open ALLOW, flagged", async () => {
@@ -183,13 +185,11 @@ describe("DecisionsLeg", () => {
       await vi.advanceTimersByTimeAsync(1);   // flush microtasks: ask issued, race armed
       // the whole schedule: budget, 100ms, budget, 500ms, budget — a forced timeout must cost
       // an attacker every bit of it, not hand them a free fail-open
-      await vi.advanceTimersByTimeAsync(3 * DEFAULT_CONFIG.timeoutDecisionsMs + 600);
+      await vi.advanceTimersByTimeAsync(10_000);   // well past the 5s window
       const result = await pending;
       expect(result.verdict).toMatchObject({ action: "allow", leg: "decisions", flagged: true, confidence: 0 });
-      expect(errors).toHaveLength(3);
-      expect(errors[0]?.message).toMatch(/retrying/);
-      expect(errors[1]?.message).toMatch(/retrying/);
-      expect(errors[2]?.meta?.timedOut).toBe(true);
+      expect(errors).toHaveLength(4);               // three retries fit the window, then the fail-open
+      expect(errors[3]?.meta?.timedOut).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -346,8 +346,8 @@ describe("DecisionsLeg — modalities", () => {
       confidence: 0,
       modality: kind,
     });
-    expect(errors).toHaveLength(3); // both scheduled retries, then the fail-open
-    expect(errors[2]?.meta?.modality).toBe(kind);
+    expect(errors).toHaveLength(5); // a rejection costs no time, so the attempt cap binds
+    expect(errors[4]?.meta?.modality).toBe(kind);
   });
 });
 
@@ -374,12 +374,14 @@ describe("DecisionsLeg — the judge budget by payload", () => {
       await vi.advanceTimersByTimeAsync(10_000 - DEFAULT_CONFIG.timeoutDecisionsMs);
       expect(errors).toHaveLength(1);                        // the first file budget fired: a retry
       expect(vi.getTimerCount()).toBe(1);                    // the backoff is armed
-      await vi.advanceTimersByTimeAsync(2 * 10_000 + 600);   // the rest of the schedule
+      await vi.advanceTimersByTimeAsync(2 * 10_000);          // the retry, then the window closes
       const result = await pending;
       expect(result.verdict).toMatchObject({ action: "allow", leg: "decisions", flagged: true, confidence: 0 });
-      expect(errors).toHaveLength(3);
-      // and the timeout error names the budget that actually fired
-      expect(errors[2]?.meta?.error).toBe("decisions timed out after 10000ms");
+      // at 10s a try the 5s window only admits ONE retry — the first is unconditional, the
+      // second is refused by the clock
+      expect(errors).toHaveLength(2);
+      expect(errors[0]?.message).toMatch(/retrying/);
+      expect(errors[1]?.meta?.error).toBe("decisions timed out after 10000ms");
     } finally {
       vi.useRealTimers();
     }
@@ -398,10 +400,10 @@ describe("DecisionsLeg — the judge budget by payload", () => {
       await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutDecisionsMs);   // 1500: not yet
       expect(errors).toHaveLength(0);
       expect(vi.getTimerCount()).toBe(1);
-      await vi.advanceTimersByTimeAsync(3 * 9000 + 600);          // the whole schedule
+      await vi.advanceTimersByTimeAsync(2 * 9000);               // one retry fits the window
       await pending;
-      expect(errors).toHaveLength(3);
-      expect(errors[2]?.meta?.error).toBe("decisions timed out after 9000ms");
+      expect(errors).toHaveLength(2);
+      expect(errors[1]?.meta?.error).toBe("decisions timed out after 9000ms");
     } finally {
       vi.useRealTimers();
     }
@@ -416,11 +418,11 @@ describe("DecisionsLeg — the judge budget by payload", () => {
       // it fires ON the text budget — nothing waits ten seconds for a text prefill
       await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutDecisionsMs);
       expect(errors).toHaveLength(1);                            // a retry notice, not a fail-open
-      await vi.advanceTimersByTimeAsync(2 * DEFAULT_CONFIG.timeoutDecisionsMs + 600);
+      await vi.advanceTimersByTimeAsync(10_000);                 // the window closes
       const result = await pending;
       expect(result.verdict).toMatchObject({ action: "allow", leg: "decisions", flagged: true, confidence: 0 });
-      expect(errors).toHaveLength(3);
-      expect(errors[2]?.meta?.error).toBe("decisions timed out after 1500ms");
+      expect(errors).toHaveLength(4);                           // three retries, then the fail-open
+      expect(errors[3]?.meta?.error).toBe("decisions timed out after 1500ms");
     } finally {
       vi.useRealTimers();
     }
@@ -432,10 +434,10 @@ describe("DecisionsLeg — the judge budget by payload", () => {
       const { leg, errors } = makeLeg({ respond: hang });
       const pending = leg.evaluate({ ...guardInput("a caption with no files"), attachments: [] });
       await vi.advanceTimersByTimeAsync(1);
-      await vi.advanceTimersByTimeAsync(3 * DEFAULT_CONFIG.timeoutDecisionsMs + 600);
+      await vi.advanceTimersByTimeAsync(10_000);                 // the window closes
       await pending;
-      expect(errors).toHaveLength(3);
-      expect(errors[2]?.meta?.error).toBe("decisions timed out after 1500ms");
+      expect(errors).toHaveLength(4);
+      expect(errors[3]?.meta?.error).toBe("decisions timed out after 1500ms");
     } finally {
       vi.useRealTimers();
     }

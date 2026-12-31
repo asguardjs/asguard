@@ -81,7 +81,11 @@ function fakeLogger() {
 // The brief's redirect fixture ("poem about Paris", 3 words) must reach the block band, so this
 // fixture drops the short-message limit to 2: "poem about Paris" (3 words) redirects while "cake"
 // (1 word) abstains on the short rule. DEFAULT_CONFIG's limit of 6 is pinned separately below.
-const LEG_CONFIG: TopicGuardConfig = { ...DEFAULT_CONFIG, shortMessageWordLimit: 2 };
+const LEG_CONFIG: TopicGuardConfig = {
+  ...DEFAULT_CONFIG,
+  shortMessageWordLimit: 2,
+  retryJitter: 0, // with a spread, the attempts that fit the window are random — counts would flake
+};
 
 function makeLeg(opts: {
   rows?: AnchorRow[];
@@ -322,11 +326,10 @@ describe("EmbedTextLeg", () => {
     const { leg, errors } = makeLeg({ embed: () => Promise.reject(new Error("embedding api down")) });
     const result = await leg.evaluate(guardInput("Greece trip"));
     expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
-    // the whole schedule runs before the leg gives up: two retry notices, then the fail-open
-    expect(errors).toHaveLength(3);
+    // 300ms a try, so all five attempts fit the 5s window: four retry notices, then the fail-open
+    expect(errors).toHaveLength(5);
     expect(errors[0]?.message).toMatch(/retrying/);
-    expect(errors[1]?.message).toMatch(/retrying/);
-    expect(errors[2]?.meta?.timedOut).toBe(false);
+    expect(errors[4]?.meta?.timedOut).toBe(false);
   });
 
   it("never-resolving embedding port → timeout fail-open ALLOW under fake timers", async () => {
@@ -339,11 +342,11 @@ describe("EmbedTextLeg", () => {
       await vi.advanceTimersByTimeAsync(1);   // flush microtasks: anchors load → embed → sleep armed
       // the whole schedule: budget, 100ms, budget, 500ms, budget — a forced timeout must cost an
       // attacker every bit of it, not hand them a free fail-open
-      await vi.advanceTimersByTimeAsync(3 * DEFAULT_CONFIG.timeoutEmbedMs + 600);
+      await vi.advanceTimersByTimeAsync(10_000);   // well past the window
       const result = await pending;
       expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
-      expect(errors).toHaveLength(3);
-      expect(errors[2]?.meta?.timedOut).toBe(true);
+      expect(errors).toHaveLength(5);               // the attempt cap binds before the window does
+      expect(errors[4]?.meta?.timedOut).toBe(true);
     } finally {
       vi.useRealTimers();
     }

@@ -4,7 +4,7 @@ import {
   type GuardInput, type GuardLeg, type GuardLegContext, type LegResult, type LoggerPort, type Modality,
   type ThresholdOverrides, type TopicGuardConfig, type Verdict, type VerdictAction,
 } from "../types";
-import { retryWithBackoff } from "./retry";
+import { retryPolicyOf, retryWithBackoff } from "./retry";
 
 /** The five thresholds a context (or the deps' globals) always carries in full. */
 type ResolvedThresholds = Required<ThresholdOverrides>;
@@ -159,7 +159,7 @@ export class DecisionsLeg implements GuardLeg {
       ? (this.deps.config.timeoutDecisionsFileMs ?? 10_000)
       : this.deps.config.timeoutDecisionsMs;
     return retryWithBackoff(
-      this.deps.config.retryBackoffMs ?? [],
+      retryPolicyOf(this.deps.config),
       () => this.askOnce(escalated, budget),
       sleep,
       (failure, delayMs) =>
