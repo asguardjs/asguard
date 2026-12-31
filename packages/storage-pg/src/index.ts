@@ -8,6 +8,7 @@ export {
   ANCHORS_DDL, ANCHORS_INDEX_DDL, DRIFT_DDL, MODES_DDL, THRESHOLDS_DDL,
   VECTOR_EXTENSION_DDL, VERDICTS_DDL, VERDICTS_TS_INDEX_DDL, VERDICTS_SESSION_TS_INDEX_DDL,
   anchorsDdl, anchorsIndexDdl, createSchemaDdl, driftDdl, failModesDdl, modesDdl, thresholdsDdl,
+  verdictsFailedOpenDdl,
   verdictsDdl, verdictsEmbedModelDdl, verdictsSessionIdDdl, verdictsSessionTsIndexDdl, verdictsTsIndexDdl,
   verdictsV2BandColumnDdl, verdictsV2PColumnDdl,
   DEFAULT_PG_SCHEMA,

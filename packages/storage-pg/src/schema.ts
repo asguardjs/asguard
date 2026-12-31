@@ -140,6 +140,10 @@ export function verdictsDdl(schema: string): string {
   latency_ms integer NOT NULL,
   reason text,
   original_action text,
+  -- true when the verdict exists only because the guard could not evaluate: a port was down,
+  -- timed out, or answered garbage. Its own column, NOT a reuse of flagged — flagged means
+  -- "allowed despite a signal", which an earned allow can also be. NULL on rows older than it.
+  failed_open boolean,
   embedding vector(768),
   message_id text,
   lang text,
@@ -156,6 +160,16 @@ export function verdictsDdl(schema: string): string {
  */
 export function verdictsEmbedModelDdl(schema: string): string {
   return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS embed_model text`;
+}
+
+/**
+ * Same additive contract: the ALTER runs after the CREATE, so a table boot already made gains
+ * `failed_open` with its rows standing. Pre-column rows read NULL rather than false — they are
+ * not "known not to have failed open", they are "from before anyone asked", and the distinction
+ * keeps a historical count from reading as zero.
+ */
+export function verdictsFailedOpenDdl(schema: string): string {
+  return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS failed_open boolean`;
 }
 
 /**
@@ -235,6 +249,7 @@ function verdictsSteps(schema: string): string[] {
     verdictsDdl(schema),
     verdictsEmbedModelDdl(schema),
     verdictsSessionIdDdl(schema),
+    verdictsFailedOpenDdl(schema),
     verdictsV2PColumnDdl(schema),
     verdictsV2BandColumnDdl(schema),
     verdictsTsIndexDdl(schema),

@@ -161,6 +161,7 @@ describePg("ledger read surface", () => {
       allowed: 2,
       deflected: 1,
       ambiguous: 1,
+      failedOpen: 0, // none of these fixtures failed open — the count is a real zero, not a default
       byLeg: { "embed-text": 1, orchestrator: 2 },
     });
   });
@@ -195,6 +196,7 @@ describePg("ledger read surface", () => {
       allowed: 1,
       deflected: 3, // redirect literal + block literal + the would-have-block
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: { decisions: 1, drift: 1, orchestrator: 2 },
     });
   });
@@ -209,6 +211,7 @@ describePg("ledger read surface", () => {
       allowed: 1,
       deflected: 0,
       ambiguous: 1, // the band bucket, NOT a third exclusive pile
+      failedOpen: 0,
       byLeg: { "embed-text": 1 },
     });
   });
@@ -219,6 +222,7 @@ describePg("ledger read surface", () => {
       allowed: 0,
       deflected: 0,
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: {},
     });
     expect(await recentVerdicts({ pool })).toEqual([]);
@@ -667,6 +671,7 @@ describePg("ledger read surface", () => {
       allowed: 2,
       deflected: 0,
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: { "embed-text": 1, decisions: 1 },
     });
     expect((await recentVerdicts({ pool }, { schema: CUSTOM_SCHEMA })).map((r) => r.agent)).toEqual([
@@ -720,6 +725,7 @@ describePg("ledger read surface", () => {
       allowed: 1,
       deflected: 0,
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: { "embed-text": 1 },
     });
     expect(await recentVerdicts({ connectionString: PG_URL as string })).toHaveLength(1);

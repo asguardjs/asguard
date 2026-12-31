@@ -160,3 +160,46 @@ describe("the fail-mode switch", () => {
     expect(await guard.check(input())).toMatchObject({ action: "allow", flagged: false });
   });
 });
+
+describe("a fail-open is measurable — it is marked on the verdict, not just logged", () => {
+  it("a failed leg's verdict carries failedOpen, so the ledger can count it", async () => {
+    const { guard } = harness();
+    const verdict = await guard.check(input());
+    expect(verdict.failedOpen).toBe(true);
+  });
+
+  it("fail-CLOSED marks the block it produced — the operator can see the switch fired", async () => {
+    const { guard } = harness({ failModes: fakeFailModes({ abigail: "closed" }).store });
+    const verdict = await guard.check(input());
+    expect(verdict.failedOpen).toBe(true);
+    expect(verdict.action).toBe("block");
+  });
+
+  it("a healthy verdict carries no such mark — an earned allow is not a fail-open", async () => {
+    const healthy: GuardLeg = {
+      name: "decisions",
+      modality: "text",
+      supports: () => true,
+      evaluate: () =>
+        Promise.resolve({
+          verdict: { action: "allow", confidence: 0.97, leg: "decisions", modality: "text", latencyMs: 1, flagged: false },
+        }),
+    };
+    const guard = createTopicGuard({
+      legs: [healthy],
+      drift: new DriftTracker({
+        store: createMemoryStores().driftStore,
+        config: DEFAULT_CONFIG,
+        logger: { error: () => {} },
+        now: () => new Date(FIXED_NOW_MS),
+      }),
+      sink: { write: () => Promise.resolve() },
+      modes: createMemoryStores({ defaultMode: "enforce" }).modeStore,
+      config: DEFAULT_CONFIG,
+      logger: { error: () => {} },
+      now: () => FIXED_NOW_MS,
+    });
+    const verdict = await guard.check(input());
+    expect(verdict.failedOpen).toBeUndefined();
+  });
+});

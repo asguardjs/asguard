@@ -20,6 +20,12 @@ export interface LedgerSummary {
   deflected: number;
   /** `embed_band = 'ambiguous'` — overlaps `allowed`/`deflected`; never a third exclusive bucket. */
   ambiguous: number;
+  /**
+   * Turns that went out UNEXAMINED — the guard could not evaluate and failed open. Overlaps
+   * `allowed` and `deflected` (a fail-CLOSED turn is counted in both). This is the number that
+   * says how much protection was actually delivered, as opposed to how many verdicts were written.
+   */
+  failedOpen: number;
   byLeg: Record<string, number>;
 }
 
@@ -83,7 +89,8 @@ const statsSql = (schema: string): string => `
     (count(*))::int AS total,
     (count(*) FILTER (WHERE COALESCE(original_action, action) = 'allow'))::int AS allowed,
     (count(*) FILTER (WHERE COALESCE(original_action, action) IN ('redirect', 'block')))::int AS deflected,
-    (count(*) FILTER (WHERE embed_band = 'ambiguous'))::int AS ambiguous
+    (count(*) FILTER (WHERE embed_band = 'ambiguous'))::int AS ambiguous,
+    (count(*) FILTER (WHERE failed_open))::int AS failed_open
   FROM "${schema}".asguard_verdicts`;
 
 const byLegSql = (schema: string): string =>
@@ -261,12 +268,14 @@ export async function ledgerStats(deps: PgDeps, opts: LedgerStatsOpts = {}): Pro
   try {
     return await withPool(deps, async (pool) => {
       const counts = await pool.query<{
-        total: number; allowed: number; deflected: number; ambiguous: number;
+        total: number; allowed: number; deflected: number; ambiguous: number; failed_open: number;
       }>(statsSql(schema));
       const legs = await pool.query<{ leg: string; n: number }>(byLegSql(schema));
       const byLeg: Record<string, number> = {};
       for (const row of legs.rows) byLeg[row.leg] = row.n;
-      return { ...counts.rows[0]!, byLeg };
+      // the column is snake_case in SQL and camelCase on the summary, like every other read here
+      const { failed_open, ...rest } = counts.rows[0]!;
+      return { ...rest, failedOpen: failed_open, byLeg };
     });
   } catch (err) {
     throw wrapPgError(err);

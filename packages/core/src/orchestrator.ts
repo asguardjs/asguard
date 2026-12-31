@@ -97,9 +97,9 @@ export function createTopicGuard(deps: TopicGuardDeps): {
   async function failedLeg(agent: string, input: GuardInput, leg: string, startedAt: number): Promise<Verdict> {
     if ((await resolveFailMode(agent)) === "closed") {
       const verdict = blockVerdict(input.modality, elapsed(startedAt));
-      return { ...verdict, leg, flagged: true, reason: MODEL_UNAVAILABLE_REASON };
+      return { ...verdict, leg, flagged: true, reason: MODEL_UNAVAILABLE_REASON, failedOpen: true };
     }
-    return allowVerdict(input.modality, elapsed(startedAt), true, leg);
+    return { ...allowVerdict(input.modality, elapsed(startedAt), true, leg), failedOpen: true };
   }
 
   async function resolveMode(agent: string): Promise<GuardMode> {

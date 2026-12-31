@@ -37,6 +37,14 @@ export interface Verdict {
   reason?: string;                 // REDIRECT_REASON | BLOCK_REASON on redirect/block
   bands?: BandFields;
   signals?: Record<string, unknown>;
+  /**
+   * True when this verdict exists only because the guard COULD NOT EVALUATE — a port was down,
+   * timed out, or answered garbage. Distinct from `flagged`, which means "allowed despite a
+   * signal that would have deflected" and is set by both an earned allow and a fallback one.
+   * Persisted as its own ledger column so "how many turns went out unexamined" is a query
+   * rather than a log-grep. Absent on every verdict the guard actually earned.
+   */
+  failedOpen?: boolean;
 }
 
 export interface LegResult {
