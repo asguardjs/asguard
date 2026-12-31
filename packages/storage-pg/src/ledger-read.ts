@@ -27,6 +27,21 @@ export interface LedgerSummary {
    */
   failedOpen: number;
   byLeg: Record<string, number>;
+  /**
+   * The band distribution per modality — the read that answers "are the embed thresholds, which
+   * were fitted on typed messages, misbanding file-turn captions?". A `block` count on a
+   * non-text modality is a false deflection waiting to be found; the fit never saw a caption.
+   */
+  byModality: Record<string, ModalityBands>;
+}
+
+/** One modality's slice of the ledger: how its verdicts banded, and how many went unexamined. */
+export interface ModalityBands {
+  total: number;
+  embedPass: number;
+  embedAmbiguous: number;
+  embedBlock: number;
+  failedOpen: number;
 }
 
 /** One recent verdict, the feed `recentVerdicts` returns. */
@@ -92,6 +107,15 @@ const statsSql = (schema: string): string => `
     (count(*) FILTER (WHERE embed_band = 'ambiguous'))::int AS ambiguous,
     (count(*) FILTER (WHERE failed_open))::int AS failed_open
   FROM "${schema}".asguard_verdicts`;
+
+const byModalitySql = (schema: string): string => `
+  SELECT modality,
+    (count(*))::int AS total,
+    (count(*) FILTER (WHERE embed_band = 'pass'))::int AS embed_pass,
+    (count(*) FILTER (WHERE embed_band = 'ambiguous'))::int AS embed_ambiguous,
+    (count(*) FILTER (WHERE embed_band = 'block'))::int AS embed_block,
+    (count(*) FILTER (WHERE failed_open))::int AS failed_open
+  FROM "${schema}".asguard_verdicts GROUP BY modality ORDER BY modality`;
 
 const byLegSql = (schema: string): string =>
   `SELECT leg, (count(*))::int AS n FROM "${schema}".asguard_verdicts GROUP BY leg ORDER BY leg`;
@@ -273,9 +297,23 @@ export async function ledgerStats(deps: PgDeps, opts: LedgerStatsOpts = {}): Pro
       const legs = await pool.query<{ leg: string; n: number }>(byLegSql(schema));
       const byLeg: Record<string, number> = {};
       for (const row of legs.rows) byLeg[row.leg] = row.n;
+      const modalities = await pool.query<{
+        modality: string; total: number; embed_pass: number; embed_ambiguous: number;
+        embed_block: number; failed_open: number;
+      }>(byModalitySql(schema));
+      const byModality: Record<string, ModalityBands> = {};
+      for (const row of modalities.rows) {
+        byModality[row.modality] = {
+          total: row.total,
+          embedPass: row.embed_pass,
+          embedAmbiguous: row.embed_ambiguous,
+          embedBlock: row.embed_block,
+          failedOpen: row.failed_open,
+        };
+      }
       // the column is snake_case in SQL and camelCase on the summary, like every other read here
       const { failed_open, ...rest } = counts.rows[0]!;
-      return { ...rest, failedOpen: failed_open, byLeg };
+      return { ...rest, failedOpen: failed_open, byLeg, byModality };
     });
   } catch (err) {
     throw wrapPgError(err);

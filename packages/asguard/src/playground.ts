@@ -401,11 +401,34 @@ const NO_PERSISTENT_LEDGER =
  */
 export function renderLedgerSummary(summary: LedgerSummary): string[] {
   const legs = Object.keys(summary.byLeg).sort();
-  return [
+  const lines = [
     `  ledger: ${summary.total} verdict${summary.total === 1 ? "" : "s"} — allowed ${summary.allowed}, deflected ${summary.deflected}, ` +
       `ambiguous ${summary.ambiguous}`,
     `  by leg: ${legs.map((leg) => `${leg} ${summary.byLeg[leg]}`).join(", ") || "none"}`,
   ];
+  // Only when it happened: a zero here is good news and a line saying so is noise.
+  if (summary.failedOpen > 0) {
+    lines.push(
+      `  unexamined: ${summary.failedOpen} — the guard could not evaluate and failed open`,
+    );
+  }
+  // The band distribution per modality. This is the line that answers whether the embed
+  // thresholds — fitted on typed messages — are misbanding file-turn captions: a nonzero
+  // block count on a non-text modality is a false deflection waiting to be found.
+  const modalities = Object.keys(summary.byModality ?? {}).sort();
+  if (modalities.length > 0) {
+    lines.push(
+      `  by modality: ` +
+        modalities
+          .map((name) => {
+            const band = summary.byModality[name]!;
+            return `${name} ${band.total} (pass ${band.embedPass}, ambiguous ${band.embedAmbiguous}, ` +
+              `block ${band.embedBlock}${band.failedOpen > 0 ? `, unexamined ${band.failedOpen}` : ""})`;
+          })
+          .join(", "),
+    );
+  }
+  return lines;
 }
 
 /**

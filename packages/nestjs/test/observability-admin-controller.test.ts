@@ -340,6 +340,8 @@ describe("ObservabilityAdminController — GET ledger", () => {
       deflected: 20,
       ambiguous: 7,
       byLeg: { "embed-text": 60, decisions: 30, drift: 10 },
+      failedOpen: 0,
+      byModality: {},
     };
     reads.ledgerStats.mockResolvedValue(stats);
     const { ctx } = makeCtx({ pg: PG_DEPS });
@@ -347,7 +349,11 @@ describe("ObservabilityAdminController — GET ledger", () => {
 
     const dto: LedgerSummaryDto = await controller.ledger();
     expect(dto).toEqual(stats);
-    expect(Object.keys(dto).sort()).toEqual(["allowed", "ambiguous", "byLeg", "deflected", "total"]);
+    // failedOpen and byModality ride along: the admin surface is where an operator asks how
+    // much protection was actually delivered, so the measurement has to reach the API
+    expect(Object.keys(dto).sort()).toEqual([
+      "allowed", "ambiguous", "byLeg", "byModality", "deflected", "failedOpen", "total",
+    ]);
     expect(dto.byLeg).toEqual({ "embed-text": 60, decisions: 30, drift: 10 });
     expect(reads.ledgerStats).toHaveBeenCalledWith(PG_DEPS, { schema: "asguard" });
   });
@@ -370,6 +376,8 @@ describe("ObservabilityAdminController — the configured schema rides every rea
     reads.getVerdict.mockResolvedValue(verdictRecord());
     reads.ledgerStats.mockResolvedValue({
       total: 1, allowed: 1, deflected: 0, ambiguous: 0, byLeg: {},
+      failedOpen: 0,
+      byModality: {},
     });
     const { ctx } = makeCtx({ pg: PG_DEPS, schema });
     const { controller } = await boot(ctx);
@@ -443,9 +451,11 @@ describe("ObservabilityAdminController route and swagger metadata", () => {
     expect(Object.keys(record.schema.properties as Record<string, SchemaObject>)).not.toContain("embedding");
 
     const summary = generateSchema(LedgerSummaryDto);
-    expect(Object.keys(summary.schema.properties as Record<string, SchemaObject>).sort()).toEqual(
-      ["allowed", "ambiguous", "byLeg", "deflected", "total"],
-    );
+    // failedOpen and byModality are documented too — an operator reading the Swagger page should
+    // see the measurement, not discover it by probing the endpoint
+    expect(Object.keys(summary.schema.properties as Record<string, SchemaObject>).sort()).toEqual([
+      "allowed", "ambiguous", "byLeg", "byModality", "deflected", "failedOpen", "total",
+    ]);
 
     const feed = generateSchema(VerdictsResult);
     expect(Object.keys(feed.schema.properties as Record<string, SchemaObject>).sort()).toEqual(["verdicts"]);
