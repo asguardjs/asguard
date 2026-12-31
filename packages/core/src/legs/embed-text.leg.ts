@@ -1,4 +1,5 @@
 import { TtlCache, hashContent } from "../cache";
+import { retryWithBackoff } from "./retry";
 import {
   REDIRECT_REASON,
   type AnchorRow, type AnchorStore, type BandFields, type EmbedBand, type EmbeddingPort,
@@ -102,6 +103,7 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * and thresholds alone, a caption banded on a text turn would replay for the same caption on a
  * file turn — stamping \"text\" on a verdict about an image, and writing that to the ledger.
  */
+
 function verdictCacheKey(content: string, thresholds: ScoreThresholds, modality: Modality): string {
   return `${hashContent(content)}|${thresholds.tauPass},${thresholds.tauBlock},${thresholds.margin}|${modality}`;
 }
@@ -248,7 +250,7 @@ export class EmbedTextLeg implements GuardLeg {
   }
 
   /**
-   * Rate-limit immunity: one more attempt, inside the budget the leg already had.
+   * Rate-limit immunity: the configured backoff schedule, each attempt on its own budget.
    *
    * The adapters never retry — that is their documented contract in all four packages, and it is
    * right: retry policy belongs to the caller. So the leg does it, exactly as `bench`'s
@@ -256,15 +258,17 @@ export class EmbedTextLeg implements GuardLeg {
    * timeout — switched the guardrail off for that turn and let the message through unexamined.
    */
   private async embed(input: GuardInput): Promise<Float32Array> {
-    try {
-      return await this.embedOnce(input);
-    } catch (first) {
-      this.deps.logger.error("embed attempt failed — retrying once", {
-        leg: this.name,
-        error: first instanceof Error ? first.message : String(first),
-      });
-      return this.embedOnce(input);
-    }
+    return retryWithBackoff(
+      this.deps.config.retryBackoffMs ?? [],
+      () => this.embedOnce(input),
+      sleep,
+      (failure, delayMs) =>
+        this.deps.logger.error("embed attempt failed — retrying", {
+          leg: this.name,
+          delayMs,
+          error: failure instanceof Error ? failure.message : String(failure),
+        }),
+    );
   }
 
   /** Fail-open is a design constant (§cascade ⑥): a broken guard must never take chat down. */

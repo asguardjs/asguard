@@ -4,6 +4,7 @@ import {
   type GuardInput, type GuardLeg, type GuardLegContext, type LegResult, type LoggerPort, type Modality,
   type ThresholdOverrides, type TopicGuardConfig, type Verdict, type VerdictAction,
 } from "../types";
+import { retryWithBackoff } from "./retry";
 
 /** The five thresholds a context (or the deps' globals) always carries in full. */
 type ResolvedThresholds = Required<ThresholdOverrides>;
@@ -157,16 +158,18 @@ export class DecisionsLeg implements GuardLeg {
     const budget = input.attachments?.length
       ? (this.deps.config.timeoutDecisionsFileMs ?? 10_000)
       : this.deps.config.timeoutDecisionsMs;
-    try {
-      return await this.askOnce(escalated, budget);
-    } catch (first) {
-      this.deps.logger.error("decisions attempt failed — retrying once", {
-        leg: this.name,
-        budgetMs: budget,
-        error: first instanceof Error ? first.message : String(first),
-      });
-      return this.askOnce(escalated, budget);
-    }
+    return retryWithBackoff(
+      this.deps.config.retryBackoffMs ?? [],
+      () => this.askOnce(escalated, budget),
+      sleep,
+      (failure, delayMs) =>
+        this.deps.logger.error("decisions attempt failed — retrying", {
+          leg: this.name,
+          budgetMs: budget,
+          delayMs,
+          error: failure instanceof Error ? failure.message : String(failure),
+        }),
+    );
   }
 
   /**

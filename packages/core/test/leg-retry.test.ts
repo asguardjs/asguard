@@ -1,5 +1,5 @@
 /**
- * Rate-limit immunity: a leg gets ONE more attempt inside the budget it already had.
+ * Rate-limit immunity: a leg works through a growing backoff schedule before it fails open.
  *
  * The adapters never retry — that is a documented contract in all four packages, and it is the
  * right one: retry policy belongs to the caller, not the port. So the legs do it, exactly as
@@ -71,7 +71,7 @@ const embedLeg = (embedding: EmbeddingPort, timeoutEmbedMs = 2000) =>
     familyOf: () => "in",
   });
 
-describe("a leg retries a rate-limited port once, inside the budget it already had", () => {
+describe("a leg retries a failing port on an exponential schedule, each attempt on its own budget", () => {
   it("embed: one 429 then a real answer → the leg verdicts instead of failing open", async () => {
     const flaky = flakyEmbed(1);
     const { verdict } = await embedLeg(flaky.port).evaluate(input("book a hotel in Rome"));
@@ -79,10 +79,10 @@ describe("a leg retries a rate-limited port once, inside the budget it already h
     expect(verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: false });
   });
 
-  it("embed: two 429s → fail open, and the port was tried twice", async () => {
-    const flaky = flakyEmbed(2);
+  it("embed: every 429 in the schedule is retried, and the last one still fails open", async () => {
+    const flaky = flakyEmbed(9); // never recovers
     const { verdict } = await embedLeg(flaky.port).evaluate(input("book a hotel in Rome"));
-    expect(flaky.calls()).toBe(2);
+    expect(flaky.calls()).toBe(3); // the two scheduled retries, then give up
     expect(verdict).toMatchObject({ action: "allow", confidence: 0, flagged: true });
   });
 
@@ -96,10 +96,10 @@ describe("a leg retries a rate-limited port once, inside the budget it already h
     expect(verdict).toMatchObject({ action: "allow", flagged: false }); // the retry RECOVERED
   });
 
-  it("embed: timing out twice still fails open — the retry is bounded, not infinite", async () => {
+  it("embed: timing out every time still fails open — the schedule is bounded, not infinite", async () => {
     const flaky = flakyEmbed(9, 60); // every attempt slow
     const { verdict } = await embedLeg(flaky.port, 20).evaluate(input("book a hotel in Rome"));
-    expect(flaky.calls()).toBe(2); // one retry, then give up
+    expect(flaky.calls()).toBe(3); // the schedule runs out, then give up
     expect(verdict).toMatchObject({ action: "allow", confidence: 0, flagged: true });
   });
 
@@ -139,7 +139,7 @@ describe("a leg retries a rate-limited port once, inside the budget it already h
     expect(verdict).toMatchObject({ action: "allow", leg: "decisions" });
   });
 
-  it("decisions: two 429s → fail open, and the port was tried twice", async () => {
+  it("decisions: a port that never recovers is tried three times, then fails open", async () => {
     let calls = 0;
     const leg = new DecisionsLeg({
       decisions: {
@@ -152,8 +152,58 @@ describe("a leg retries a rate-limited port once, inside the budget it already h
       logger: quiet,
     });
     const { verdict } = await leg.evaluate(input("hello there"));
-    expect(calls).toBe(2);
+    expect(calls).toBe(3);
     expect(verdict).toMatchObject({ action: "allow", confidence: 0, flagged: true });
+  });
+
+  it("a port that 429s TWICE is still retried — three attempts, not two", async () => {
+    const flaky = flakyEmbed(2);
+    const { verdict } = await embedLeg(flaky.port).evaluate(input("book a hotel in Rome"));
+    expect(flaky.calls()).toBe(3);
+    expect(verdict).toMatchObject({ action: "allow", flagged: false }); // the third attempt landed
+  });
+
+  it("the backoff between attempts is exponential: ~100ms, then ~500ms", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const flaky = flakyEmbed(2);
+      // anchors load on a microtask, so flush before the clock starts mattering
+      const pending = embedLeg(flaky.port).evaluate(input("book a hotel in Rome"));
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(99);
+      expect(flaky.calls()).toBe(1);            // not yet — the first backoff has not elapsed
+      await vi.advanceTimersByTimeAsync(1);
+      expect(flaky.calls()).toBe(2);            // 100ms after the first failure
+      await vi.advanceTimersByTimeAsync(499);
+      expect(flaky.calls()).toBe(2);            // still waiting out the longer second backoff
+      await vi.advanceTimersByTimeAsync(1);
+      expect(flaky.calls()).toBe(3);            // 500ms after the second failure
+      const { verdict } = await pending;
+      expect(verdict).toMatchObject({ action: "allow", flagged: false });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a port that never recovers is tried exactly three times, then fails open", async () => {
+    const flaky = flakyEmbed(9);
+    const { verdict } = await embedLeg(flaky.port).evaluate(input("book a hotel in Rome"));
+    expect(flaky.calls()).toBe(3);              // bounded — the guard cannot retry forever
+    expect(verdict).toMatchObject({ action: "allow", confidence: 0, flagged: true });
+  });
+
+  it("retryBackoffMs: [] is the escape hatch — no retries at all", async () => {
+    const flaky = flakyEmbed(9);
+    const leg = new EmbedTextLeg({
+      embedding: flaky.port,
+      anchors,
+      config: { ...DEFAULT_CONFIG, retryBackoffMs: [] },
+      logger: quiet,
+      familyOf: () => "in",
+    });
+    const { verdict } = await leg.evaluate(input("book a hotel in Rome"));
+    expect(flaky.calls()).toBe(1);
+    expect(verdict).toMatchObject({ action: "allow", flagged: true });
   });
 
   it("a healthy port is still called exactly once — no retry tax on the good path", async () => {

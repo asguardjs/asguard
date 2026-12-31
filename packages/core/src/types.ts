@@ -157,6 +157,18 @@ export interface TopicGuardConfig {
    *  prefill) is seconds, not the text budget's ~1.5s. Optional — pre-existing implementers
    *  satisfy the port (same contract as `multimodalEnforce`); the legs fall back to 10_000. */
   timeoutDecisionsFileMs?: number;
+  /**
+   * Delay before each retry of a failing model port, in ms — one entry per retry, so the array's
+   * length IS the retry count and `[]` disables retrying. The default grows exponentially: a
+   * provider shedding load answers fast, and asking again immediately is how a client turns a
+   * hiccup into an outage.
+   *
+   * Each attempt races its own budget, so the worst case is (retries + 1) budgets plus the sum of
+   * the delays. With the defaults that is 300ms×3 + 600ms for an embed and 1.5s×3 + 600ms for a
+   * text decision — and a file turn, at 10s a try, is 30.6s. That is the deliberate price of not
+   * failing open on the first hiccup; shorten the schedule rather than the budgets to reduce it.
+   */
+  retryBackoffMs?: readonly number[];
   cacheMaxEntries: number; cacheTtlMs: number; modeCacheTtlMs: number;
   /** TTL for the cache in front of a `ThresholdStore`; read sites apply `?? 120_000`. Optional —
    *  pre-existing implementers satisfy the port (same contract as `multimodalEnforce`). */
@@ -184,6 +196,7 @@ export const DEFAULT_CONFIG: Readonly<TopicGuardConfig> = Object.freeze({
   timeoutEmbedMs: 300,
   timeoutDecisionsMs: 1500,
   timeoutDecisionsFileMs: 10_000,
+  retryBackoffMs: [100, 500],     // two retries, growing — the guard outlasts a provider hiccup
   cacheMaxEntries: 5000,
   cacheTtlMs: 3_600_000,
   modeCacheTtlMs: 15_000,
