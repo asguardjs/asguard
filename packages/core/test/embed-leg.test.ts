@@ -337,10 +337,14 @@ describe("EmbedTextLeg", () => {
       const pending = leg.evaluate(guardInput("Greece trip"));
       await vi.advanceTimersByTimeAsync(1);   // flush microtasks: anchors load → embed → sleep armed
       await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutEmbedMs);
+      // the first timeout is RETRIED on a fresh budget — a forced timeout must cost an attacker
+      // two budgets, not hand them a free fail-open
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutEmbedMs);
       const result = await pending;
       expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
-      expect(errors).toHaveLength(1);
-      expect(errors[0]?.meta?.timedOut).toBe(true);
+      expect(errors).toHaveLength(2);
+      expect(errors[0]?.message).toMatch(/retrying once/);
+      expect(errors[1]?.meta?.timedOut).toBe(true);
     } finally {
       vi.useRealTimers();
     }

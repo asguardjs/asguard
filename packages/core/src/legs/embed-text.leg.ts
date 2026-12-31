@@ -223,13 +223,16 @@ export class EmbedTextLeg implements GuardLeg {
   }
 
   /**
-   * One port attempt, raced against whatever is left of `deadline`.
+   * One port attempt, raced against its own budget.
    *
-   * The deadline — not a fresh budget per attempt — is what keeps the retry free: a rate limit
-   * comes back in ~100ms, so a second attempt fits inside what was already allowed, while a
-   * port that TIMED OUT leaves nothing and the retry is skipped rather than waited on.
+   * A FRESH budget per attempt, deliberately. Sharing one deadline between both attempts would
+   * mean a port that timed out leaves nothing for the retry — and that is a bypass: an attacker
+   * who can make the encoder slow gets a guaranteed fail-open with no retry at all, while a
+   * fast 429 earns a second chance. The asymmetry is the vulnerability, so there is none: every
+   * failure, fast or slow, gets the same one retry. Worst case is twice the budget, and paying
+   * it is the point — a turn that takes 4s to examine beats one that goes out unexamined in 2.
    */
-  private async embedOnce(input: GuardInput, deadline: number): Promise<Float32Array> {
+  private async embedOnce(input: GuardInput): Promise<Float32Array> {
     // the caption is text even when the turn is not: telling the port "image" while handing it
     // a string would ask a multimodal encoder to embed a modality it was not given the bytes for
     const call = this.deps.embedding.embed(input.content, { modality: this.modality });
@@ -238,7 +241,7 @@ export class EmbedTextLeg implements GuardLeg {
       { timedOut: false; vector: Float32Array } | { timedOut: true }
     >([
       call.then((result) => ({ timedOut: false as const, vector: result.vector })),
-      sleep(deadline - Date.now()).then(() => ({ timedOut: true as const })),
+      sleep(this.deps.config.timeoutEmbedMs).then(() => ({ timedOut: true as const })),
     ]);
     if (settled.timedOut) throw new EmbedTimeoutError(this.deps.config.timeoutEmbedMs);
     return settled.vector;
@@ -249,20 +252,18 @@ export class EmbedTextLeg implements GuardLeg {
    *
    * The adapters never retry — that is their documented contract in all four packages, and it is
    * right: retry policy belongs to the caller. So the leg does it, exactly as `bench`'s
-   * `embedWithRetry` does for the calibration passes. Without this, a single 429 switched the
-   * guardrail off for that turn and let the message through unexamined.
+   * `embedWithRetry` does for the calibration passes. Without this, a single 429 — or a forced
+   * timeout — switched the guardrail off for that turn and let the message through unexamined.
    */
   private async embed(input: GuardInput): Promise<Float32Array> {
-    const deadline = Date.now() + this.deps.config.timeoutEmbedMs;
     try {
-      return await this.embedOnce(input, deadline);
+      return await this.embedOnce(input);
     } catch (first) {
-      if (deadline - Date.now() <= 0) throw first; // the budget is spent — nothing to retry into
-      this.deps.logger.error("embed attempt failed — retrying once inside the budget", {
+      this.deps.logger.error("embed attempt failed — retrying once", {
         leg: this.name,
         error: first instanceof Error ? first.message : String(first),
       });
-      return this.embedOnce(input, deadline);
+      return this.embedOnce(input);
     }
   }
 

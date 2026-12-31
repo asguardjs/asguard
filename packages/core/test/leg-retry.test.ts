@@ -86,11 +86,39 @@ describe("a leg retries a rate-limited port once, inside the budget it already h
     expect(verdict).toMatchObject({ action: "allow", confidence: 0, flagged: true });
   });
 
-  it("embed: a port that TIMES OUT is not retried — the budget is already spent", async () => {
+  it("embed: a port that TIMES OUT is retried with a FRESH budget — a forced timeout must not disable the guard", async () => {
+    // The first attempt is slow enough to blow the 40ms budget; the second answers at once.
+    // Skipping the retry here — because "the budget is spent" — would hand an attacker a
+    // reliable bypass: make the judge slow, and the turn goes out unexamined with no retry at all.
     const flaky = flakyEmbed(1, 60);
     const { verdict } = await embedLeg(flaky.port, 40).evaluate(input("book a hotel in Rome"));
-    expect(flaky.calls()).toBe(1); // no second attempt to wait on
-    expect(verdict).toMatchObject({ action: "allow", flagged: true });
+    expect(flaky.calls()).toBe(2);
+    expect(verdict).toMatchObject({ action: "allow", flagged: false }); // the retry RECOVERED
+  });
+
+  it("embed: timing out twice still fails open — the retry is bounded, not infinite", async () => {
+    const flaky = flakyEmbed(9, 60); // every attempt slow
+    const { verdict } = await embedLeg(flaky.port, 20).evaluate(input("book a hotel in Rome"));
+    expect(flaky.calls()).toBe(2); // one retry, then give up
+    expect(verdict).toMatchObject({ action: "allow", confidence: 0, flagged: true });
+  });
+
+  it("decisions: a port that TIMES OUT is retried with a fresh budget too", async () => {
+    let calls = 0;
+    const leg = new DecisionsLeg({
+      decisions: {
+        ask: async () => {
+          calls += 1;
+          if (calls === 1) return new Promise(() => {}); // never resolves
+          return [{ p: 0.97 }, { p: 0.01 }, { p: 0.01 }];
+        },
+      },
+      config: { ...DEFAULT_CONFIG, contextTurns: 0, timeoutDecisionsMs: 40 },
+      logger: quiet,
+    });
+    const { verdict } = await leg.evaluate(input("hello there"));
+    expect(calls).toBe(2);
+    expect(verdict).toMatchObject({ action: "allow", leg: "decisions", flagged: false });
   });
 
   it("decisions: one 429 then a real answer → the leg verdicts instead of failing open", async () => {
