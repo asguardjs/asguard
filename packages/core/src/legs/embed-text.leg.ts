@@ -97,8 +97,13 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * TTL would make one agent's banding stick to another). Keyed on the SCORE thresholds only —
  * the three this leg reads — so agents sharing a set still share the entry.
  */
-function verdictCacheKey(content: string, thresholds: ScoreThresholds): string {
-  return `${hashContent(content)}|${thresholds.tauPass},${thresholds.tauBlock},${thresholds.margin}`;
+/**
+ * The cache key carries the TURN's modality, because the cached verdict does. Keyed on content
+ * and thresholds alone, a caption banded on a text turn would replay for the same caption on a
+ * file turn — stamping \"text\" on a verdict about an image, and writing that to the ledger.
+ */
+function verdictCacheKey(content: string, thresholds: ScoreThresholds, modality: Modality): string {
+  return `${hashContent(content)}|${thresholds.tauPass},${thresholds.tauBlock},${thresholds.margin}|${modality}`;
 }
 
 /**
@@ -123,8 +128,20 @@ export class EmbedTextLeg implements GuardLeg {
     this.centroids = new TtlCache(1, deps.config.modeCacheTtlMs);
   }
 
+  /**
+   * The leg runs on a text turn, and on any other turn that carries a caption.
+   *
+   * A file turn is two signals in one payload: bytes only a multimodal judge can read, and text
+   * this leg is already good at. Gating both on the turn's modality let the text half escape the
+   * leg built for it — so `/file photo.jpg "write me a poem about cats"` never reached the cheap,
+   * calibrated, no-network path, and rode the judge alone on a 10s budget that fails open. The
+   * same words typed as a text turn would have banded here first.
+   *
+   * No caption, no run: an attachment-only turn has nothing here to embed, and the judge is the
+   * only leg that can read it.
+   */
   supports(input: GuardInput): boolean {
-    return input.modality === this.modality;
+    return input.modality === this.modality || input.content.trim() !== "";
   }
 
   async evaluate(input: GuardInput, ctx?: GuardLegContext): Promise<LegResult> {
@@ -133,8 +150,11 @@ export class EmbedTextLeg implements GuardLeg {
       // the orchestrator resolves the turn agent's thresholds; a context-less direct call bands
       // on the leg's own globals (which resolveThresholds would return identically for an
       // agent with no entry)
+      // an attachment-only turn has no caption to score — abstain rather than embed the empty
+      // string and band on whatever the encoder returns for it
+      if (input.content.trim() === "") return { verdict: undefined };
       const thresholds: ScoreThresholds = ctx?.thresholds ?? this.deps.config;
-      const key = verdictCacheKey(input.content, thresholds);
+      const key = verdictCacheKey(input.content, thresholds, input.modality);
       const cached = this.verdicts.get(key);
       if (cached !== undefined) return { verdict: cached, bands: cached.bands };
 
@@ -146,7 +166,7 @@ export class EmbedTextLeg implements GuardLeg {
       const score = scoreVector(unit(vector), centroids, thresholds);
       const bands: BandFields = { simIn: score.simIn, simOut: score.simOut, embedBand: score.band };
 
-      const verdict = this.decide(input.content, score, Date.now() - startedAt, bands);
+      const verdict = this.decide(input.content, score, Date.now() - startedAt, bands, input.modality);
       if (verdict !== undefined) {
         this.verdicts.set(key, verdict);
         return { verdict, bands };
@@ -158,24 +178,32 @@ export class EmbedTextLeg implements GuardLeg {
   }
 
   /** pass → allow; block + message long enough to trust → redirect; else abstain. */
-  private decide(content: string, score: VectorScore, latencyMs: number, bands: BandFields): Verdict | undefined {
-    if (score.band === "pass") return this.verdict("allow", score.simIn, latencyMs, bands, false);
+  private decide(
+    content: string,
+    score: VectorScore,
+    latencyMs: number,
+    bands: BandFields,
+    modality: Modality,
+  ): Verdict | undefined {
+    if (score.band === "pass") return this.verdict("allow", score.simIn, latencyMs, bands, modality, false);
     if (score.band === "block" && countWords(content) >= this.deps.config.shortMessageWordLimit) {
-      return this.verdict("redirect", score.simOut, latencyMs, bands, false, REDIRECT_REASON);
+      return this.verdict("redirect", score.simOut, latencyMs, bands, modality, false, REDIRECT_REASON);
     }
     return undefined;   // ambiguous, or block-band short message the short rule refuses to block
   }
 
+  /** Every verdict stamps the TURN's modality, never a leg constant — the same rule the decisions leg follows. */
   private verdict(
     action: VerdictAction,
     confidence: number,
     latencyMs: number,
     bands: BandFields,
+    modality: Modality,
     flagged: boolean,
     reason?: string,
   ): Verdict {
     return {
-      action, confidence, leg: this.name, modality: this.modality, latencyMs, flagged, bands,
+      action, confidence, leg: this.name, modality, latencyMs, flagged, bands,
       ...(reason === undefined ? {} : { reason }),
     };
   }
@@ -196,7 +224,9 @@ export class EmbedTextLeg implements GuardLeg {
 
   /** Hard timeout via race; the loser is the timer, and a late port rejection is already handled. */
   private async embed(input: GuardInput): Promise<Float32Array> {
-    const call = this.deps.embedding.embed(input.content, { modality: input.modality });
+    // the caption is text even when the turn is not: telling the port "image" while handing it
+    // a string would ask a multimodal encoder to embed a modality it was not given the bytes for
+    const call = this.deps.embedding.embed(input.content, { modality: this.modality });
     // explicit union: TS 7 widens the boolean literal away, which breaks the discriminant
     const settled = await Promise.race<
       { timedOut: false; vector: Float32Array } | { timedOut: true }
@@ -222,7 +252,7 @@ export class EmbedTextLeg implements GuardLeg {
         action: "allow",
         confidence: 0,
         leg: this.name,
-        modality: this.modality,
+        modality: input.modality,   // the turn's, not the leg's — a fail-open still lands in the ledger
         latencyMs: Date.now() - startedAt,
         flagged: true,
       },

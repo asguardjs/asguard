@@ -189,12 +189,30 @@ describe("buildCentroids", () => {
 });
 
 describe("EmbedTextLeg", () => {
-  it("supports only the text modality", () => {
+  it("supports a text turn, and a file turn that carries a caption", () => {
     const { leg } = makeLeg();
     expect(leg.name).toBe("embed-text");
-    expect(leg.modality).toBe("text");
+    expect(leg.modality).toBe("text"); // the leg's own constant: what it is BUILT for
     expect(leg.supports(guardInput("anything"))).toBe(true);
-    expect(leg.supports({ ...guardInput("anything"), modality: "image" })).toBe(false);
+    // a file turn is two signals in one payload: bytes only a multimodal judge can read, and
+    // text the embed leg is already good at. Gating both on the turn's modality let the text
+    // half escape the leg built for it — so the caption is embedded whatever it rides on.
+    expect(leg.supports({ ...guardInput("what is in this photo?"), modality: "image" })).toBe(true);
+  });
+
+  it("a file turn with NO caption is left to the judge — there is nothing here to embed", () => {
+    const { leg } = makeLeg();
+    expect(leg.supports({ ...guardInput(""), modality: "image" })).toBe(false);
+    expect(leg.supports({ ...guardInput("   "), modality: "pdf" })).toBe(false);
+  });
+
+  it("on a file turn the verdict stamps the TURN's modality, never the leg's constant", async () => {
+    const { leg } = makeLeg();
+    const { verdict } = await leg.evaluate({ ...guardInput(""), modality: "image" });
+    expect(verdict).toBeUndefined(); // nothing to embed, so no verdict at all
+    const out = await leg.evaluate({ ...guardInput("booking a hotel in Rome"), modality: "image" });
+    expect(out.verdict?.modality).toBe("image"); // and when it does verdict, it says image
+    expect(out.verdict?.leg).toBe("embed-text");
   });
 
   it("in-scope message → ALLOW from the embed leg (pass band)", async () => {
@@ -240,6 +258,33 @@ describe("EmbedTextLeg", () => {
     const result = await leg.evaluate(guardInput("Greece trip"));
     expect(result.verdict).toBeUndefined();
     expect(calls).toHaveLength(0);   // nothing to score against → no embedding call at all
+  });
+
+  it("a fail-open on a FILE turn stamps the turn's modality too — it still lands in the ledger", async () => {
+    const failing = new EmbedTextLeg({
+      embedding: { embed: () => Promise.reject(new Error("encoder down")) },
+      anchors: {
+        load: () => Promise.reject(new Error("pgvector unreachable")),
+        upsert: async () => {
+          throw new Error("unused");
+        },
+        remove: async () => {},
+        removeByPack: async () => {},
+      },
+      config: LEG_CONFIG,
+      logger: { error: () => {} },
+      familyOf,
+    });
+    const { verdict } = await failing.evaluate({ ...guardInput("what is in this photo?"), modality: "image" });
+    expect(verdict).toMatchObject({ action: "allow", leg: "embed-text", modality: "image", flagged: true });
+  });
+
+  it("the verdict cache is keyed on the turn's modality — the same caption bands once per modality", async () => {
+    const { leg } = makeLeg();
+    const asText = await leg.evaluate(guardInput("booking a hotel in Rome"));
+    const asImage = await leg.evaluate({ ...guardInput("booking a hotel in Rome"), modality: "image" });
+    expect(asText.verdict?.modality).toBe("text");
+    expect(asImage.verdict?.modality).toBe("image"); // not a replay of the text verdict
   });
 
   it("failing anchor store → fail-open ALLOW (evaluate never throws)", async () => {
