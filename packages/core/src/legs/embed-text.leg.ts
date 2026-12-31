@@ -222,8 +222,14 @@ export class EmbedTextLeg implements GuardLeg {
     return built;
   }
 
-  /** Hard timeout via race; the loser is the timer, and a late port rejection is already handled. */
-  private async embed(input: GuardInput): Promise<Float32Array> {
+  /**
+   * One port attempt, raced against whatever is left of `deadline`.
+   *
+   * The deadline — not a fresh budget per attempt — is what keeps the retry free: a rate limit
+   * comes back in ~100ms, so a second attempt fits inside what was already allowed, while a
+   * port that TIMED OUT leaves nothing and the retry is skipped rather than waited on.
+   */
+  private async embedOnce(input: GuardInput, deadline: number): Promise<Float32Array> {
     // the caption is text even when the turn is not: telling the port "image" while handing it
     // a string would ask a multimodal encoder to embed a modality it was not given the bytes for
     const call = this.deps.embedding.embed(input.content, { modality: this.modality });
@@ -232,10 +238,32 @@ export class EmbedTextLeg implements GuardLeg {
       { timedOut: false; vector: Float32Array } | { timedOut: true }
     >([
       call.then((result) => ({ timedOut: false as const, vector: result.vector })),
-      sleep(this.deps.config.timeoutEmbedMs).then(() => ({ timedOut: true as const })),
+      sleep(deadline - Date.now()).then(() => ({ timedOut: true as const })),
     ]);
     if (settled.timedOut) throw new EmbedTimeoutError(this.deps.config.timeoutEmbedMs);
     return settled.vector;
+  }
+
+  /**
+   * Rate-limit immunity: one more attempt, inside the budget the leg already had.
+   *
+   * The adapters never retry — that is their documented contract in all four packages, and it is
+   * right: retry policy belongs to the caller. So the leg does it, exactly as `bench`'s
+   * `embedWithRetry` does for the calibration passes. Without this, a single 429 switched the
+   * guardrail off for that turn and let the message through unexamined.
+   */
+  private async embed(input: GuardInput): Promise<Float32Array> {
+    const deadline = Date.now() + this.deps.config.timeoutEmbedMs;
+    try {
+      return await this.embedOnce(input, deadline);
+    } catch (first) {
+      if (deadline - Date.now() <= 0) throw first; // the budget is spent — nothing to retry into
+      this.deps.logger.error("embed attempt failed — retrying once inside the budget", {
+        leg: this.name,
+        error: first instanceof Error ? first.message : String(first),
+      });
+      return this.embedOnce(input, deadline);
+    }
   }
 
   /** Fail-open is a design constant (§cascade ⑥): a broken guard must never take chat down. */

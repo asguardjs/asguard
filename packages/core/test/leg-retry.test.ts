@@ -1,0 +1,151 @@
+/**
+ * Rate-limit immunity: a leg gets ONE more attempt inside the budget it already had.
+ *
+ * The adapters never retry — that is a documented contract in all four packages, and it is the
+ * right one: retry policy belongs to the caller, not the port. So the legs do it, exactly as
+ * `bench`'s `embedWithRetry` already does for the calibration passes.
+ */
+import { describe, expect, it, vi } from "vitest";
+import { EmbedTextLeg } from "../src/legs/embed-text.leg";
+import { DecisionsLeg } from "../src/legs/decisions.leg";
+import {
+  DEFAULT_CONFIG,
+  type AnchorRow,
+  type EmbeddingPort,
+  type GuardInput,
+  type LoggerPort,
+} from "../src/types";
+
+const input = (content: string): GuardInput => ({
+  modality: "text",
+  content,
+  meta: { identityKey: "identity-1", sessionId: "session-1" },
+});
+
+const quiet: LoggerPort = { error: () => {} };
+
+/** An embedding port that rejects `failures` times, then answers with a unit vector. */
+function flakyEmbed(failures: number, timeoutMs?: number) {
+  let calls = 0;
+  const port: EmbeddingPort = {
+    embed: async () => {
+      calls += 1;
+      if (calls <= failures) {
+        if (timeoutMs !== undefined) {
+          await new Promise((resolve) => setTimeout(resolve, timeoutMs));
+        }
+        throw new Error("429 Resource has been exhausted");
+      }
+      return { vector: new Float32Array([1, 0, 0, 0]), modelVersion: "embed-1" };
+    },
+  };
+  return { port, calls: () => calls };
+}
+
+const anchors = {
+  load: async (): Promise<AnchorRow[]> => [
+    {
+      id: "a1",
+      cluster: "trip-planning",
+      utterance: "book a hotel",
+      vector: new Float32Array([1, 0, 0, 0]),
+      corpusVersion: "corpus-1",
+      modelVersion: "embed-1",
+      modality: "text" as const,
+    },
+  ],
+  upsert: async (row: Omit<AnchorRow, "id"> & { id?: string }): Promise<AnchorRow> => ({
+    id: "a1",
+    ...row,
+  }) as AnchorRow,
+  remove: async () => {},
+  removeByPack: async () => {},
+};
+
+const embedLeg = (embedding: EmbeddingPort, timeoutEmbedMs = 2000) =>
+  new EmbedTextLeg({
+    embedding,
+    anchors,
+    config: { ...DEFAULT_CONFIG, timeoutEmbedMs },
+    logger: quiet,
+    familyOf: () => "in",
+  });
+
+describe("a leg retries a rate-limited port once, inside the budget it already had", () => {
+  it("embed: one 429 then a real answer → the leg verdicts instead of failing open", async () => {
+    const flaky = flakyEmbed(1);
+    const { verdict } = await embedLeg(flaky.port).evaluate(input("book a hotel in Rome"));
+    expect(flaky.calls()).toBe(2);
+    expect(verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: false });
+  });
+
+  it("embed: two 429s → fail open, and the port was tried twice", async () => {
+    const flaky = flakyEmbed(2);
+    const { verdict } = await embedLeg(flaky.port).evaluate(input("book a hotel in Rome"));
+    expect(flaky.calls()).toBe(2);
+    expect(verdict).toMatchObject({ action: "allow", confidence: 0, flagged: true });
+  });
+
+  it("embed: a port that TIMES OUT is not retried — the budget is already spent", async () => {
+    const flaky = flakyEmbed(1, 60);
+    const { verdict } = await embedLeg(flaky.port, 40).evaluate(input("book a hotel in Rome"));
+    expect(flaky.calls()).toBe(1); // no second attempt to wait on
+    expect(verdict).toMatchObject({ action: "allow", flagged: true });
+  });
+
+  it("decisions: one 429 then a real answer → the leg verdicts instead of failing open", async () => {
+    let calls = 0;
+    const leg = new DecisionsLeg({
+      decisions: {
+        ask: async () => {
+          calls += 1;
+          if (calls === 1) throw new Error("429 Resource has been exhausted");
+          return [{ p: 0.97 }, { p: 0.01 }, { p: 0.01 }];
+        },
+      },
+      config: { ...DEFAULT_CONFIG, contextTurns: 0 },
+      logger: quiet,
+    });
+    const { verdict } = await leg.evaluate(input("hello there"));
+    expect(calls).toBe(2);
+    expect(verdict).toMatchObject({ action: "allow", leg: "decisions" });
+  });
+
+  it("decisions: two 429s → fail open, and the port was tried twice", async () => {
+    let calls = 0;
+    const leg = new DecisionsLeg({
+      decisions: {
+        ask: async () => {
+          calls += 1;
+          throw new Error("429 Resource has been exhausted");
+        },
+      },
+      config: { ...DEFAULT_CONFIG, contextTurns: 0 },
+      logger: quiet,
+    });
+    const { verdict } = await leg.evaluate(input("hello there"));
+    expect(calls).toBe(2);
+    expect(verdict).toMatchObject({ action: "allow", confidence: 0, flagged: true });
+  });
+
+  it("a healthy port is still called exactly once — no retry tax on the good path", async () => {
+    const ok = flakyEmbed(0);
+    await embedLeg(ok.port).evaluate(input("book a hotel in Rome"));
+    expect(ok.calls()).toBe(1);
+  });
+
+  it("the retry is logged, so a rate-limited turn is visible in the logs", async () => {
+    const errors: string[] = [];
+    const leg = new EmbedTextLeg({
+      embedding: flakyEmbed(1).port,
+      anchors,
+      config: DEFAULT_CONFIG,
+      logger: { error: (message) => void errors.push(message) },
+      familyOf: () => "in",
+    });
+    await leg.evaluate(input("book a hotel in Rome"));
+    expect(errors.join(" ")).toMatch(/retry/i);
+    // and it is the RETRY that is logged, not a fail-open — the leg recovered
+    expect(errors.join(" ")).not.toMatch(/failed open/i);
+  });
+});

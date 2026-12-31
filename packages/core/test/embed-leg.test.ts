@@ -322,8 +322,10 @@ describe("EmbedTextLeg", () => {
     const { leg, errors } = makeLeg({ embed: () => Promise.reject(new Error("embedding api down")) });
     const result = await leg.evaluate(guardInput("Greece trip"));
     expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
-    expect(errors).toHaveLength(1);
-    expect(errors[0]?.meta?.timedOut).toBe(false);
+    // retried once before giving up: the retry notice, then the fail-open
+    expect(errors).toHaveLength(2);
+    expect(errors[0]?.message).toMatch(/retrying once/);
+    expect(errors[1]?.meta?.timedOut).toBe(false);
   });
 
   it("never-resolving embedding port → timeout fail-open ALLOW under fake timers", async () => {

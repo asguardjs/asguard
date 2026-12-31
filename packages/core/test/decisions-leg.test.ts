@@ -158,8 +158,11 @@ describe("DecisionsLeg", () => {
     const { leg, errors } = makeLeg({ respond: () => Promise.reject(new Error("decision model down")) });
     const result = await leg.evaluate(guardInput("change my flight"));
     expect(result.verdict).toMatchObject({ action: "allow", leg: "decisions", flagged: true, confidence: 0 });
-    expect(errors).toHaveLength(1);
-    expect(errors[0]?.meta?.timedOut).toBe(false);
+    // a rejecting port is retried once before the leg gives up, so two lines: the retry, then
+    // the fail-open. A single 429 used to switch the guardrail off for that turn outright.
+    expect(errors).toHaveLength(2);
+    expect(errors[0]?.message).toMatch(/retrying once/);
+    expect(errors[1]?.meta?.timedOut).toBe(false);
   });
 
   it("malformed port response (no in-scope answer) → fail-open ALLOW, flagged", async () => {
@@ -338,8 +341,9 @@ describe("DecisionsLeg — modalities", () => {
       confidence: 0,
       modality: kind,
     });
-    expect(errors).toHaveLength(1);
-    expect(errors[0]?.meta?.modality).toBe(kind);
+    expect(errors).toHaveLength(2); // the retry, then the fail-open
+    expect(errors[0]?.message).toMatch(/retrying once/);
+    expect(errors[1]?.meta?.modality).toBe(kind);
   });
 });
 

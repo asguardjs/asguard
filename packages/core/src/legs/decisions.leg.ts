@@ -157,15 +157,41 @@ export class DecisionsLeg implements GuardLeg {
     const budget = input.attachments?.length
       ? (this.deps.config.timeoutDecisionsFileMs ?? 10_000)
       : this.deps.config.timeoutDecisionsMs;
-    const call = this.deps.decisions.ask(escalated, this.deps.config.questions);
+    const deadline = Date.now() + budget;
+    try {
+      return await this.askOnce(escalated, deadline, budget);
+    } catch (first) {
+      if (deadline - Date.now() <= 0) throw first; // the budget is spent — nothing to retry into
+      this.deps.logger.error("decisions attempt failed — retrying once inside the budget", {
+        leg: this.name,
+        budgetMs: budget,
+        error: first instanceof Error ? first.message : String(first),
+      });
+      return this.askOnce(escalated, deadline, budget);
+    }
+  }
+
+  /**
+   * One port attempt, raced against whatever is left of `deadline`.
+   *
+   * A rate limit comes back in ~100ms, so a second attempt fits inside the budget the turn
+   * already had; a port that TIMED OUT leaves nothing, and the retry is skipped rather than
+   * waited on. No latency regression either way.
+   */
+  private async askOnce(
+    input: GuardInput,
+    deadline: number,
+    budgetMs: number,
+  ): Promise<DecisionAnswer[]> {
+    const call = this.deps.decisions.ask(input, this.deps.config.questions);
     // explicit union: TS 7 widens the boolean literal away, which breaks the discriminant
     const settled = await Promise.race<
       { timedOut: false; answers: DecisionAnswer[] } | { timedOut: true }
     >([
       call.then((answers) => ({ timedOut: false as const, answers })),
-      sleep(budget).then(() => ({ timedOut: true as const })),
+      sleep(deadline - Date.now()).then(() => ({ timedOut: true as const })),
     ]);
-    if (settled.timedOut) throw new DecisionTimeoutError(budget);
+    if (settled.timedOut) throw new DecisionTimeoutError(budgetMs);
     return settled.answers;
   }
 
