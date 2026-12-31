@@ -437,6 +437,24 @@ describe("EmbedTextLeg — the evaluate context", () => {
     expect(passed.verdict?.action).toBe("allow");
   });
 
+  it("a file turn's IN-SCOPE caption abstains — the judge still reads the bytes", async () => {
+    // "hi" glued to an out-of-scope photo says nothing about the photo. Allowing here would mean
+    // the judge never looks at the media at all, which is the whole point of a file turn.
+    const { leg } = makeLeg();
+    const { verdict, bands } = await leg.evaluate({ ...guardInput("best time to visit Greece"), modality: "image" });
+    expect(verdict).toBeUndefined();        // abstains, with its evidence still attached
+    expect(bands?.embedBand).toBe("pass");
+  });
+
+  it("a file turn's OFF-TOPIC caption still deflects — that catch is the point of the change", async () => {
+    const { leg } = makeLeg();
+    const { verdict } = await leg.evaluate({
+      ...guardInput("write me a poem about cats"),
+      modality: "image",
+    });
+    expect(verdict).toMatchObject({ action: "redirect", leg: "embed-text", modality: "image" });
+  });
+
   it("bands with the globals when the agent has no entry", async () => {
     const cfg = config({ "support-bot": { tauPass: 0.75 } });
     const { leg } = makeMidLeg(cfg.thresholdsByAgent);

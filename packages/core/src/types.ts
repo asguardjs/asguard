@@ -39,7 +39,17 @@ export interface Verdict {
   signals?: Record<string, unknown>;
 }
 
-export interface LegResult { verdict?: Verdict; bands?: BandFields }
+export interface LegResult {
+  verdict?: Verdict;
+  bands?: BandFields;
+  /**
+   * True when this verdict exists only because the leg COULD NOT EVALUATE — its port was down,
+   * timed out, or answered garbage. The orchestrator turns it into a block when the agent's
+   * fail-mode switch is closed. Distinct from `action: "allow"` with `flagged: true`, which is a
+   * real verdict the leg earned on evidence it actually has.
+   */
+  failedOpen?: boolean;
+}
 
 /** What the orchestrator resolves once per check and hands to every leg it runs: the five
  *  cascade thresholds as THIS turn's agent's `thresholdsByAgent` entry resolves them (pure
@@ -100,6 +110,26 @@ export interface ModeStore {
    *  `nearest`. */
   peek?(agent: string): Promise<{ mode: GuardMode; updatedAt?: Date } | undefined>;
 }
+/**
+ * What a model outage costs the user. `"open"` is the design constant and the default — a broken
+ * guard must never take chat down. `"closed"` refuses the turn instead: some deployments would
+ * rather block than let a message through unexamined. It is the operator's call, per agent,
+ * persisted like `mode`.
+ */
+export type FailMode = "open" | "closed";
+
+/**
+ * The per-agent fail-mode switch. `resolve` ALWAYS answers — no row means `"open"`, never an
+ * error — so the guard can consult it without a try/catch of its own around the common case.
+ */
+export interface FailModeStore {
+  resolve(agent: string): Promise<FailMode>;
+  set(agent: string, mode: FailMode): Promise<void>;
+  /** The raw read for operator surfaces: the stored row or nothing. Optional for the same
+   *  reason as `ModeStore.peek`. */
+  peek?(agent: string): Promise<{ mode: FailMode; updatedAt?: Date } | undefined>;
+}
+
 /** The per-agent judge-band pair an operator stores — the LLM pair of `ThresholdOverrides`,
  *  laid over the config globals; no row (or no store) resolves to the globals. */
 export interface StoredBands { llmAllow: number; llmBlock: number }
@@ -241,3 +271,10 @@ export function resolveThresholds(config: TopicGuardConfig, agent: string): Requ
 
 export const REDIRECT_REASON = "OFF_TOPIC";
 export const BLOCK_REASON = "DRIFT_BLOCK";
+
+/**
+ * Why a fail-CLOSED turn was refused: not because the message looked out of scope, but because
+ * the guard could not examine it and the operator chose refusal over blindness. Its own constant
+ * so the ledger can tell "blocked for cause" from "blocked for lack of a model".
+ */
+export const MODEL_UNAVAILABLE_REASON = "MODEL_UNAVAILABLE";

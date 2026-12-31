@@ -1,8 +1,8 @@
 import { TtlCache } from "./cache";
 import type { DriftTracker } from "./drift";
 import {
-  BLOCK_REASON, resolveThresholds,
-  type BandFields, type GuardInput, type GuardLeg, type GuardMode,
+  BLOCK_REASON, MODEL_UNAVAILABLE_REASON, resolveThresholds,
+  type BandFields, type FailMode, type FailModeStore, type GuardInput, type GuardLeg, type GuardMode,
   type LegResult, type LoggerPort, type Modality, type ModeStore, type StoredBands,
   type ThresholdOverrides, type ThresholdStore, type TopicGuardConfig, type Verdict,
   type VerdictSink,
@@ -17,6 +17,8 @@ export interface TopicGuardDeps {
   /** Per-agent judge-band rows (the thresholds API). Absent → the cascade bands on config
    *  alone, exactly as before: no store read, no cache entry, no `resolve` call. */
   thresholds?: ThresholdStore;
+  /** The per-agent fail-mode switch. Absent → fail-open always, exactly as before. */
+  failModes?: FailModeStore;
   config: TopicGuardConfig;
   logger: LoggerPort;
   now?: () => number;                     // absent → the wall clock; injected so latencyMs is assertable
@@ -52,6 +54,7 @@ export function createTopicGuard(deps: TopicGuardDeps): {
 } {
   const { legs, drift, sink, modes, thresholds, config, logger } = deps;
   const now = deps.now ?? Date.now;
+  const failModes = deps.failModes;
   const modeCache = new TtlCache<GuardMode>(MODE_CACHE_MAX_ENTRIES, config.modeCacheTtlMs, now);
   const thresholdCache = new TtlCache<StoredBands | null>(
     THRESHOLD_CACHE_MAX_ENTRIES,
@@ -61,6 +64,44 @@ export function createTopicGuard(deps: TopicGuardDeps): {
   const elapsed = (startedAt: number) => Math.max(0, now() - startedAt);   // a stepped-back clock reads as 0
 
   /** Resolved through the TTL cache — the hot path never pays the store (§runtime mode switch "hot path"). */
+  /**
+   * What a failed leg costs this agent's user. Resolved ONLY when a leg actually fails: the
+   * healthy path never pays a settings read, so wiring the switch costs nothing on the turns
+   * that matter. Not cached — an operator flipping a safety switch must see it land on the very
+   * next turn, and failures are rare enough that the read is noise.
+   *
+   * Fail-open applies to the switch itself: an unreachable row reads as `"open"`. A store that
+   * is down must not be able to block chat, or the switch would be a single point of blockage —
+   * the exact failure it exists to govern.
+   */
+  async function resolveFailMode(agent: string): Promise<FailMode> {
+    if (failModes === undefined) return "open";
+    try {
+      return await failModes.resolve(agent);
+    } catch (err) {
+      logger.error("fail-mode store unreachable — reading as open", { agent, error: errorMessage(err) });
+      return "open";
+    }
+  }
+
+  /**
+   * The verdict for a leg that could not evaluate. Fail-open by default: an allow, flagged,
+   * confidence 0 — the guard saying "I do not know" and getting out of the way. Fail-closed when
+   * the operator has flipped this agent's switch: a block, because they would rather refuse the
+   * turn than let one through unexamined.
+   *
+   * Either way it is a real verdict and flows through ⑥ like any other, so shadow mode converts
+   * the block and flipping to shadow lifts it — the switch cannot create a block that mode
+   * semantics do not govern.
+   */
+  async function failedLeg(agent: string, input: GuardInput, leg: string, startedAt: number): Promise<Verdict> {
+    if ((await resolveFailMode(agent)) === "closed") {
+      const verdict = blockVerdict(input.modality, elapsed(startedAt));
+      return { ...verdict, leg, flagged: true, reason: MODEL_UNAVAILABLE_REASON };
+    }
+    return allowVerdict(input.modality, elapsed(startedAt), true, leg);
+  }
+
   async function resolveMode(agent: string): Promise<GuardMode> {
     const cached = modeCache.get(agent);
     if (cached !== undefined) return cached;
@@ -206,7 +247,7 @@ export function createTopicGuard(deps: TopicGuardDeps): {
               // a leg that throws is broken, not abstaining — fail open rather than trust later legs
               logger.error("guard leg threw — failing open", { leg: leg.name, agent, error: errorMessage(err) });
               return emit(
-                withBands(allowVerdict(input.modality, elapsed(startedAt), true, leg.name), bands),
+                withBands(await failedLeg(agent, input, leg.name, startedAt), bands),
                 agent,
                 identityKey,
                 input.meta.sessionId,
@@ -214,7 +255,11 @@ export function createTopicGuard(deps: TopicGuardDeps): {
             }
             if (result.bands !== undefined) Object.assign(bands, result.bands);
             if (result.verdict !== undefined) {
-              winner = result.verdict;
+              // a leg that could not evaluate is not the same as a leg that allowed: the agent's
+              // fail-mode switch decides which, and "closed" refuses the turn instead
+              winner = result.failedOpen === true
+                ? await failedLeg(agent, input, leg.name, startedAt)
+                : result.verdict;
               break;
             }
           }

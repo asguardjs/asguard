@@ -1,6 +1,7 @@
 import {
-  type AnchorRow, type AnchorStore, type DriftStore, type GuardMode, type Modality,
-  type ModeStore, type StoredBands, type ThresholdStore, type VerdictSink,
+  type AnchorRow, type AnchorStore, type DriftStore, type FailMode, type FailModeStore,
+  type GuardMode, type Modality, type ModeStore, type StoredBands, type ThresholdStore,
+  type VerdictSink,
 } from "./types";
 
 /** The canonical in-memory reference for core's five storage ports — the pg stores mirror its
@@ -17,6 +18,8 @@ export interface StoresBundle {
   verdictSink: VerdictSink;
   /** Optional — pre-existing third-party bundles still satisfy the shape; memory always provides one. */
   thresholdStore?: ThresholdStore;
+  /** Optional for the same reason. Memory always provides one, defaulting to fail-open. */
+  failModeStore?: FailModeStore;
 }
 
 /** The anchor corpus: dedupe-by-id upserts, synthesized ids for id-less rows. */
@@ -100,6 +103,24 @@ class MemoryModeStore implements ModeStore {
 
   async peek(agent: string): Promise<{ mode: GuardMode } | undefined> {
     // the raw read: the stored row or nothing — no defaultMode fallback, no updatedAt
+    const mode = this.modes.get(agent);
+    return mode === undefined ? undefined : { mode };
+  }
+}
+
+/** The fail-mode switch over a Map; no row means fail-open, which is the design constant. */
+class MemoryFailModeStore implements FailModeStore {
+  private readonly modes = new Map<string, FailMode>();
+
+  async resolve(agent: string): Promise<FailMode> {
+    return this.modes.get(agent) ?? "open";
+  }
+
+  async set(agent: string, mode: FailMode): Promise<void> {
+    this.modes.set(agent, mode);
+  }
+
+  async peek(agent: string): Promise<{ mode: FailMode } | undefined> {
     const mode = this.modes.get(agent);
     return mode === undefined ? undefined : { mode };
   }
@@ -194,6 +215,7 @@ export function createMemoryStores(
   return {
     anchorStore: new MemoryAnchorStore(opts?.anchorFilter),
     modeStore: new MemoryModeStore(opts?.defaultMode ?? "shadow"),
+    failModeStore: new MemoryFailModeStore(),
     driftStore: new MemoryDriftStore(),
     verdictSink: QUIET_SINK,
     thresholdStore: new MemoryThresholdStore(),

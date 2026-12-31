@@ -168,7 +168,17 @@ export class EmbedTextLeg implements GuardLeg {
       const score = scoreVector(unit(vector), centroids, thresholds);
       const bands: BandFields = { simIn: score.simIn, simOut: score.simOut, embedBand: score.band };
 
+      // On a file turn an in-scope caption is NOT an all-clear: "hi" glued to an out-of-scope
+      // photo says nothing about the photo, and allowing here would mean the judge never looks at
+      // the bytes at all. So a PASS abstains — the leg still catches an off-topic caption cheaply,
+      // and leaves the media to the leg that can read it.
+      const onFileTurn = input.modality !== this.modality;
       const verdict = this.decide(input.content, score, Date.now() - startedAt, bands, input.modality);
+      if (onFileTurn && verdict?.action === "allow") {
+        // NOT cached: the cache holds verdicts, and a stored allow would be served on the next
+        // call and skip this abstention. The re-embed is cheap next to the judge it defers to.
+        return { verdict: undefined, bands };
+      }
       if (verdict !== undefined) {
         this.verdicts.set(key, verdict);
         return { verdict, bands };
@@ -281,6 +291,10 @@ export class EmbedTextLeg implements GuardLeg {
       error: err instanceof Error ? err.message : String(err),
     });
     return {
+      // marked on the RESULT, not the verdict: an allow the leg EARNED and an allow it fell back
+      // to are otherwise identical, and the orchestrator needs the difference to know whether the
+      // agent's fail-mode switch applies
+      failedOpen: true,
       verdict: {
         action: "allow",
         confidence: 0,

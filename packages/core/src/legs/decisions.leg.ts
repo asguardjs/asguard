@@ -203,6 +203,10 @@ export class DecisionsLeg implements GuardLeg {
       error: err instanceof Error ? err.message : String(err),
     });
     return {
+      // marked on the RESULT, not the verdict: an allow the leg EARNED and an allow it fell back
+      // to are otherwise identical, and the orchestrator needs the difference to know whether the
+      // agent's fail-mode switch applies
+      failedOpen: true,
       verdict: {
         action: "allow",
         confidence: 0,
