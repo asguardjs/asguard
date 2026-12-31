@@ -23,14 +23,16 @@ import { GuardAdminController } from "./admin-controller";
 import { AnchorAdminController } from "./anchor-admin-controller";
 import { DriftAdminController } from "./drift-admin-controller";
 import { ObservabilityAdminController } from "./observability-admin-controller";
+import { ThresholdsAdminController } from "./thresholds-admin-controller";
 import { ASGUARD_NESTJS_VERSION } from "./version";
 
-/** The four operator controllers as one bundle — `@Module({ controllers: [...GUARD_ADMIN_CONTROLLERS] })`. */
+/** The five operator controllers as one bundle — `@Module({ controllers: [...GUARD_ADMIN_CONTROLLERS] })`. */
 export const GUARD_ADMIN_CONTROLLERS = [
   GuardAdminController,
   AnchorAdminController,
   DriftAdminController,
   ObservabilityAdminController,
+  ThresholdsAdminController,
 ];
 
 /** The OpenAPI operation keys a real HTTP verb maps to. */
@@ -241,11 +243,15 @@ export function buildAsguardOpenAPIDocument(): OpenAPIObject {
     .setTitle("asguard admin API")
     // the package's own version, threaded (src/version.ts) so a bump cannot desync the doc
     .setVersion(ASGUARD_NESTJS_VERSION)
-    // One tag per controller — the four operators' surfaces, and nothing else.
+    // One tag per controller — the five operators' surfaces, and nothing else.
     .addTag("modes", "Agent modes: read them, flip them, and run one turn through the cascade.")
     .addTag("anchors", "The anchor corpus: read it, add rows, promote verdicts, sweep packs.")
     .addTag("drift", "The drift ledger: who is accumulating toward a block, and who is under one.")
     .addTag("observability", "The pg verdict ledger: the feed, one record, and the bucket counts.")
+    .addTag(
+      "thresholds",
+      "The judge bands: read what an agent's judge is banding on, pin new bands, or revert them.",
+    )
     // The placeholder: asguard ships no auth — the consumer swaps this for their own scheme.
     .addBearerAuth()
     .build();

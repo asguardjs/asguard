@@ -131,6 +131,49 @@ reporting a number nobody pinned.
   when the cascade escalated to the decisions leg. The measurement-only passes (seeding, the
   embed p50 population) are not production per-message cost and are not charged.
 
+## The judge-side calibration pipeline
+
+The methodology above fits the *embed* leg's τ. A second pipeline fits the *judge* leg's bands
+from production telemetry instead of a labeled corpus — from the rows `judgeShadowPair`
+accumulates while v1 keeps deciding. The composition is fixed:
+
+```
+judgePairRows → fitSamplesFromRows → fitJudge + judgeDistribution
+```
+
+`judgePairRows` ships in `@asguardjs/asguard-storage-pg`; the pure stages live in bench's
+`src/judge-rows.ts` and `src/judge-calibrate.ts`.
+
+- **`judgePairRows`** reads the ledger as pair projections, newest first. `action` is the
+  **effective** one — `COALESCE(original_action, action)` — so a shadow-rewritten deflection
+  labels as the redirect it would have been, not as the literal `allow` that hit the table.
+- **`labelJudgeRow`** labels one row by rules applied in a fixed order, each earlier rule able
+  to exclude a row a later one would have labeled: `v2P` present → text modality → not a block
+  → not the fail-open shape (`confidence === 0 && flagged`) → for decisions-leg rows the leg's
+  own band decides (`decisionsBand`) → embed-text rows by effective action. Rows the judge
+  abstained on while the turn went through anyway (`decisionsBand: "abstain"`, effective
+  `allow`) are the **carve-out**: excluded from the fit and counted separately, because "the
+  judge declined to guess" is not evidence for either class.
+- **`fitSamplesFromRows`** drops the carve-outs and the exclusions and reduces each surviving
+  row to `{ ts, label: "allow" | "redirect", p }`, where `p` is the twin's `v2P`.
+- **`fitJudge`** fits the way `fitTau` does: samples sorted by `ts`, split **chronologically**
+  80/20, bands fit on the earlier window only, the later window scoring them so the numbers
+  stay out-of-sample. `llmAllow` is the 2nd percentile of the fit window's allow-class `p`;
+  `llmBlock` the 98th percentile of its redirect-class `p` — 2% of a class may fall outside its
+  band. Either class under the `MIN_ROWS_PER_CLASS` floor (`100`) throws instead of producing
+  bands a thin ledger cannot support.
+- **`judgeDistribution`** summarizes a probability population — clamped into `[0,1]`, the
+  p01/p50/p99 percentiles, and a **fixed 20-bin histogram** over `[0,1]` (fixed bins, so runs
+  are comparable). This is the report that settles decision-2's noul range empirically, and it
+  reads label-less rows too: a file turn that was paired but never judged still contributes its
+  shape.
+
+One rule for the first fit, before its bands are published: split the held-out rows that banded
+WRONG from the ones that abstained. The current shape conflates them — a held-out redirect whose
+`p` exceeds `llmAllow` is counted as an abstain, not as an error — so a badly placed `llmBlock`
+can hide inside a healthy-looking abstain count. Publish thresholds only once the held-out
+report can tell the two apart.
+
 ## Running it
 
 Operator-run only — the benchmark calls live providers and CI never does (no workflow

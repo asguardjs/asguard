@@ -2,8 +2,9 @@ import { TtlCache } from "./cache";
 import type { DriftTracker } from "./drift";
 import {
   BLOCK_REASON, resolveThresholds,
-  type BandFields, type GuardInput, type GuardLeg, type GuardMode, type LegResult,
-  type LoggerPort, type Modality, type ModeStore, type TopicGuardConfig, type Verdict,
+  type BandFields, type GuardInput, type GuardLeg, type GuardMode,
+  type LegResult, type LoggerPort, type Modality, type ModeStore, type StoredBands,
+  type ThresholdOverrides, type ThresholdStore, type TopicGuardConfig, type Verdict,
   type VerdictSink,
 } from "./types";
 
@@ -13,6 +14,9 @@ export interface TopicGuardDeps {
   drift: DriftTracker;
   sink: VerdictSink;
   modes: ModeStore;
+  /** Per-agent judge-band rows (the thresholds API). Absent → the cascade bands on config
+   *  alone, exactly as before: no store read, no cache entry, no `resolve` call. */
+  thresholds?: ThresholdStore;
   config: TopicGuardConfig;
   logger: LoggerPort;
   now?: () => number;                     // absent → the wall clock; injected so latencyMs is assertable
@@ -21,25 +25,39 @@ export interface TopicGuardDeps {
 /** Mode rows are one per agent (spec ship-state: four) — a small cap of its own, never the verdict budget. */
 const MODE_CACHE_MAX_ENTRIES = 64;
 
+/** Threshold rows are one per agent too — the same cap, on its own window (`thresholdCacheTtlMs`). */
+const THRESHOLD_CACHE_MAX_ENTRIES = 64;
+
 /**
  * The cascade's assembly point (design doc §cascade ⑥, §runtime mode switch): ordered legs, first
  * decisive verdict wins, drift gating and streaks, mode semantics, telemetry. Two invariants hold on
  * every branch — nothing throws out of `check()`, and nothing blocks in shadow.
  *
  * Branch order is load-bearing:
- *   blank content → mode → drift gate → legs → mode semantics → sink.
- * A blank message is allowed before the mode is even read (it is allowed in every mode); disabled
- * mode short-circuits before the drift gate (off is off, so a block window cannot outlive its
- * switch); the drift gate runs before the legs so a blocked identity never spends a leg call;
- * conversion and replacement happen after the cascade so the sink always sees the verdict the
- * caller effectively received.
+ *   empty turn → mode → drift gate → legs → mode semantics → sink.
+ * An empty turn — no text AND no attachments — is allowed before the mode is even read (it is
+ * allowed in every mode); disabled mode short-circuits before the drift gate (off is off, so a
+ * block window cannot outlive its switch); the drift gate runs before the legs so a blocked
+ * identity never spends a leg call; conversion and replacement happen after the cascade so the
+ * sink always sees the verdict the caller effectively received.
+ *
+ * A wired `ThresholdStore` rides in front of the legs' thresholds (the thresholds API): its
+ * per-agent row overlays llmAllow/llmBlock onto the config resolution through an LRU cache, and
+ * `refreshThresholds` is the invalidation a same-process set calls — its bands land on the very
+ * next check, not on the cache window's expiry.
  */
 export function createTopicGuard(deps: TopicGuardDeps): {
   check(input: GuardInput & { agent: string }): Promise<Verdict>;
+  refreshThresholds(agent?: string): void;
 } {
-  const { legs, drift, sink, modes, config, logger } = deps;
+  const { legs, drift, sink, modes, thresholds, config, logger } = deps;
   const now = deps.now ?? Date.now;
   const modeCache = new TtlCache<GuardMode>(MODE_CACHE_MAX_ENTRIES, config.modeCacheTtlMs, now);
+  const thresholdCache = new TtlCache<StoredBands | null>(
+    THRESHOLD_CACHE_MAX_ENTRIES,
+    config.thresholdCacheTtlMs ?? 120_000,   // the dedicated two-minute window, not modeCacheTtlMs
+    now,
+  );
   const elapsed = (startedAt: number) => Math.max(0, now() - startedAt);   // a stepped-back clock reads as 0
 
   /** Resolved through the TTL cache — the hot path never pays the store (§runtime mode switch "hot path"). */
@@ -62,10 +80,47 @@ export function createTopicGuard(deps: TopicGuardDeps): {
   }
 
   /**
+   * The stored judge bands, resolved through the TTL cache — the hot path never pays the store.
+   * `null` caches an ABSENT row, so a store miss is not re-queried on every check; a stored row
+   * overlays ONLY llmAllow/llmBlock onto the otherwise-identical resolution (tauPass/tauBlock/
+   * margin stay the config's). A row that resolves to `null` reads as absent too — same
+   * remembering, no overlay, no error (it is an absence, not a failure). No store wired → the
+   * resolution is exactly what the cascade handed its legs before the thresholds API, and the
+   * cache is never touched. Fail-open like resolveMode: an unreachable store bands on the
+   * un-overlaid resolution and writes nothing into the cache, so the next check re-queries it
+   * rather than remembering the outage.
+   */
+  async function resolveLegThresholds(agent: string): Promise<Required<ThresholdOverrides>> {
+    const resolved = resolveThresholds(config, agent);
+    if (!thresholds) return resolved;          // absent port → byte-identical to the pre-API cascade
+    const cached = thresholdCache.get(agent);
+    if (cached !== undefined) {
+      if (cached === null) return resolved;    // an absent row, remembered — nothing to overlay
+      return { ...resolved, llmAllow: cached.llmAllow, llmBlock: cached.llmBlock };
+    }
+    try {
+      const stored = await thresholds.resolve(agent);
+      thresholdCache.set(agent, stored ?? null);   // successes only — a broken store retries on the next check
+      // absent row — `null` included, which a pg row of deserialized NULLs hands back. The write
+      // guard above already reads `?? null`, so the read-back must too: an absence is remembered
+      // and bands nothing, not logged as a store failure.
+      if (stored == null) return resolved;
+      return { ...resolved, llmAllow: stored.llmAllow, llmBlock: stored.llmBlock };
+    } catch (err) {
+      logger.error("threshold resolve failed — using the configured bands", {
+        agent,
+        error: errorMessage(err),
+      });
+      return resolved;
+    }
+  }
+
+  /**
    * §cascade ⑥d: drift is the streak ledger — an allow resets it, a redirect feeds it, a block
    * verdict is already terminal. Ruled scope (review round 1): `record` sees only verdicts derived
-   * from actual content evaluation, so blank content, disabled mode, a thrown leg, and the drift
+   * from actual content evaluation, so an empty turn, a disabled mode, a thrown leg, and the drift
    * gate's own BLOCK never reach it — an all-abstain ALLOW does (that was an evaluated turn).
+   * Nor does a converted file turn: its thresholds are unfitted, and the streak is a lockout.
    */
   async function enforceDrift(
     input: GuardInput,
@@ -116,8 +171,8 @@ export function createTopicGuard(deps: TopicGuardDeps): {
         agent = input.agent ?? "";               // a malformed call still owes the sink a string
         identityKey = input.meta.identityKey;
 
-        // ① blank content: nothing to scope, so nothing to evaluate — allowed and flagged in every mode
-        if (input.content.trim() === "") {
+        // ① empty turn (no text AND no attachments): nothing to evaluate — allowed and flagged in every mode
+        if (input.content.trim() === "" && (input.attachments?.length ?? 0) === 0) {
           return emit(allowVerdict(input.modality, elapsed(startedAt), true), agent, identityKey, input.meta.sessionId);
         }
 
@@ -138,9 +193,10 @@ export function createTopicGuard(deps: TopicGuardDeps): {
         } else {
           // ④ cascade — bands accumulate across every leg that ran, decisive or not.
           // The agent's thresholdsByAgent entry resolves ONCE per check (pure globals when
-          // there is no map, so the default cascade bands identically to before) and rides the
-          // context every leg receives — legs never consult the globals for thresholds.
-          const legCtx = { thresholds: resolveThresholds(config, agent) };
+          // there is no map, so the default cascade bands identically to before), a wired
+          // threshold store overlays its llmAllow/llmBlock onto that (LRU-cached), and the
+          // result rides the context every leg receives — legs never consult the globals.
+          const legCtx = { thresholds: await resolveLegThresholds(agent) };
           for (const leg of legs) {
             let result: LegResult;
             try {
@@ -171,8 +227,16 @@ export function createTopicGuard(deps: TopicGuardDeps): {
         const verdict = withBands(winner, bands);
         const latencyMs = elapsed(startedAt);
         let final = verdict;
-        if (mode === "shadow" && verdict.action !== "allow") {
-          // ship-state: nothing blocks in shadow — the deflection survives only as telemetry
+        // a file turn converts exactly as shadow converts: multimodal thresholds are not fitted
+        // yet, so an unfitted deflect must not feed a streak that stacks a 24-hour block. One
+        // carve-out: a drift-gate block (leg "drift", the only verdict that leg name produces) is
+        // never converted — a drift-gate lockout is identity policy earned from text, and it
+        // binds every modality, so it is never converted by the multimodal telemetry gate.
+        // Shadow stays unconditional: nothing blocks in shadow, modality-independent.
+        const multimodalTelemetryOnly =
+          input.modality !== "text" && config.multimodalEnforce !== true && verdict.leg !== "drift";
+        if ((mode === "shadow" || (mode === "enforce" && multimodalTelemetryOnly)) && verdict.action !== "allow") {
+          // telemetry only — the deflection survives as `originalAction`, never as a block
           final = {
             ...verdict,
             action: "allow",
@@ -193,10 +257,20 @@ export function createTopicGuard(deps: TopicGuardDeps): {
         return emit(allowVerdict(input?.modality ?? "text", latencyMs, true), agent, identityKey, input?.meta?.sessionId);
       }
     },
+
+    /**
+     * Cache invalidation for the thresholds API: a same-process set drops the agent's entry so
+     * its bands land on the very next check; un-scoped (a set across "all"), every entry goes.
+     * No store wired → nothing was ever cached, so this is a no-op either way.
+     */
+    refreshThresholds(agent?: string): void {
+      if (agent === undefined) thresholdCache.clear();
+      else thresholdCache.delete(agent);
+    },
   };
 }
 
-/** No evidence was evaluated (blank, abstain, disabled, fail-open) → confidence 0, flagged when it mattered. */
+/** No evidence was evaluated (an empty turn, an abstain, a disabled mode, a fail-open) → confidence 0, flagged when it mattered. */
 function allowVerdict(modality: Modality, latencyMs: number, flagged: boolean, leg = "orchestrator"): Verdict {
   return { action: "allow", confidence: 0, leg, modality, latencyMs, flagged };
 }

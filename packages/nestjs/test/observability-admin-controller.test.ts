@@ -60,26 +60,31 @@ async function boot(ctx: AsguardAdminContext) {
   return { moduleRef, controller: moduleRef.get(ObservabilityAdminController) };
 }
 
-/** One feed row, the twelve fields `recentVerdicts` promises. */
+/** One feed row, the seventeen fields `recentVerdicts` promises. */
 function ledgerRow(over: Partial<LedgerRow> = {}): LedgerRow {
   return {
     id: 7, // the verdict table's identity PK, already widened from bigint text by the read
     ts: new Date("2026-12-01T00:00:00.000Z"),
     agent: "abigail",
     identityKey: "u1",
+    modality: "text",
+    confidence: 0.77,
     action: "redirect",
     originalAction: "block", // shadow rewrote it — the effective action still reads redirect
     leg: "drift",
     flagged: false,
     embedBand: null,
     decisionsP: null,
+    decisionsBand: null,
+    v2P: null, // no v2 twin ran on this row
+    v2Band: null,
     latencyMs: 12,
     sessionId: "s-feed",
     ...over,
   };
 }
 
-/** One record row, the sixteen fields `getVerdict` promises. */
+/** One record row, the twenty-one fields `getVerdict` promises. */
 function verdictRecord(over: Partial<VerdictRecord> = {}): VerdictRecord {
   return {
     ...ledgerRow(),

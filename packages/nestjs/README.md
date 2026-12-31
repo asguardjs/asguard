@@ -105,12 +105,13 @@ provider chain.
 
 ## The operator controllers — opt-in, never auto-registered
 
-`GuardAdminController` — and the three plan-9 resource controllers beside it — are exported
-from this package and the module **never registers them**: `forRoot`'s DynamicModule carries
-no `controllers` key, so importing `AsguardModule` adds zero routes to your app. The operator
-surfaces are yours to mount, behind YOUR auth — asguard ships no auth anywhere, so a mode
-flip is only as protected as the guard you put in front of it. In a triptip-shaped app that
-is the same `CloudRunAuthGuard` every other `/internal/*` route already answers to:
+`GuardAdminController` — the three plan-9 resource controllers beside it, plus
+`ThresholdsAdminController` — are exported from this package and the module **never registers
+them**: `forRoot`'s DynamicModule carries no `controllers` key, so importing `AsguardModule`
+adds zero routes to your app. The operator surfaces are yours to mount, behind YOUR auth —
+asguard ships no auth anywhere, so a mode flip or a threshold pin is only as protected as the
+guard you put in front of it. In a triptip-shaped app that is the same `CloudRunAuthGuard`
+every other `/internal/*` route already answers to:
 
 ```typescript
 import { MiddlewareConsumer, Module, NestModule } from "@nestjs/common";
@@ -128,9 +129,9 @@ export class GuardModule implements NestModule {
 }
 ```
 
-`GUARD_ADMIN_CONTROLLERS` is the bundle — modes, anchors, drift, observability, the whole
-[Admin API](#admin-api--swagger) below. Mount the bundle, or any subset of it; the modes
-controller alone is what the one-liner example above starts with.
+`GUARD_ADMIN_CONTROLLERS` is the bundle — modes, anchors, drift, observability, thresholds,
+the whole [Admin API](#admin-api--swagger) below. Mount the bundle, or any subset of it; the
+modes controller alone is what the one-liner example above starts with.
 
 Registering them in the same module that called `forRoot` is the documented pattern. A second
 `forRoot` import builds a second cascade (and, on the `pg:` path, a second pool) — standard
@@ -156,10 +157,52 @@ One propagation window to know about: a flip is visible to `mode()` and `status(
 next read, but the guard's hot path resolves modes through a TTL cache, so a flip reaches
 `check()` verdicts within `modeCacheTtlMs` — core's default is 15 seconds.
 
+One deployment note for file turns: a `POST /internal/guard/check` body carries the file as
+base64, and Nest/Express's default JSON body limit (~100 KB) rejects most real images at the
+parser — an opaque 413/400 that never reaches asguard. Raising `bodyParser`/`json({ limit })`
+in the host app is yours to do when accepting uploads; asguard validates shape, not bytes.
+
+## The thresholds controller — judge bands, mounted like every other controller
+
+`ThresholdsAdminController` is the fifth class in `GUARD_ADMIN_CONTROLLERS`, a controller of
+its own beside `GuardAdminController`. The mounting rule is the same one, and it matters most
+here: `AsguardModule` never registers a controller, so an install that does not name this
+class in its own module's `controllers` array gains no write routes on an upgrade — and
+asguard ships no auth, so a pin is only as protected as the guard in front of it. Four routes,
+all under `internal/guard/thresholds`:
+
+| Route | Meaning |
+| --- | --- |
+| `GET /internal/guard/thresholds` | Every pinned row, in the store's order (the port promises none — pg sorts by agent, memory by pin order). Registry-blind on purpose: an override whose agent left the registry stays listed rather than silently staying in force. |
+| `GET /internal/guard/thresholds/:agent` | The pair that agent's judge is actually banding on, plus `source` — `"stored"` (a row pinned through POST), `"constructor"` (a `thresholdsByAgent` entry carrying `llmAllow`) or `"default"` (the composed config's globals) — so the operator sees which layer governs. The values are the effective pair either way: an operator page built on this cannot disagree with what `check()` bands on. |
+| `POST /internal/guard/thresholds` | Pin — body `{ agent, llmAllow, llmBlock }`, `"all"` fans out over the configured registry; reply `{ results: [{ agent, previous, current }] }`. |
+| `DELETE /internal/guard/thresholds/:agent` | Un-pin exactly one agent (there is no `"all"` — an un-pin is a decision about a named agent). The config layer bands it again immediately; an agent with no row answers the same and deletes nothing. |
+
+Validation is the one rule this controller owns on the wire: both bands within `[0, 1]` and
+`llmAllow` strictly above `llmBlock` — an empty or inverted middle band would band turns the
+judge never decided — checked HERE, as a 400, because class-validator has no cross-field
+comparison (the service refuses the same body too, but as a 500). The registry rule (a
+configured agent, and a registry for `"all"` to fan) and the no-store rule (a write that
+would not persist throws `AdminRequiresPgError` instead of pretending to succeed) stay in the
+service; the reads are open on every boot, exactly like the modes GETs.
+
+Two propagation facts, the mirror image of a mode flip's. **A set through the API lands on
+the next check**: each written agent's cached pair is dropped right after its write, so the
+very next `check()` bands on the new pair, no window to wait out. **An external write to
+`asguard_thresholds` propagates within two minutes**: the cascade reads stored bands through
+a TTL cache of its own — `thresholdCacheTtlMs`, core's default 120 seconds, deliberately not
+`modeCacheTtlMs` — so a row another process wrote (a migration, an operator's `psql`) is
+picked up when that window expires, and `wiring.refreshThresholds()` is the same-process
+shortcut.
+
+The `"all"` fan-out is sequential and NOT transactional — a failure part-way leaves the
+earlier agents written, so read the reply array as per-agent outcomes (each entry carries
+that agent's own `previous` pair), not as a transaction.
+
 ## Admin API + Swagger
 
-The bundle's full surface — sixteen routes, one tag per controller, every route documented
-down to its `?query` and `:path` parameters and its request body. Fourteen of the sixteen
+The bundle's full surface — twenty routes, one tag per controller, every route documented
+down to its `?query` and `:path` parameters and its request body. Eighteen of the twenty
 also declare a reply schema; the two modes GETs (`status`, `mode/:agent`) don't — no reply
 decorator on those handlers — so the document gives each a bare 200 with no shape:
 
@@ -169,6 +212,7 @@ decorator on those handlers — so the document gives each a bare 200 with no sh
 | `anchors` | `GET /internal/guard/anchors?modality=` · `GET /internal/guard/anchors/near?verdictId=&limit=` · `POST /internal/guard/anchors` · `POST /internal/guard/anchors/promote` · `GET /internal/guard/anchors/promote-preview?verdictId=` · `DELETE /internal/guard/anchors/pack/:packId?keepVersion=` · `DELETE /internal/guard/anchors/:id` |
 | `drift` | `GET /internal/guard/drift` · `DELETE /internal/guard/drift/:identityKey` |
 | `observability` | `GET /internal/guard/observability/verdicts?limit=&sessionId=` · `GET /internal/guard/observability/verdicts/:id` · `GET /internal/guard/observability/ledger` |
+| `thresholds` | `GET /internal/guard/thresholds` · `GET /internal/guard/thresholds/:agent` · `POST /internal/guard/thresholds` · `DELETE /internal/guard/thresholds/:agent` |
 
 The pg-dependent routes — `anchors/near`, `anchors/promote-preview` (whole route: it reads
 the verdict before anything else), a verdict-seeded `anchors/promote`, and all of
@@ -180,7 +224,7 @@ surface is memory-store-native — it works on every boot.
 ### The document
 
 `buildAsguardOpenAPIDocument()` reflects those same controller classes into an OpenAPI 3
-document — paths and verbs from the routes' own decorator metadata, the four tags, every
+document — paths and verbs from the routes' own decorator metadata, the five tags, every
 parameter, request body, declared reply and DTO schema — with no Nest application required,
 and stamps `info.version` with the package's own version (`ASGUARD_NESTJS_VERSION`, pinned
 to `package.json` by a test so a version bump cannot desync it). Two lines in your bootstrap
@@ -266,10 +310,14 @@ a real, catchable boot error. Consumers who must boot while the database is down
 
 | Member | Meaning |
 | --- | --- |
-| `check({ text, identityKey, agent?, sessionId? })` | One turn through the cascade → `Verdict`. Registry-validated when `agents` is configured. |
+| `check({ text, identityKey, agent?, sessionId?, modality?, attachments? })` | One turn through the cascade → `Verdict`. Registry-validated when `agents` is configured. `modality` (default `text`) and `attachments` are the file-turn fields: a non-text turn carries parts whose `kind` matches it and routes to the legs that declare the modality — telemetry-only (never a block) until `multimodalEnforce` is on. |
 | `mode(agent)` | The agent's effective mode — the wiring's **raw** store read (`defaultMode` included). The flip's read-back here is fresh; the TTL cache is `check()`'s hot path, not this. |
 | `setMode(agent, mode)` | Runtime per-agent flip — `"shadow"`, `"enforce"` or `"disabled"`. |
 | `status()` | One row per configured agent: `{ agent, mode, updatedAt? }`. Absent rows report the store's own fallback — the mode `check()` enforces — and `updatedAt` is present only where the store records write time (pg), absent where it doesn't (memory). |
+| `thresholds(agent)` | The pair that agent's judge is banding on, with the layer that supplied it — `source: "stored" \| "constructor" \| "default"`. An open read (no registry check, like `mode`): an unknown agent's honest answer is the config globals. |
+| `storedThresholds()` | Every pinned row as the store lists it — the registry-blind read that keeps an orphaned override discoverable. Only a port without `list` falls back to enumerating the registry, and that fallback cannot see a row whose agent left it. |
+| `setThresholds(agent \| "all", bands)` | Pin one agent's bands — or every registered one — durably: bands validated once for the whole fan-out before anything is written, each written agent's cached pair dropped so the next `check()` bands on the new pair. No wired store → `AdminRequiresPgError`. |
+| `removeThresholds(agent)` | Un-pin exactly one agent (no `"all"`); an agent with no row deletes nothing and resolves. |
 | `copy` | The resolved `{ redirect, block }` refusal copy. |
 
 `status()` reads a stored row through the store's raw `peek` — its mode and its write time —
@@ -294,7 +342,7 @@ your LLM, never invents refusal text at runtime.
   blanket 403 and loses the redirect/block distinction the cascade computes.
 - **No re-wiring of the cascade in DI form.** The module wraps `createAsguardWiring` — the
   umbrella is the tested wiring; every behavior it has ships here for free.
-- **No admin UI.** The operator surface is the sixteen routes plus the OpenAPI document (the
+- **No admin UI.** The operator surface is the twenty routes plus the OpenAPI document (the
   Swagger console is yours to serve); there is no dashboard, no static assets, no pages to
   deploy. The controller bundle is the seam later phases extend.
 - **No per-agent corpora.** One shared cascade per app; `agents` are registry names for

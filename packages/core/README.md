@@ -183,18 +183,52 @@ await check("best time to visit Greece", "u1");
 | `check("hello 👋", "u5")` | `action: "allow"`, `leg: "embed-text"`, `bands.embedBand: "pass"` — the emoji survives the encoder, the content hash, and the verdict cache |
 | any of the deflects, with `modes` resolving `"shadow"` | `action: "allow"`, `flagged: true`, `signals.originalAction` preserving `"redirect"` or `"block"` — nothing blocks in shadow |
 
+### The judge-pair twin and file turns
+
+Migrating the judge line needs data before it needs a decision, so the cascade can run a second
+judge leg that never decides:
+
+- **`JudgePairLeg` is a twin, not a decider.** It asks the v2 judge beside the cascade with the
+  same escalation shape as `DecisionsLeg` — one port call per evaluate, the same context
+  slicing, the same timeout race — and every return is verdict-less by construction: it always
+  abstains, so it cannot change a verdict. What it produces is the pair, `bands.v2P` /
+  `v2Band`, which rides the verdict the way every band does. Place it **first** in the `legs`
+  array, so a decisive embed/decisions verdict still carries its pair — that pair is the
+  migration window's data source.
+- **Sampling is deterministic.** `samplingRate` (default `1.0` — pair everything) turns a hash
+  of `identityKey:content` into a fraction; there is no `Math.random`, so replaying a turn
+  pairs it again and the paired corpus reproduces. A skipped sample or a dropped pair (a port
+  error, a timeout) leaves the bands **absent**, never zero: absence is what tells a fit "no
+  evidence here", and a fake 0 would poison it.
+- **Modalities are declared, not inferred.** `DecisionsLeg` takes `modalities` (default
+  `["text"]`, which is the v1 behavior byte-identical), and every verdict stamps the turn's
+  `input.modality`. The embed leg stays text-only, so a file turn — `modality: "image"`,
+  `"pdf"`, `"audio"` or `"video"` with `attachments` — routes only to the judge legs that
+  declare it. An `Attachment` is `kind` + `mimeType` plus exactly one of base64 `data` or
+  `uri`; core carries the type and validates nothing — adapters do.
+- **File turns are telemetry-only until calibrated.** The orchestrator's `multimodalEnforce`
+  gate (default `false`): a non-text turn's non-allow verdict converts exactly as shadow
+  converts — allow + `flagged` + `signals.originalAction`, even in enforce mode — and never
+  feeds the drift streak, until you pass `multimodalEnforce: true`.
+
 ## Surface
 
 - `createTopicGuard(deps)` — the cascade: ordered legs, first decisive verdict wins, mode
   semantics, drift gating, fire-and-forget telemetry on every path.
 - `EmbedTextLeg`, `buildCentroids`, `scoreVector` — the L2a fast path and its pure geometry.
 - `DecisionsLeg` — the L2b judge leg: calibrated bands, greeting carve-out, fail-open.
+- `bandOf` — the banding rule the decisions leg and its twin share: `p >= llmAllow` →
+  `"allow"`, `p <= llmBlock` → `"redirect"`, else `"abstain"`.
+- `JudgePairLeg`, `JudgePairLegDeps` — the verdict-less v2 twin: always abstains, bands
+  `v2P`/`v2Band`, deterministic `samplingRate`, declared `modalities` (see
+  [the judge-pair twin and file turns](#the-judge-pair-twin-and-file-turns)).
 - `DriftTracker` — the consecutive-deflect streak ledger and block windows.
 - `TtlCache`, `hashContent` — the LRU the verdict cache is built on.
 - `DEFAULT_CONFIG`, `REDIRECT_REASON`, `BLOCK_REASON` — the calibrated defaults and the two
   scripted constants.
 - Every port and type the above is written against: `EmbeddingPort`, `DecisionPort`,
   `AnchorStore`, `ModeStore`, `DriftStore`, `VerdictSink`, `LoggerPort`, `GuardLeg`,
-  `GuardInput`, `Verdict`, `BandFields`, `TopicGuardConfig`, and the rest.
+  `GuardInput` (whose `attachments` field carries a file turn's `Attachment` parts),
+  `Verdict`, `BandFields` (`v2P`/`v2Band` included), `TopicGuardConfig`, and the rest.
 
 Node ≥ 22, zero runtime dependencies, CommonJS build (`dist/`) with types included.

@@ -1,8 +1,21 @@
 import { ApiProperty, ApiPropertyOptional } from "@nestjs/swagger";
-import { IsIn, IsInt, IsOptional, IsString, Length } from "class-validator";
+import { Type } from "class-transformer";
+import {
+  IsArray,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Length,
+  Max,
+  Min,
+  ValidateNested,
+} from "class-validator";
 // GuardMode is a type-only import from the umbrella, same rule as service.ts: the emitted
 // .d.ts references only what this package declares.
 import type { GuardMode } from "@asguardjs/asguard";
+import type { ThresholdSource } from "./service";
 
 /** The three modes, spelled out for `@IsIn`/Swagger: `GuardMode` is type-only, not a runtime value. */
 const MODES = ["shadow", "enforce", "disabled"] as const;
@@ -78,8 +91,46 @@ export class ModeFlipResponse {
   results!: ModeFlip[];
 }
 
+/** One file part of a `POST check` turn. Shape only — the adapters own the real validation
+ * (`data` XOR `uri`, mime sanity, `kind` matching the turn's modality all fail loud there). */
+export class AttachmentDto {
+  @ApiProperty({
+    description: "The part's file type — the turn's `modality` must name it.",
+    enum: ["image", "pdf", "audio", "video"],
+    example: "image",
+  })
+  @IsIn(["image", "pdf", "audio", "video"])
+  kind!: "image" | "pdf" | "audio" | "video";
+
+  @ApiProperty({ description: "The file's MIME type, e.g. image/png.", type: String, example: "image/png" })
+  @IsString()
+  mimeType!: string;
+
+  @ApiPropertyOptional({
+    description: "The file's base64 bytes. Exactly one of `data`/`uri` is required — the "
+      + "adapter rejects a body with both or neither. Shape only: Nest/Express's default ~100 KB "
+      + "JSON body limit rejects most real images at the parser, before any adapter validation — "
+      + "raising it is a deployment concern (see the README).",
+    type: String,
+  })
+  @IsOptional()
+  @IsString()
+  data?: string;
+
+  @ApiPropertyOptional({
+    description: "A `gs://` or `https://` location, when the bytes live in storage you already hold.",
+    type: String,
+  })
+  @IsOptional()
+  @IsString()
+  uri?: string;
+}
+
 /** `POST check`'s body — one turn for the Swagger console to run through the real cascade.
- * `identityKey` is optional: the console's caller may have none (tracked under the empty key). */
+ * `identityKey` is optional: the console's caller may have none (tracked under the empty key).
+ * `modality`/`attachments` are the additive file-turn fields: a console turn may caption a file
+ * (modality + attachment + text), while `message` stays required — a file-only turn has no
+ * console text to show, and an entirely empty body must stay a rejection. */
 export class CheckBody {
   @ApiProperty({
     description: "The agent naming this turn — a configured registry name.",
@@ -107,6 +158,31 @@ export class CheckBody {
   @IsOptional()
   @IsString()
   identityKey?: string;
+
+  @ApiPropertyOptional({
+    description: "The turn's modality — default `text`. A non-text turn carries `attachments` "
+      + "whose kinds match it, and routes to the legs that declare the modality.",
+    enum: [...MODALITIES],
+    example: "text",
+  })
+  @IsOptional()
+  @IsIn([...MODALITIES])
+  modality?: (typeof MODALITIES)[number];
+
+  @ApiPropertyOptional({
+    description: "The turn's file parts — shape only; the pipe does not cross-check them. A "
+      + "non-`text` turn is expected to carry parts whose `kind` matches `modality`, and the "
+      + "judge adapter rejects a turn whose parts contradict its declaration.",
+    type: AttachmentDto,
+    isArray: true,
+  })
+  @IsOptional()
+  @IsArray()
+  // `@Type` is what lets the pipe turn each plain part into the DTO and let the validator
+  // descend into it — without it the nested fields are unknown and the console rejects them
+  @ValidateNested({ each: true })
+  @Type(() => AttachmentDto)
+  attachments?: AttachmentDto[];
 }
 
 /** `POST check`'s reply — an explicit seven-field pick of the verdict, never a spread, so
@@ -545,7 +621,10 @@ export class DriftListResult {
 // (never a spread), `ts` widens to the ISO string the wire carries, NULL columns stay null.
 // The stored embedding never serializes: the record narrows it to `hasEmbedding` + `embedModel`.
 
-/** One recent verdict — the feed's twelve fields, `LedgerRow` verbatim. */
+/** One recent verdict — the DTO deliberately exposes the PRE-v2 twelve `LedgerRow` fields: the
+ *  columns decisions-v2 added (`modality`, `confidence`, `decisionsBand`, `v2P`, `v2Band`) are
+ *  calibration plumbing, not operator surface. The feed's mapping below picks keys, never spreads
+ *  `LedgerRow`, so widening that type adds nothing here. */
 export class LedgerRowDto {
   @ApiProperty({ description: "The verdict row's identity PK.", type: Number, example: 7 })
   id!: number;
@@ -706,4 +785,157 @@ export class LedgerSummaryDto {
     example: { "embed-text": 60, decisions: 30, drift: 10 },
   })
   byLeg!: Record<string, number>;
+}
+
+// The judge-bands surface. The service's own types (`ThresholdView`, `ThresholdFlip`,
+// `StoredThreshold`) are the shapes; these classes exist so the `ValidationPipe` and Swagger's
+// reflection have runtime readers, and so the wire widens `updatedAt` to the ISO string JSON
+// carries. Mappings out of the service are explicit picks — never a spread — built in the
+// controller (thresholds-admin-controller.ts), not here: a DTO file declares shapes, a
+// controller does the copying.
+
+/** `POST internal/guard/thresholds`'s body. */
+export class ThresholdsBody {
+  /** `"all"` is reserved here exactly as it is on `SetModeBody`: an agent registered under that
+   * exact name is unreachable for pins — the literal always means the fan-out. */
+  @ApiProperty({
+    description: 'The agent to pin — a configured registry name, or "all" for every configured '
+      + "one. The registry fan-out is the service's: an unknown agent is a loud refusal there.",
+    type: String,
+    example: "abigail",
+  })
+  @IsString()
+  agent!: string | "all";
+
+  @ApiProperty({
+    description: "The judge score at or above which a turn reads clearly in scope — allowed "
+      + "outright. Within [0, 1], and strictly above `llmBlock`: the span between the two is the "
+      + "uncertain middle, allowed but flagged for review.",
+    type: Number,
+    example: 0.9,
+    // Stated here, not only in the pipe's `@Min`/`@Max`: the served JSON Schema is the one
+    // bounds statement a client that never reads this source file can see. Swagger carries
+    // these as top-level property keys — a nested `schema:` bag would emit as a stray key.
+    minimum: 0,
+    maximum: 1,
+  })
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  llmAllow!: number;
+
+  @ApiProperty({
+    description: "The judge score at or below which a turn reads clearly out of scope — "
+      + "deflected. Within [0, 1], and strictly below `llmAllow`.",
+    type: Number,
+    example: 0.35,
+    minimum: 0,
+    maximum: 1,
+  })
+  @IsNumber()
+  @Min(0)
+  @Max(1)
+  llmBlock!: number;
+}
+
+/** One band pair, as `previous`/`current` carry it — the two numbers a pin is about. */
+export class ThresholdBandsDto {
+  @ApiProperty({ description: "The allow band — see POST's body for the rule it must satisfy.", type: Number })
+  llmAllow!: number;
+
+  @ApiProperty({ description: "The block band — see POST's body for the rule it must satisfy.", type: Number })
+  llmBlock!: number;
+}
+
+/** One flip, as `POST thresholds` reports it — the pair the agent was banding with, and the
+ * pair it is banding on now. */
+export class ThresholdFlipDto {
+  @ApiProperty({ description: "The agent that was pinned.", type: String, example: "abigail" })
+  agent!: string;
+
+  @ApiProperty({
+    description: "The pair the agent banded with just before its write — the config layer's on "
+      + "a first pin, the stored one on a re-pin.",
+    type: ThresholdBandsDto,
+  })
+  previous!: ThresholdBandsDto;
+
+  @ApiProperty({ description: "The pair the agent bands on now.", type: ThresholdBandsDto })
+  current!: ThresholdBandsDto;
+}
+
+/** `POST thresholds`' reply — one entry per written agent, in the order they were written. */
+export class ThresholdFlipResponse {
+  @ApiProperty({
+    description: "A concrete `agent` writes one; `\"all\"` fans out over every configured one, "
+      + "sequentially — and NOT transactionally: a failure part-way through leaves the earlier "
+      + "agents written, and the entries present in this array are exactly the ones that did "
+      + "happen. The pair is validated once for the whole fan-out BEFORE any write, so a "
+      + "refused body writes nothing at all.",
+    type: ThresholdFlipDto,
+    isArray: true,
+  })
+  results!: ThresholdFlipDto[];
+}
+
+/** `GET internal/guard/thresholds/:agent`'s reply — the pair the agent's judge is ACTUALLY
+ * banding on, plus the layer that supplied it. */
+export class ThresholdViewDto {
+  @ApiProperty({ description: "The agent the pair answers for — echoed, so a caller can pair "
+    + "the reply with the name it asked about.", type: String })
+  agent!: string;
+
+  @ApiProperty({ description: "The allow band in force for this agent's judge.", type: Number })
+  llmAllow!: number;
+
+  @ApiProperty({ description: "The block band in force for this agent's judge.", type: Number })
+  llmBlock!: number;
+
+  @ApiProperty({
+    description: "Which layer supplied the pair: `stored` — a row pinned through POST, the "
+      + "cascade bands on it directly; `constructor` — a `thresholdsByAgent` entry carrying "
+      + "`llmAllow`, in force until a row is pinned over it; `default` — the composed config's "
+      + "globals. The VALUES are always the effective pair either way. A set made through this "
+      + "API always agrees with what `check()` bands on, because it drops the cascade's cached "
+      + "pair as it writes; an external table write can lead the cascade by up to the two-minute "
+      + "cache window, and a store outage bands the cascade on config while this read still "
+      + "reports the stored pair.",
+    enum: ["stored", "constructor", "default"],
+    example: "stored",
+  })
+  source!: ThresholdSource;
+}
+
+/** One row of `GET internal/guard/thresholds` — a pinned agent's bands, with its write time
+ * where the store tracks one. */
+export class StoredThresholdDto {
+  @ApiProperty({ description: "The agent this row pins.", type: String, example: "abigail" })
+  agent!: string;
+
+  @ApiProperty({ description: "The pinned allow band.", type: Number })
+  llmAllow!: number;
+
+  @ApiProperty({ description: "The pinned block band.", type: Number })
+  llmBlock!: number;
+
+  @ApiPropertyOptional({
+    description: "When the row was last changed, ISO 8601 — present only where the store tracks "
+      + "a write time (pg). A memory store names no Date at all, so the field is absent there, "
+      + "never null.",
+    type: String,
+    example: "2026-12-28T18:00:00.000Z",
+  })
+  updatedAt?: string;
+}
+
+/** `GET internal/guard/thresholds`' reply — every pinned row, registry-blind. */
+export class StoredThresholdsResult {
+  @ApiProperty({
+    description: "One row per pinned agent, in the store's order (the port promises none). The "
+      + "listing is registry-blind on purpose: an override whose agent left the registry stays "
+      + "listed here, so an orphan is discoverable rather than silently in force.",
+    type: StoredThresholdDto,
+    isArray: true,
+  })
+  thresholds!: StoredThresholdDto[];
 }

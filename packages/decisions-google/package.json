@@ -31,7 +31,8 @@
   "files": [
     "dist",
     "LICENSE",
-    "smoke.mjs"
+    "smoke.mjs",
+    "smoke-v2.mjs"
   ],
   "engines": {
     "node": ">=22"

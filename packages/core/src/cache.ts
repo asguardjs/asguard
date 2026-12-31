@@ -41,6 +41,16 @@ export class TtlCache<V> {
     this.entries.set(key, { value, at: this.now() });
   }
 
+  /** Invalidate one key — the operator set path's refresh. An absent key deletes nothing. */
+  delete(key: string): void {
+    this.entries.delete(key);
+  }
+
+  /** Invalidate everything — the un-scoped refresh. */
+  clear(): void {
+    this.entries.clear();
+  }
+
   get size(): number {
     return this.entries.size;
   }

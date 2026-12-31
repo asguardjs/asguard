@@ -28,9 +28,15 @@ vi.mock("@asguardjs/asguard-embeddings-google", () => ({
   }),
 }));
 vi.mock("@asguardjs/asguard-decisions-google", () => ({
+  // the umbrella's default line is google-v2; v1 is only built on the explicit downgrade
   createGeminiDecisions: () => ({
     ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
   }),
+  createGeminiDecisionsV2: () => ({
+    ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
+  }),
+  // the default composition seeds the v2 bands over DEFAULT_CONFIG
+  SUGGESTED_THRESHOLDS_V2: { llmAllow: 0.8, llmBlock: 0.3 },
 }));
 vi.mock("@asguardjs/asguard-storage-pg", () => ({
   createPgStores: createPgStoresMock,

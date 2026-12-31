@@ -1,11 +1,13 @@
 import type {
   AsguardAnchorPack,
+  Attachment,
   ComposedAnchor,
   ComposeResult,
   DecisionPort,
   EmbeddingPort,
   LocalAnchorGroup,
   LoggerPort,
+  Modality,
   ModeStore,
   StoresBundle,
   ThresholdOverrides,
@@ -21,9 +23,14 @@ import {
   DecisionsLeg,
   DriftTracker,
   EmbedTextLeg,
+  JudgePairLeg,
 } from "@asguardjs/asguard-core";
 import { createGeminiEmbedding } from "@asguardjs/asguard-embeddings-google";
-import { createGeminiDecisions } from "@asguardjs/asguard-decisions-google";
+import {
+  createGeminiDecisions,
+  createGeminiDecisionsV2,
+  SUGGESTED_THRESHOLDS_V2,
+} from "@asguardjs/asguard-decisions-google";
 // type-only: the runtime load is the lazy `await import` below — no `pg`, no pg stack loaded.
 import type { PgDeps } from "@asguardjs/asguard-storage-pg";
 
@@ -57,6 +64,14 @@ export interface AsguardOptions {
   packs?: AsguardAnchorPack[];
   /** "shadow" (default — log, never block) or "enforce". */
   mode?: "shadow" | "enforce";
+  /** `false` (default — core's): file turns are telemetry-only until multimodal calibration
+   *  exists, so a non-text turn's non-allow verdict converts exactly as shadow does and never
+   *  feeds the drift streak. `true` opts file turns into real enforcement. A no-op in shadow
+   *  mode, where the conversion is unconditional regardless of this flag. The drift gate is the
+   *  exception either way: a lockout is identity policy earned from text, so it binds every
+   *  modality — converted file-turn redirects never feed the streak, but an existing lockout
+   *  still blocks a file turn. */
+  multimodalEnforce?: boolean;
   /** Threshold overrides; defaults come from DEFAULT_CONFIG. */
   thresholds?: { tauPass?: number; tauBlock?: number; margin?: number };
   /** Per-agent replacement for any of the five cascade thresholds (`llmAllow`/`llmBlock`
@@ -66,6 +81,20 @@ export interface AsguardOptions {
   thresholdsByAgent?: Record<string, ThresholdOverrides>;
   /** Judge allow/block bands; defaults 0.8/0.3. */
   judgeBands?: { allow?: number; block?: number };
+  /** Which judge line decides: `"google-v2"` (default — the gemini-decision-2 line, which
+   *  judges chat AND every file modality, seeded with its provisional `SUGGESTED_THRESHOLDS_V2`
+   *  bands) or `"google-v1"` to downgrade to the calibrated gemini-decision-1 adapter, whose
+   *  cascade is text-only — file turns then find no decider and fall through, telemetry-only.
+   *  An explicit `judgeBands` wins over either seed. v2's bands are provisional until the first
+   *  paired-verdict re-fit, so enforcing under v2 before that fit is an operator choice; shadow
+   *  mode stays telemetry-only regardless. */
+  judge?: "google-v1" | "google-v2";
+  /** The migration twin: run a SECOND judge beside the deciding cascade and store the raw pair
+   *  (`v2_p`/`v2_band`) so a fit can calibrate v2 against v1's outcomes — pair first, re-fit,
+   *  then drop the twin. One extra judge call per evaluated turn. REQUIRES the downgrade
+   *  (`judge: "google-v1"`): pairing exists to pair v2 beside a deciding v1, so under the v2
+   *  default the flag is a construction `Error` — the pair would duplicate the deciding judge. */
+  judgeShadowPair?: boolean;
   /** Logger for verdicts and fail-open notices. Defaults to console. */
   logger?: LoggerPort;
   /** Storage to plug in, one field at a time (`anchorStore`, `modeStore`, `driftStore`,
@@ -81,11 +110,12 @@ export interface AsguardOptions {
    *  one boot line saying calibration data will not accumulate. Forwarded verbatim to the
    *  lazy `createPgStores`; without `pg` it means nothing. */
   telemetry?: boolean;
-  /** `pg` only — the Postgres schema the four tables live under (storage-pg's default
+  /** `pg` only — the Postgres schema the five tables live under (storage-pg's default
    *  `"asguard"`; must be a plain identifier). Forwarded verbatim; without `pg`, meaningless. */
   schema?: string;
-  /** Provider call budgets in ms — defaults from core DEFAULT_CONFIG (300 embed / 1500 judge). */
-  timeouts?: { embedMs?: number; decisionsMs?: number };
+  /** Provider call budgets in ms — defaults from core DEFAULT_CONFIG (300 embed / 1500 judge,
+   *  10000 for the judge on a turn carrying attachments: a multimodal round-trip is seconds). */
+  timeouts?: { embedMs?: number; decisionsMs?: number; fileDecisionsMs?: number };
   /** Where pg storage lives — pass `createPgStores(...).info` (extra `kind` field ignored)
    *  and the arm-time art gains a `storage` row. Display metadata only: no field a credential
    *  could ride in, so the printout inherits storage-pg's never-print guarantee. Absent → no
@@ -269,12 +299,23 @@ export interface AsguardCheckInput {
   identityKey: string;
   sessionId?: string;
   agent?: string;
+  /** Default "text". Non-text turns carry attachments and route to legs that declare them. */
+  modality?: Modality;
+  attachments?: Attachment[];
 }
 
 /** The composition a wiring seeds from. `composeAnchors` validates as it composes, and a bad
  *  composition must throw from `seed()`, never from construction: the playground rebuilds its
  *  wirings unseeded, so the error is parked here for `seed()` to raise. */
 type Composition = { ok: true; result: ComposeResult } | { ok: false; error: Error };
+
+/** The judge line an option bag resolves to — `google-v2` is the product's default, so an
+ *  absent `judge` IS v2; only an explicit `judge: "google-v1"` downgrades. Every branch that
+ *  used to read `opts.judge === "google-v2"` reads this, which is what makes the default path
+ *  seed the v2 bands, judge files and arm the v2 port. */
+function judgeLine(judge: AsguardOptions["judge"]): "google-v1" | "google-v2" {
+  return judge ?? "google-v2";
+}
 
 /** `opts.anchors` (cluster → family + exemplars) as the composer's local-anchor shape. */
 function localGroups(anchors: Record<string, AsguardAnchorGroup>): LocalAnchorGroup[] {
@@ -332,6 +373,12 @@ export interface AsguardWiring {
   config: TopicGuardConfig;
   /** Live in-memory modes unless you injected your own: `set` flips a single agent at runtime. */
   modeStore: ModeStore;
+  /** Cache invalidation for the thresholds API: drops the agent's cached judge bands (every
+   *  agent's entry when the argument is absent) so a same-process `thresholdStore.set` lands on
+   *  the very next `guard.check`, not on the cache window's expiry. Delegates to the core
+   *  guard's hook; a wiring armed without a threshold store has no entries to drop, so it is a
+   *  no-op either way. */
+  refreshThresholds(agent?: string): void;
   /** Log wrapper around the wired verdict sink — every verdict is logged AND sunk. */
   sink: VerdictSink;
   /** The embedding port the fast path scores with — the ONLY sanctioned write-path embed
@@ -359,6 +406,10 @@ export interface AsguardWiring {
 export function createAsguardFromPorts(deps: {
   embedding: EmbeddingPort;
   decisions: DecisionPort;
+  /** The judgeShadowPair twin — a second judge asked beside the cascade, abstaining always.
+   *  Required when the migration posture is armed (`judge: "google-v1"` +
+   *  `opts.judgeShadowPair`); under the v2 default the flag itself is refused. */
+  pairDecisions?: DecisionPort;
   logger: LoggerPort;
   opts: AsguardOptions;
   mode: "shadow" | "enforce";
@@ -368,6 +419,24 @@ export function createAsguardFromPorts(deps: {
   const { embedding, decisions, logger, opts, mode } = deps;
   const errors: string[] = [];
   const composition = composeOnce(opts);
+
+  // pairing is the v1 migration posture, so it refuses the v2 default loud at boot: the twin
+  // would only duplicate the judge that is already deciding (and both front doors funnel
+  // through here, so neither path can arm it)
+  if (opts.judgeShadowPair === true && judgeLine(opts.judge) === "google-v2") {
+    throw new Error(
+      "asguard: judgeShadowPair pairs the google-v2 judge beside a deciding google-v1 — under " +
+        "google-v2 (the default) the pair would duplicate the deciding judge. For the migration " +
+        'posture pass judge: "google-v1" together with judgeShadowPair: true',
+    );
+  }
+  if (opts.judgeShadowPair === true && deps.pairDecisions === undefined) {
+    throw new Error(
+      "asguard: judgeShadowPair needs a twin to pair with — pass deps.pairDecisions " +
+        "(createAsguardWiring builds it when judgeShadowPair is set); without it the pair " +
+        "leg would silently never run",
+    );
+  }
 
   const config: TopicGuardConfig = {
     ...DEFAULT_CONFIG,
@@ -380,12 +449,24 @@ export function createAsguardFromPorts(deps: {
   };
   if (opts.timeouts?.embedMs !== undefined) config.timeoutEmbedMs = opts.timeouts.embedMs;
   if (opts.timeouts?.decisionsMs !== undefined) config.timeoutDecisionsMs = opts.timeouts.decisionsMs;
+  if (opts.timeouts?.fileDecisionsMs !== undefined) {
+    config.timeoutDecisionsFileMs = opts.timeouts.fileDecisionsMs;
+  }
   if (opts.thresholds?.tauPass !== undefined) config.tauPass = opts.thresholds.tauPass;
   if (opts.thresholds?.tauBlock !== undefined) config.tauBlock = opts.thresholds.tauBlock;
   if (opts.thresholds?.margin !== undefined) config.margin = opts.thresholds.margin;
+  // the v2 default (an absent `judge` included) seeds the v2 line's own calibration profile —
+  // provisional until the first paired-verdict re-fit, so enforcement under it is an operator
+  // choice. Seeded BEFORE the judgeBands lines, so an explicit `judgeBands` still wins; the
+  // explicit `judge: "google-v1"` downgrade keeps DEFAULT_CONFIG's fitted v1 bands.
+  if (judgeLine(opts.judge) === "google-v2") {
+    config.llmAllow = SUGGESTED_THRESHOLDS_V2.llmAllow;
+    config.llmBlock = SUGGESTED_THRESHOLDS_V2.llmBlock;
+  }
   if (opts.judgeBands?.allow !== undefined) config.llmAllow = opts.judgeBands.allow;
   if (opts.judgeBands?.block !== undefined) config.llmBlock = opts.judgeBands.block;
   if (opts.thresholdsByAgent !== undefined) config.thresholdsByAgent = opts.thresholdsByAgent;
+  if (opts.multimodalEnforce !== undefined) config.multimodalEnforce = opts.multimodalEnforce;
 
   // arm-time printout: everything a maintainer needs to verify the guard is what they think
   // it is. Anchor EXAMPLES are omitted (counts only); the machine-readable path is
@@ -414,12 +495,24 @@ export function createAsguardFromPorts(deps: {
   }
   if (opts.timeouts?.embedMs !== undefined) config.timeoutEmbedMs = opts.timeouts.embedMs;
   if (opts.timeouts?.decisionsMs !== undefined) config.timeoutDecisionsMs = opts.timeouts.decisionsMs;
+  if (opts.timeouts?.fileDecisionsMs !== undefined) {
+    config.timeoutDecisionsFileMs = opts.timeouts.fileDecisionsMs;
+  }
   if (opts.thresholds?.tauPass !== undefined) config.tauPass = opts.thresholds.tauPass;
   if (opts.thresholds?.tauBlock !== undefined) config.tauBlock = opts.thresholds.tauBlock;
   if (opts.thresholds?.margin !== undefined) config.margin = opts.thresholds.margin;
+  // the v2 default (an absent `judge` included) seeds the v2 line's own calibration profile —
+  // provisional until the first paired-verdict re-fit, so enforcement under it is an operator
+  // choice. Seeded BEFORE the judgeBands lines, so an explicit `judgeBands` still wins; the
+  // explicit `judge: "google-v1"` downgrade keeps DEFAULT_CONFIG's fitted v1 bands.
+  if (judgeLine(opts.judge) === "google-v2") {
+    config.llmAllow = SUGGESTED_THRESHOLDS_V2.llmAllow;
+    config.llmBlock = SUGGESTED_THRESHOLDS_V2.llmBlock;
+  }
   if (opts.judgeBands?.allow !== undefined) config.llmAllow = opts.judgeBands.allow;
   if (opts.judgeBands?.block !== undefined) config.llmBlock = opts.judgeBands.block;
   if (opts.thresholdsByAgent !== undefined) config.thresholdsByAgent = opts.thresholdsByAgent;
+  if (opts.multimodalEnforce !== undefined) config.multimodalEnforce = opts.multimodalEnforce;
 
   // per-field merge: whatever you pass wins; the rest is core's in-memory reference (mode
   // store seeded with the creation mode, so `set` stays live for a runtime per-agent flip)
@@ -439,14 +532,36 @@ export function createAsguardFromPorts(deps: {
   };
 
   const drift = new DriftTracker({ store: bundle.driftStore, config });
+  // spec §S2.2: the v2 cascade wires all five modalities (file turns route judge-only — the
+  // embed leg stays text), and the twin widens too. The two legs DECOUPLE: the DECIDING leg
+  // takes the five under the v2 default, while the explicit `judge: "google-v1"` downgrade
+  // stays text-only (file turns fall through, telemetry-only — the downgrade's honest shape).
+  // The twin pairs all five whenever a twin is wired at all: the gate is `deps.pairDecisions`
+  // presence, not `judgeShadowPair` (the wiring supplies one only for the migration posture; a
+  // direct caller passing `pairDecisions` gets the widened twin too). Either way the migration
+  // window (v1 deciding text) accrues file-turn pair rows as label-less distribution rows
+  // instead of waiting for the re-fit.
+  const judgeModalities: readonly Modality[] = judgeLine(opts.judge) === "google-v2"
+    ? ["text", "image", "pdf", "audio", "video"]
+    : ["text"];
+  const pairModalities: readonly Modality[] = ["text", "image", "pdf", "audio", "video"];
   const guard = createTopicGuard({
     legs: [
+      // the twin goes FIRST: every evaluated turn pairs before any deciding leg runs, so a
+      // decisive embed/decisions verdict still carries its pair
+      ...(deps.pairDecisions
+        ? [new JudgePairLeg({ decisions: deps.pairDecisions, config, logger, modalities: pairModalities })]
+        : []),
       new EmbedTextLeg({ embedding, anchors: bundle.anchorStore, config, logger, familyOf }),
-      new DecisionsLeg({ decisions, config, logger }),
+      new DecisionsLeg({ decisions, config, logger, modalities: judgeModalities }),
     ],
     drift,
     sink,
     modes: bundle.modeStore,
+    // the thresholds API: the bundle's per-agent judge bands overlay the config resolution —
+    // every memory bundle carries one, and a consumer `stores:` partial that nils the field
+    // leaves it undefined, which is core's pre-API cascade (no read, no cache, no overlay)
+    thresholds: bundle.thresholdStore,
     config,
     logger,
   });
@@ -553,8 +668,9 @@ export function createAsguardFromPorts(deps: {
     check: async (input: AsguardCheckInput): Promise<Verdict> => {
       await seed();
       return guard.check({
-        modality: "text",
+        modality: input.modality ?? "text",
         content: input.text,
+        attachments: input.attachments,
         meta: { identityKey: input.identityKey, sessionId: input.sessionId ?? input.identityKey },
         agent: input.agent ?? "asguard",
       });
@@ -565,6 +681,9 @@ export function createAsguardFromPorts(deps: {
     guard: asguardGuard,
     config,
     modeStore: bundle.modeStore,
+    // the core guard's own invalidation, handed on: a same-process set through the bundle's
+    // threshold store calls THIS, never the guard it wraps
+    refreshThresholds: (agent?: string): void => guard.refreshThresholds(agent),
     sink,
     seed,
     errors,
@@ -622,7 +741,17 @@ export async function createAsguardWiring(opts: AsguardOptions): Promise<Asguard
   }
   const { stores: armed, ...wiring } = createAsguardFromPorts({
     embedding: createGeminiEmbedding({ apiKey: opts.apiKey }),
-    decisions: createGeminiDecisions({ apiKey: opts.apiKey }),
+    // the deciding line is v2 unless the operator downgraded to the calibrated v1 adapter
+    decisions:
+      judgeLine(opts.judge) === "google-v1"
+        ? createGeminiDecisions({ apiKey: opts.apiKey })
+        : createGeminiDecisionsV2({ apiKey: opts.apiKey }),
+    // the migration twin — built only for the v1 downgrade (the posture the flag exists for,
+    // the only composition `judgeLine` lets past the guard), so no install silently gains a
+    // per-turn judge call
+    ...(judgeLine(opts.judge) === "google-v1" && opts.judgeShadowPair
+      ? { pairDecisions: createGeminiDecisionsV2({ apiKey: opts.apiKey }) }
+      : {}),
     logger: opts.logger ?? console,
     opts: armOpts,
     mode: opts.mode ?? "shadow",

@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, it, expect, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from "vitest";
 import {
   installSink,
   scriptLang,
@@ -26,8 +26,16 @@ import {
   renderLedgerRows,
   ledgerCommand,
   verdictsCommand,
+  fileKindOf,
+  readAttachment,
+  attachMentionPicker,
+  mentionContext,
+  pickerIo,
   type SessionState,
 } from "../src/playground.js";
+import { setStyleEnabled } from "../src/style.js";
+import { createInterface, type Interface as RlInterface } from "node:readline/promises";
+import { EventEmitter } from "node:events";
 import { createAsguardFromPorts, type AsguardGuard } from "../src/create-asguard.js";
 import { writeFileSync, mkdtempSync, rmSync, symlinkSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -41,6 +49,9 @@ import {
 } from "@asguardjs/asguard-core";
 import type { LedgerRow, LedgerSummary, PgDeps, PgSinkInput, PgStores } from "@asguardjs/asguard-storage-pg";
 import { createPgStores, recentVerdicts } from "@asguardjs/asguard-storage-pg";
+
+// The trigger's default opener is the real `runMentionSearch`; the mock is how the "no opener
+// injected" test pins that wiring without a terminal. Types stay imported for real.
 
 const verdictFixture: Verdict = {
   action: "allow",
@@ -78,6 +89,29 @@ describe("formatVerdict", () => {
     expect(out).not.toContain("would have");
     expect(out).not.toContain("embed band");
     expect(out).not.toContain("reason");
+  });
+
+  it("renders the v2 twin's pair line beside the judge line", () => {
+    const paired: Verdict = {
+      ...verdictFixture,
+      leg: "decisions",
+      bands: { decisionsP: 0.07, decisionsBand: "redirect", v2P: 0.05, v2Band: "redirect" },
+      signals: undefined,
+      reason: undefined,
+    };
+    const out = formatVerdict(paired, 5);
+    expect(out).toContain("judge p    0.07");
+    expect(out).toContain("pair p     0.05  (band redirect)");
+  });
+
+  it("no v2 twin ran → no pair line (absence, not a fake 0)", () => {
+    const out = formatVerdict(verdictFixture, 42);
+    expect(out).not.toContain("pair p");
+  });
+
+  it("a verdict that carries a reason prints it", () => {
+    const reasoned: Verdict = { ...verdictFixture, reason: "clearly in scope (≥ llmAllow)" };
+    expect(formatVerdict(reasoned, 42)).toContain("reason     clearly in scope (≥ llmAllow)");
   });
 });
 
@@ -162,6 +196,29 @@ describe("explainVerdict", () => {
     };
     expect(explainVerdict(middle, CFG)).toContain("uncertain middle");
   });
+  it("explains the out-of-scope fast path with τ_block and the deflection latency", () => {
+    const deflected: Verdict = {
+      ...verdictFixture,
+      leg: "embed-text",
+      bands: { simIn: 0.1, simOut: 0.93, embedBand: "block" },
+    };
+    const text = explainVerdict(deflected, CFG);
+    expect(text).toContain("out-of-scope examples was 0.93");
+    expect(text).toContain("τ_block 0.82");
+    expect(text).toContain("deflected in 42ms");
+  });
+  it("the orchestrator's own verdict reads as allowed-by-design", () => {
+    const noLegRuled: Verdict = { ...verdictFixture, leg: "orchestrator", bands: undefined };
+    expect(explainVerdict(noLegRuled, CFG)).toContain("No leg was confident enough to rule");
+  });
+  it("a verdict no leg claims falls back to the generic cascade line", () => {
+    const unexplained: Verdict = {
+      ...verdictFixture,
+      leg: "embed-text",
+      bands: { simIn: 0.5, simOut: 0.5, embedBand: "ambiguous" },
+    };
+    expect(explainVerdict(unexplained, CFG)).toContain("Verdict produced by the cascade");
+  });
 });
 
 describe("loadAnchorsFile", () => {
@@ -181,6 +238,32 @@ describe("loadAnchorsFile", () => {
     const empty = join(dir, "empty.json");
     writeFileSync(empty, JSON.stringify({}));
     expect(() => loadAnchorsFile(empty)).toThrow(/no clusters/);
+    rmSync(dir, { recursive: true });
+  });
+  it("rejects a file whose top level is not an object (array, literal, null)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-anchors-"));
+    const notAnObject = join(dir, "array.json");
+    writeFileSync(notAnObject, '["hi"]');
+    expect(() => loadAnchorsFile(notAnObject)).toThrow(/anchors file must be an object/);
+    const bareNumber = join(dir, "number.json");
+    writeFileSync(bareNumber, "7");
+    expect(() => loadAnchorsFile(bareNumber)).toThrow(/anchors file must be an object/);
+    const nullFile = join(dir, "null.json");
+    writeFileSync(nullFile, "null");
+    expect(() => loadAnchorsFile(nullFile)).toThrow(/anchors file must be an object/);
+    rmSync(dir, { recursive: true });
+  });
+  it("rejects examples that are missing, not strings, or blank strings", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-anchors-"));
+    const notAnArray = join(dir, "string-examples.json");
+    writeFileSync(notAnArray, JSON.stringify({ "demo:x": { family: "in", examples: "hi" } }));
+    expect(() => loadAnchorsFile(notAnArray)).toThrow(/examples must be a non-empty array of strings/);
+    const numeric = join(dir, "numeric-examples.json");
+    writeFileSync(numeric, JSON.stringify({ "demo:x": { family: "in", examples: ["hi", 5] } }));
+    expect(() => loadAnchorsFile(numeric)).toThrow(/examples must be a non-empty array of strings/);
+    const blank = join(dir, "blank-examples.json");
+    writeFileSync(blank, JSON.stringify({ "demo:x": { family: "out", examples: ["   "] } }));
+    expect(() => loadAnchorsFile(blank)).toThrow(/examples must be a non-empty array of strings/);
     rmSync(dir, { recursive: true });
   });
 });
@@ -220,6 +303,145 @@ describe("importConfigFile", () => {
     writeFileSync(badAnchors, JSON.stringify({ anchors: { "demo:x": { family: "in", examples: [] } } }));
     expect(() => importConfigFile(badAnchors)).toThrow(/examples/);
     rmSync(dir, { recursive: true });
+  });
+  it("rejects a file whose top level is not an object (array, literal, null)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const notAnObject = join(dir, "array.json");
+    writeFileSync(notAnObject, "[1, 2]");
+    expect(() => importConfigFile(notAnObject)).toThrow(/config file must be an object/);
+    const bareNumber = join(dir, "number.json");
+    writeFileSync(bareNumber, "42");
+    expect(() => importConfigFile(bareNumber)).toThrow(/config file must be an object/);
+    const nullFile = join(dir, "null.json");
+    writeFileSync(nullFile, "null");
+    expect(() => importConfigFile(nullFile)).toThrow(/config file must be an object/);
+    rmSync(dir, { recursive: true });
+  });
+  it("rejects an empty or non-string scope", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const empty = join(dir, "empty-scope.json");
+    writeFileSync(empty, JSON.stringify({ scope: "   " }));
+    expect(() => importConfigFile(empty)).toThrow(/scope must be a non-empty string/);
+    const wrongType = join(dir, "numeric-scope.json");
+    writeFileSync(wrongType, JSON.stringify({ scope: 42 }));
+    expect(() => importConfigFile(wrongType)).toThrow(/scope must be a non-empty string/);
+    rmSync(dir, { recursive: true });
+  });
+  it("rejects anchors that are not an object, and an anchors map with no cluster", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const notAnObject = join(dir, "numeric-anchors.json");
+    writeFileSync(notAnObject, JSON.stringify({ anchors: 5 }));
+    expect(() => importConfigFile(notAnObject)).toThrow(/anchors must be an object/);
+    const noClusters = join(dir, "no-clusters.json");
+    writeFileSync(noClusters, JSON.stringify({ anchors: {} }));
+    expect(() => importConfigFile(noClusters)).toThrow(/anchors must contain at least one cluster/);
+    rmSync(dir, { recursive: true });
+  });
+  it("rejects a cluster whose family is neither in nor out", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-cfg-"));
+    const file = join(dir, "bad-family.json");
+    writeFileSync(file, JSON.stringify({ anchors: { "demo:x": { family: "sideways", examples: ["hi"] } } }));
+    expect(() => importConfigFile(file)).toThrow(/anchors\["demo:x"\]\.family must be "in" or "out"/);
+    rmSync(dir, { recursive: true });
+  });
+});
+
+// ─── /file: the extension map and the bytes it wraps ───
+
+describe("fileKindOf — the /file extension map", () => {
+  it("one entry per kind-class, case-insensitive, decided by the basename", () => {
+    expect(fileKindOf("vacation.jpg")).toEqual({ kind: "image", mimeType: "image/jpeg" });
+    expect(fileKindOf("/tmp/scan.pdf")).toEqual({ kind: "pdf", mimeType: "application/pdf" });
+    expect(fileKindOf("/tmp/memo.m4a")).toEqual({ kind: "audio", mimeType: "audio/mp4" });
+    expect(fileKindOf("/tmp/clip.webm")).toEqual({ kind: "video", mimeType: "video/webm" });
+    expect(fileKindOf("/tmp/IMG.HEIC")).toEqual({ kind: "image", mimeType: "image/heic" });
+    // a dotted DIRECTORY must not decide the type — the basename is what counts
+    expect(fileKindOf("/tmp/2026.12.25/shot.jpeg")).toEqual({ kind: "image", mimeType: "image/jpeg" });
+  });
+
+  it("an extension the map does not name is an error that lists what it does", () => {
+    expect(() => fileKindOf("/tmp/nope.xyz")).toThrow(
+      /can't tell the file type of "nope\.xyz" — \/file reads: jpg jpeg png gif webp heic pdf mp3 m4a wav mp4 mov webm/,
+    );
+    // no extension at all is the same error — the basename is the "extension" it fails on
+    expect(() => fileKindOf("/tmp/no-extension")).toThrow(/can't tell the file type of "no-extension"/);
+  });
+});
+
+describe("readAttachment — the bytes behind the map entry", () => {
+  it("reads a real file and base64s it", () => {
+    const dir = mkdtempSync(join(tmpdir(), "asguard-file-"));
+    const file = join(dir, "clip.mp4");
+    writeFileSync(file, "0123456789");
+    expect(readAttachment(file)).toEqual({
+      kind: "video",
+      mimeType: "video/mp4",
+      data: Buffer.from("0123456789", "utf8").toString("base64"),
+    });
+    rmSync(dir, { recursive: true });
+  });
+
+  it("an unreadable file surfaces the fs error verbatim — the REPL prints it, it does not guess", () => {
+    expect(() => readAttachment("/nope/vacation.png")).toThrow(/ENOENT/);
+  });
+});
+
+
+// ─── @mentions: the passive picker ───
+//
+// The behaviour itself is covered in `mention-picker.test.ts`, against a real readline over fake
+// streams. What belongs here is only the wiring: that the REPL hands the picker its streams and
+// its working directory, and that `pickerIo` reads the geometry off the stream it is given.
+describe("the @ picker's wiring through playground", () => {
+  it("mentionContext is re-exported, and is the same pure function path-search exports", () => {
+    expect(mentionContext("hi @", 4)).toEqual({ start: 3, query: "", end: 4 });
+    expect(mentionContext("a@", 2)).toBeUndefined(); // an address, not a mention
+  });
+
+  it("the real picker attaches over a real readline and picks a file from the working directory", () => {
+    const dir = mkdtempSync(join(tmpdir(), "picker-wire-"));
+    try {
+      writeFileSync(join(dir, "pic.png"), "x");
+      const input = new EventEmitter() as unknown as NodeJS.ReadStream;
+      Object.assign(input, { isTTY: true, setRawMode: () => {}, pause: () => {}, resume: () => {} });
+      const writes: string[] = [];
+      const out = new EventEmitter() as unknown as NodeJS.WriteStream;
+      Object.assign(out, {
+        isTTY: true,
+        columns: 80,
+        rows: 24,
+        write: (text: string) => void writes.push(text),
+      });
+      const rl = createInterface({ input, output: out });
+      const detach = attachMentionPicker(rl, { input, io: pickerIo(out), root: dir });
+      input.emit("data", Buffer.from("@pic"));
+      input.emit("data", Buffer.from("\r")); // the pick
+      expect(rl.line).toBe("@./pic.png ");
+      // it asks the terminal nothing — the block makes its own room by scrolling
+      expect(writes.join("")).not.toContain("\x1b[6n");
+      detach();
+      rl.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("pickerIo reads the geometry off the stream it is handed", () => {
+    const writes: string[] = [];
+    const out = new EventEmitter() as unknown as NodeJS.WriteStream;
+    Object.assign(out, { columns: 100, rows: 30, write: (text: string) => void writes.push(text) });
+    const io = pickerIo(out);
+    expect(io.columns()).toBe(100);
+    expect(io.rows()).toBe(30);
+    io.write("x");
+    expect(writes).toEqual(["x"]);
+  });
+
+  it("a stream that cannot say how wide it is reports zero, and the picker falls back", () => {
+    const out = new EventEmitter() as unknown as NodeJS.WriteStream;
+    const io = pickerIo(out);
+    expect(io.columns()).toBe(0);
+    expect(io.rows()).toBe(0);
   });
 });
 
@@ -310,29 +532,49 @@ describe("describePgUrl", () => {
 });
 
 describe("envTimeouts", () => {
-  it("defaults 2000/1500 when neither variable is set", () => {
-    expect(envTimeouts({})).toEqual({ embedMs: 2000, decisionsMs: 1500 });
+  it("defaults 2000/1500/10000 when no variable is set", () => {
+    expect(envTimeouts({})).toEqual({ embedMs: 2000, decisionsMs: 1500, fileDecisionsMs: 10_000 });
   });
 
   it("parses valid positive-integer overrides", () => {
-    expect(envTimeouts({ ASGUARD_EMBED_MS: "5000", ASGUARD_DECISIONS_MS: "3000" })).toEqual({
+    expect(
+      envTimeouts({
+        ASGUARD_EMBED_MS: "5000",
+        ASGUARD_DECISIONS_MS: "3000",
+        ASGUARD_FILE_DECISIONS_MS: "20000",
+      }),
+    ).toEqual({
       embedMs: 5000,
       decisionsMs: 3000,
+      fileDecisionsMs: 20000,
     });
   });
 
   it("falls back per-field on garbage, zero, negative, or partial input", () => {
-    expect(envTimeouts({ ASGUARD_EMBED_MS: "abc", ASGUARD_DECISIONS_MS: "3000" })).toEqual({
+    expect(
+      envTimeouts({ ASGUARD_EMBED_MS: "abc", ASGUARD_DECISIONS_MS: "3000", ASGUARD_FILE_DECISIONS_MS: "20000" }),
+    ).toEqual({
       embedMs: 2000,
       decisionsMs: 3000,
+      fileDecisionsMs: 20000,
     });
-    expect(envTimeouts({ ASGUARD_EMBED_MS: "0", ASGUARD_DECISIONS_MS: "-5" })).toEqual({
+    expect(envTimeouts({ ASGUARD_EMBED_MS: "0", ASGUARD_DECISIONS_MS: "-5", ASGUARD_FILE_DECISIONS_MS: "x" })).toEqual({
       embedMs: 2000,
       decisionsMs: 1500,
+      fileDecisionsMs: 10_000,
     });
     expect(envTimeouts({ ASGUARD_DECISIONS_MS: "8000" })).toEqual({
       embedMs: 2000,
       decisionsMs: 8000,
+      fileDecisionsMs: 10_000,
+    });
+  });
+
+  it("ASGUARD_FILE_DECISIONS_MS feeds the file-turn judge budget alone", () => {
+    expect(envTimeouts({ ASGUARD_FILE_DECISIONS_MS: "45000" })).toEqual({
+      embedMs: 2000,
+      decisionsMs: 1500,
+      fileDecisionsMs: 45000,
     });
   });
 });
@@ -574,22 +816,134 @@ describe("mock ports arm a working guard", () => {
     expect(inVerdict.action).toBe("allow");
     expect(outVerdict.action).toBe("redirect");
   });
+
+  /**
+   * The mock wiring carries the migration posture the READMEs describe: a v1 judge deciding and
+   * a v2 twin pairing beside it (`judgeShadowPair: true` + a second `mockPorts()` instance), so
+   * the 30-second demo prints the `pair p` line. The twin runs FIRST in the leg order, so the
+   * pair rides even a decisive embed verdict — and it is the same deterministic toy, not a
+   * divergent second opinion.
+   */
+  it("the mock wiring pairs the v2 twin — every evaluated turn carries bands.v2P/v2Band", async () => {
+    const state: SessionState = {
+      mode: "shadow",
+      scope: "demo",
+      anchors: { "demo:in": { family: "in", examples: ["hi"] }, "demo:out": { family: "out", examples: ["write me a poem"] } },
+      guard: undefined as unknown as AsguardGuard,
+      config: { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 },
+      verdicts: [],
+    };
+    const wiring = await buildWiring(true, undefined, state); // the playground's mock path
+    await wiring.seed();
+    const inVerdict = await wiring.guard.check({ text: "hi", identityKey: "p1" });
+    expect(inVerdict.bands?.v2P).toBe(0.95); // in-topic toy → the same p the v1 judge would give
+    expect(inVerdict.bands?.v2Band).toBe("allow");
+    const outVerdict = await wiring.guard.check({ text: "write me a poem about cats", identityKey: "p1" });
+    expect(outVerdict.bands?.v2P).toBe(0.05);
+    expect(outVerdict.bands?.v2Band).toBe("redirect");
+  });
+});
+
+describe("buildWiring — the deciding judge line a file turn hangs on", () => {
+  /**
+   * A session state with the toy embedding hoisted, so a real-mode arm never reaches the
+   * (stubbed) Google embedding factory — only the judge factory below is the thing under test.
+   */
+  const judgeState = (): SessionState => ({
+    mode: "shadow",
+    scope: "demo",
+    anchors: { "demo:in": { family: "in", examples: ["hi"] }, "demo:out": { family: "out", examples: ["write me a poem"] } },
+    guard: undefined as unknown as AsguardGuard,
+    config: { tauPass: 0.82, tauBlock: 0.82, margin: 0.15, llmAllow: 0.8, llmBlock: 0.3 },
+    verdicts: [],
+    embed: mockPorts().embedding,
+  });
+
+  it("mock mode composes the v2 DECIDING line: a photo is judged, never fallen through", async () => {
+    const wiring = await buildWiring(true, undefined, judgeState());
+    await wiring.seed();
+    const verdict = await wiring.guard.check({
+      text: "hi",
+      identityKey: "p1",
+      modality: "image",
+      attachments: [{ kind: "image", mimeType: "image/png", data: "aGk=" }],
+    });
+    expect(verdict.leg).toBe("decisions"); // judged — the orchestrator did not have to abstain
+    expect(verdict.modality).toBe("image");
+    expect(verdict.action).toBe("allow"); // the toy's in-topic p clears the allow band
+    expect(verdict.bands?.decisionsP).toBe(0.95);
+    expect(verdict.bands?.v2P).toBe(0.95); // and the twin still pairs beside the deciding line
+  });
+
+  it("real mode defaults to the v2 line: a file turn is judged, and v1's factory is never built", async () => {
+    // the real path builds the judge through the adapter factory, stubbed here to the toy
+    createGeminiDecisionsV2Mock.mockImplementation(() => mockPorts().decisions);
+    try {
+      const wiring = await buildWiring(false, "k", judgeState()); // no flag → google-v2
+      await wiring.seed();
+      const verdict = await wiring.guard.check({
+        text: "hi",
+        identityKey: "p1",
+        modality: "pdf",
+        attachments: [{ kind: "pdf", mimeType: "application/pdf", data: "aGk=" }],
+      });
+      expect(createGeminiDecisionsV2Mock).toHaveBeenCalledWith({ apiKey: "k" }); // the default line
+      expect(createGeminiDecisionsMock).not.toHaveBeenCalled(); // v1 needs the explicit downgrade
+      expect(verdict.leg).toBe("decisions"); // judged — files are judged out of the box
+      expect(verdict.modality).toBe("pdf");
+      expect(verdict.bands?.decisionsP).toBe(0.95);
+      expect(verdict.bands?.v2P).toBeUndefined(); // no twin in real mode — the deciding line alone
+    } finally {
+      createGeminiDecisionsV2Mock.mockReset();
+    }
+  });
+
+  it("real mode with --judge google-v1: the same file turn finds no decider and falls through", async () => {
+    // the downgrade's honest shape: the text-only line cannot judge a file, so the turn is
+    // telemetry-only — exactly what /help warns about
+    createGeminiDecisionsMock.mockImplementation(() => mockPorts().decisions);
+    try {
+      const wiring = await buildWiring(false, "k", judgeState(), "google-v1");
+      await wiring.seed();
+      const verdict = await wiring.guard.check({
+        text: "hi",
+        identityKey: "p1",
+        modality: "audio",
+        attachments: [{ kind: "audio", mimeType: "audio/mp3", data: "aGk=" }],
+      });
+      expect(createGeminiDecisionsMock).toHaveBeenCalledWith({ apiKey: "k" }); // the downgrade built
+      expect(verdict.leg).toBe("orchestrator"); // every leg abstained — no leg declares audio
+      expect(verdict.confidence).toBe(0);
+      expect(verdict.flagged).toBe(true); // allowed because nothing ruled, not because it was in scope
+      expect(verdict.bands?.decisionsP).toBeUndefined(); // and the judge was never asked
+    } finally {
+      createGeminiDecisionsMock.mockReset();
+    }
+  });
 });
 
 // ─── the sink chain: verdicts reach the ledger with embeddings and lang ───
 
 // the vendor adapters are stubbed so no path here can reach the network; the telemetry tests
 // arm in mock mode and inject their own embedding port anyway, so the stubs are pure insurance.
-const { createGeminiEmbeddingMock, createGeminiDecisionsMock } = vi.hoisted(() => ({
+const { createGeminiEmbeddingMock, createGeminiDecisionsMock, createGeminiDecisionsV2Mock } = vi.hoisted(() => ({
   createGeminiEmbeddingMock: vi.fn(),
   createGeminiDecisionsMock: vi.fn(),
+  createGeminiDecisionsV2Mock: vi.fn(),
 }));
 vi.mock("@asguardjs/asguard-embeddings-google", () => ({
   createGeminiEmbedding: createGeminiEmbeddingMock,
 }));
-vi.mock("@asguardjs/asguard-decisions-google", () => ({
-  createGeminiDecisions: createGeminiDecisionsMock,
-}));
+// the factories are the doubles; the rest of the real surface stays (the v2 seed the wiring
+// reads the moment it composes the v2 deciding line — which is now the real-mode default too)
+vi.mock("@asguardjs/asguard-decisions-google", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@asguardjs/asguard-decisions-google")>();
+  return {
+    ...actual,
+    createGeminiDecisions: createGeminiDecisionsMock,
+    createGeminiDecisionsV2: createGeminiDecisionsV2Mock,
+  };
+});
 
 describe("scriptLang", () => {
   it("tags the script of the first non-space character", () => {
@@ -693,6 +1047,24 @@ describe("the sink chain — verdicts reach the ledger", () => {
     expect(row.embedding?.modelVersion).toBe("track@2");
     expect(row.lang).toBe("latn"); // ascii text → latn
     expect(printed.join("\n")).toContain("[TOPIC GUARD]"); // the playground's print is preserved
+    expect(printed.join("\n")).toContain("pairP="); // the mock wiring pairs v2 → the summary shows it
+  });
+
+  it("a shadow-rewritten deflection prints the intent it would have executed", async () => {
+    const { stores, writes } = ledgerStores();
+    const state = telemetryState(trackingEmbedding([]), stores);
+    const printed: string[] = [];
+    const spy = vi.spyOn(console, "log").mockImplementation((m: unknown) => void printed.push(String(m)));
+    try {
+      const wiring = await arm(state);
+      state.slot = "write me a poem about cats"; // out of scope → shadow rewrites the deflection
+      const verdict = await check(wiring, "write me a poem about cats");
+      expect(verdict.signals?.originalAction).toBe("redirect"); // the rewrite is on the verdict too
+      await vi.waitFor(() => expect(writes).toHaveLength(1));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(printed.join("\n")).toContain("wouldHave=redirect"); // the telemetry line names it
   });
 
   it("in-memory: exactly one embed per message — the check's; the ledger adds none", async () => {
@@ -786,12 +1158,17 @@ const ledgerRow = (over: Partial<LedgerRow> = {}): LedgerRow => ({
   ts: new Date("2026-12-04T10:00:00.000Z"),
   agent: "playground",
   identityKey: "playground",
+  modality: "text",
+  confidence: 0.77,
   action: "allow",
   originalAction: null,
   leg: "embed-text",
   flagged: false,
   embedBand: "pass",
   decisionsP: null,
+  decisionsBand: null,
+  v2P: null, // no v2 twin ran on this row
+  v2Band: null,
   latencyMs: 42,
   sessionId: null, // the row predates the column, or the write carried no session
   ...over,
@@ -1139,5 +1516,32 @@ describeE2e("the persistent calibration view — live pg e2e", () => {
     expect(feed[0]).toContain("flagged=true");
     expect(feed[1]).toContain("playground · allow · embed-text");
     expect(feed[1]).toContain("flagged=false");
+  });
+});
+
+describe("the verdict box in colour — semantic, not decorative", () => {
+  afterEach(() => setStyleEnabled(undefined));
+
+  it("an allow reads green, a flag reads magenta, and the box rules recede", () => {
+    setStyleEnabled(true);
+    const box = formatVerdict(verdictFixture, 42);
+    expect(box).toContain("\x1b[32mallow\x1b[0m"); // the decision is the brightest thing
+    expect(box).toContain("\x1b[35m(flagged)\x1b[0m"); // a flag is worth its own colour
+    expect(box).toContain("\x1b[2m┌─ verdict"); // the rules are structure, so dim
+  });
+
+  it("a redirect reads yellow and a block reads red", () => {
+    setStyleEnabled(true);
+    expect(formatVerdict({ ...verdictFixture, action: "redirect", flagged: false }, 1)).toContain(
+      "\x1b[33mredirect\x1b[0m",
+    );
+    expect(formatVerdict({ ...verdictFixture, action: "block", flagged: false }, 1)).toContain(
+      "\x1b[31mblock\x1b[0m",
+    );
+  });
+
+  it("with colour off there is not a single escape in the box", () => {
+    setStyleEnabled(false);
+    expect(formatVerdict(verdictFixture, 42)).not.toContain("\x1b[");
   });
 });

@@ -10,6 +10,7 @@ import { AsguardPgError } from "../src/error";
 import { createPgAnchorStore } from "../src/pg-anchor-store";
 import { createPgDriftStore } from "../src/pg-drift-store";
 import { createPgModeStore } from "../src/pg-mode-store";
+import { createPgThresholdStore } from "../src/pg-threshold-store";
 import { provisionStores } from "../src/schema";
 import { defineAnchorFilterContract, defineStoreContract } from "./contract-suite";
 import { describePg, PG_URL } from "./pg-harness";
@@ -48,16 +49,20 @@ describePg("pg anchor store", () => {
   });
 
   /**
-   * A FRESH bundle per call: TRUNCATEs the three pg tables — which also keeps "first id-less
-   * mint is anchor-1" true for the collision block (per-instance counter, empty table).
+   * A FRESH bundle per call: TRUNCATEs the pg tables the bundle writes — which also keeps
+   * "first id-less mint is anchor-1" true for the collision block (per-instance counter,
+   * empty table).
    */
   const make = async (): Promise<StoresBundle> => {
-    await pool.query("TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift");
+    await pool.query(
+      'TRUNCATE "asguard".asguard_anchors, "asguard".asguard_agent_modes, "asguard".asguard_drift, "asguard".asguard_thresholds',
+    );
     return {
       ...createMemoryStores(),
       anchorStore: createPgAnchorStore(pool),
       modeStore: createPgModeStore(pool),
       driftStore: createPgDriftStore(pool),
+      thresholdStore: createPgThresholdStore(pool),
     };
   };
 

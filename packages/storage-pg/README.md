@@ -1,22 +1,23 @@
 # @asguardjs/asguard-storage-pg
 
-> Postgres/pgvector storage for asguard — maps `node-postgres` onto asguard-core's four storage ports.
+> Postgres/pgvector storage for asguard — maps `node-postgres` onto asguard-core's five storage ports.
 
 Core defines *what* the cascade needs (ports); this package supplies the *where*. It is the
-reference storage plugin: the same semantics as core's in-memory reference, durably on four
+reference storage plugin: the same semantics as core's in-memory reference, durably on five
 Postgres tables, proven identical by the shared contract suite (below).
 
 ## What it implements
 
-One factory, four ports, four tables — under the `asguard` schema (see [Schema](#schema)):
+One factory, five ports, five tables — under the `asguard` schema (see [Schema](#schema)):
 `AnchorStore` → `asguard_anchors`, `ModeStore` → `asguard_agent_modes`, `DriftStore` →
-`asguard_drift`, `VerdictSink` → `asguard_verdicts`:
+`asguard_drift`, `ThresholdStore` → `asguard_thresholds`, `VerdictSink` → `asguard_verdicts`:
 
 | Port | Table | What lives there |
 |---|---|---|
 | `anchorStore` | `"asguard".asguard_anchors` | the anchor corpus: 768-dim `vector` embeddings, version-stamped |
 | `modeStore` | `"asguard".asguard_agent_modes` | per-agent `shadow`/`enforce`/`disabled` overrides (CHECK-pinned) |
 | `driftStore` | `"asguard".asguard_drift` | per-identity deflect streaks and block windows |
+| `thresholdStore` | `"asguard".asguard_thresholds` | per-agent judge bands pinned over the config globals |
 | `verdictSink` | `"asguard".asguard_verdicts` | the telemetry ledger — one row per verdict |
 
 The DDL is exported (`ANCHORS_DDL`, `VERDICTS_DDL`, …) because a consumer embedding asguard
@@ -40,13 +41,13 @@ One call configures everything — `createPgStores(deps, opts?)` → `PgStores`.
 
 | Option | Default | Effect |
 |---|---|---|
-| `schema` | `"asguard"` | The schema the four tables live under — see [Schema](#schema). Must match `/^[A-Za-z_][A-Za-z0-9_]*$/` (it is interpolated into statement text); anything else throws a plain `Error` at construction, before any connection is opened. |
-| `telemetry` | `true` | The verdicts ledger. `false` withholds it entirely — no `asguard_verdicts` table, no index, and the sink becomes a quiet no-op (writes resolve, land nowhere, log nothing). The opt-out is still visible: one boot line says calibration data will not accumulate. |
+| `schema` | `"asguard"` | The schema the five tables live under — see [Schema](#schema). Must match `/^[A-Za-z_][A-Za-z0-9_]*$/` (it is interpolated into statement text); anything else throws a plain `Error` at construction, before any connection is opened. |
+| `telemetry` | `true` | The verdicts ledger. `false` withholds it entirely — no `asguard_verdicts` table, no index, and the sink becomes a quiet no-op (writes resolve, land nowhere, log nothing). It is the only table the opt-out withholds: `asguard_thresholds` provisions regardless, because a pinned band is configuration, not telemetry. The opt-out is still visible: one boot line says calibration data will not accumulate. |
 | `logger` | quiet | Receives the boot-time provisioning failure (and the telemetry opt-out line). Absent → a quiet logger swallows them silently — **pass `console` in production**. |
 | `defaultMode` | `"shadow"` | Mode fallback for agents with no stored override — core's ship-state. |
 | `anchorFilter` | — | `{ modelVersion?, corpusVersion? }` — narrows every anchor `load` to the versions your legs expect; wrong-version rows stay unread in SQL. |
 
-**The returned `PgStores`** — the four port stores of [What it
+**The returned `PgStores`** — the five port stores of [What it
 implements](#what-it-implements), plus:
 
 | Member | What it does |
@@ -66,8 +67,9 @@ const stores = await createPgStores(
 );
 
 // where the tables land:
-//   "myapp_asguard".asguard_anchors      ("myapp_asguard".asguard_agent_modes,
-//    "myapp_asguard".asguard_drift       — no asguard_verdicts: telemetry is off)
+//   "myapp_asguard".asguard_anchors      "myapp_asguard".asguard_agent_modes
+//   "myapp_asguard".asguard_drift        "myapp_asguard".asguard_thresholds
+//   (no asguard_verdicts: telemetry is off)
 console.log(stores.info);
 // { kind: 'pg', host: 'db.internal', port: 5432, database: 'mydb', schema: 'myapp_asguard' }
 // (port 5432 is pg's default — the URL omitted one)
@@ -75,9 +77,9 @@ console.log(stores.info);
 
 ## Schema
 
-The four tables live under a **dedicated schema — `"asguard"` by default — and never in
+The five tables live under a **dedicated schema — `"asguard"` by default — and never in
 `public`**. Provisioning starts with `CREATE SCHEMA IF NOT EXISTS "asguard"` and every
-statement this package runs (the DDL, all four stores' SQL, retention's DELETE) is
+statement this package runs (the DDL, all five stores' SQL, retention's DELETE) is
 schema-qualified, so asguard's tables coexist with your own under one schema and nothing in
 `public` is ever touched. Name your own with the `schema` option:
 
@@ -92,6 +94,27 @@ transport failure, and it is never a new `AsguardPgError` code. A consumer with 
 schema builds its migration statements from the same functions the constants come from
 (`anchorsDdl("myapp_asguard")`, `verdictsDdl(…)`, …) — `ANCHORS_DDL` and friends are those
 statements for the default schema.
+
+Two `asguard_verdicts` columns arrived after the frozen CREATE: `v2_p real` and `v2_band text`
+are the judge-pair twin's raw probability and its band — telemetry for a calibration fit, never
+a verdict. Provisioning adds them with `ADD COLUMN IF NOT EXISTS` statements that run after the
+CREATE (the same additive contract as `embed_model` and `session_id`), so a table an earlier
+boot made gains them with its rows standing, and a verdict whose pipeline ran no v2 twin reads
+NULL — which is what tells a calibration fit to skip it.
+
+`asguard_thresholds` is the fifth table, and the one the thresholds API writes: four columns —
+`agent text PRIMARY KEY`, `llm_allow real NOT NULL`, `llm_block real NOT NULL`,
+`updated_at timestamptz NOT NULL DEFAULT now()`. One row per pinned agent; no row is the
+normal state (the config globals band the check), and a removed row leaves no tombstone, so
+the same agent is settable again. The table CHECK-pins what the API validates — both bands
+inside [0, 1] with the allow band strictly above the block band — because psql and a
+migration are writers too, and they are the one inlet the API's own validation never sees.
+Provisioning creates it with `CREATE TABLE IF NOT EXISTS`
+inside the same `provisionStores` walk as anchors, modes and drift — **always, never
+telemetry-gated**: a pinned band is configuration, not calibration data, so a `telemetry:
+false` boot still carries the store. A database an earlier boot provisioned gains the table
+on its next boot — the same additive contract as the verdicts columns above, every statement
+idempotent, so nothing already there is touched.
 
 ## Quick start
 
@@ -195,7 +218,7 @@ sink when no calibration data shows up. No `logger`, no line, per the rule above
 The ledger stores what the cascade produced, never what the user said: there is no content
 column. Band fields, actions, latencies, reasons and the derived embedding are all there;
 message text is not, so calibration analysis never reads utterances. And the ledger is
-readable, not just writable — [Reading the ledger](#reading-the-ledger-ledgerstats-and-recentverdicts)
+readable, not just writable — [Reading the ledger](#reading-the-ledger-ledgerstats-recentverdicts-and-judgepairrows)
 is the stats + recent-feed surface the calibration view is built on.
 
 One asymmetry worth knowing: **the sink's embedding is not norm-checked.** The anchor path
@@ -207,7 +230,7 @@ non-normalized vector is stored as-is for later analysis. Best-effort end to end
 telemetry as fire-and-forget (the write is dropped with a `logger.error`, the verdict is
 unaffected), and nothing in this package rejects a write over a bad embedding.
 
-## Reading the ledger: `ledgerStats` and `recentVerdicts`
+## Reading the ledger: `ledgerStats`, `recentVerdicts` and `judgePairRows`
 
 The ledger's read side lives here, next to its writer — the same schema knowledge (qualified
 names, the pinned column list), the same parameterized posture, and no raw SQL in the
@@ -240,7 +263,16 @@ them raw text: the read surface never selects `reason` either, because a scripte
 still free text a calibration summary does not need. Passing `sessionId` scopes the feed to
 one chat session; absent, it reads the whole feed.
 
-Both take the same `deps` shape as `createPgStores` (`{ connectionString }` or `{ pool }`) —
+`judgePairRows` is the fit's inlet — the same ledger projected down to the nine fields a judge
+fit reads (`JudgePairRow`: `ts`, `agent`, `modality`, the effective `action`, `leg`, `flagged`,
+`confidence`, `decisionsBand`, `v2P`), none of them raw text. The projection exists because the
+labeler, not the query, decides what a row means: a row whose pipeline ran no v2 twin still
+comes back with `v2P` NULL, so the fit can count what it skipped. `sinceTs` and `limit` are both
+optional, and an **absent `limit` is unbounded on purpose** — a fit that asked for the ledger
+must not silently read only its newest rows. A huge ledger is yours to bound: pass a `limit` (or
+a `sinceTs` window) yourself rather than discovering the fit's cost at run time.
+
+All three take the same `deps` shape as `createPgStores` (`{ connectionString }` or `{ pool }`) —
 a connection string means a short-lived pool built for the call and ended in `finally`, an
 injected pool is used as given and never ended — and both guard their arguments **before the
 pool is touched**: the schema through the same plain-identifier check, `limit` as a
@@ -336,9 +368,9 @@ The storage ports are the contract, and this package is one implementation of th
 definition of them. A `@asguardjs/asguard-storage-redis` (or anything else) becomes a
 drop-in storage plugin the same way this package did:
 
-1. **Result shapes, not internals.** Expose a `StoresBundle` — the four ports, returning
-   core's own types (`AnchorRow`, `GuardMode`, …). Nothing about pg leaks through the port:
-   a consumer that swaps `createPgStores` for your factory compiles unchanged.
+1. **Result shapes, not internals.** Expose a `StoresBundle` — the five ports, returning
+   core's own types (`AnchorRow`, `GuardMode`, `StoredBands`, …). Nothing about pg leaks
+   through the port: a consumer that swaps `createPgStores` for your factory compiles unchanged.
 2. **The conformance suite is the proof.** `test/contract-suite.ts` in this package exports
    `defineStoreContract(name, make)` and `defineAnchorFilterContract(name, make)`. Hand `make`
    a fresh bundle and the same cases run against your backend that run against pg and against
@@ -378,20 +410,26 @@ this schema would score identically to today's in-JS cosine without a data migra
 - `runRetention(pool, opts?)` — the standalone retention job the factory's method delegates
   to; `opts` is `verdictsDays` and `schema`.
 - `provisionStores` / `provisionAnchors` / `provisionModes` / `provisionDrift` /
-  `provisionVerdicts` — the provisioners; `ProvisionResult` is `{ ok: true } | { ok: false; error }`.
-- `ANCHORS_DDL`, `ANCHORS_INDEX_DDL`, `MODES_DDL`, `DRIFT_DDL`, `VERDICTS_DDL`,
+  `provisionThresholds` / `provisionVerdicts` — the provisioners; `ProvisionResult` is
+  `{ ok: true } | { ok: false; error }`.
+- `ANCHORS_DDL`, `ANCHORS_INDEX_DDL`, `MODES_DDL`, `DRIFT_DDL`, `THRESHOLDS_DDL`, `VERDICTS_DDL`,
   `VERDICTS_TS_INDEX_DDL`, `VERDICTS_SESSION_TS_INDEX_DDL`, `VECTOR_EXTENSION_DDL` — the
   schema of record for the default `"asguard"` schema, for migration systems. `anchorsDdl` /
-  `anchorsIndexDdl` / `modesDdl` / `driftDdl` / `verdictsDdl` / `verdictsTsIndexDdl` /
-  `verdictsSessionTsIndexDdl` / `createSchemaDdl` build the same
-  statements for a custom schema; `DEFAULT_PG_SCHEMA` is that default.
+  `anchorsIndexDdl` / `modesDdl` / `driftDdl` / `thresholdsDdl` / `verdictsDdl` /
+  `verdictsTsIndexDdl` / `verdictsSessionTsIndexDdl` / `createSchemaDdl` build the same
+  statements for a custom schema (plus `verdictsV2PColumnDdl` / `verdictsV2BandColumnDdl`, the
+  additive judge-pair columns); `DEFAULT_PG_SCHEMA` is that default.
 - `ledgerStats(deps, opts?)` → `LedgerSummary` (`total`, `allowed`, `deflected`, `ambiguous`,
-  `byLeg`) and `recentVerdicts(deps, opts?)` → `LedgerRow[]` — the read surface
-  ([above](#reading-the-ledger-ledgerstats-and-recentverdicts)); `opts` is `schema` (plus
-  `limit` on the feed), `LedgerStatsOpts` / `RecentVerdictsOpts` are the option types.
-- `createPgAnchorStore` / `createPgModeStore` / `createPgDriftStore` / `createPgVerdictSink` —
+  `byLeg`), `recentVerdicts(deps, opts?)` → `LedgerRow[]`, and `judgePairRows(deps, opts?)` →
+  `JudgePairRow[]` — the read surface
+  ([above](#reading-the-ledger-ledgerstats-recentverdicts-and-judgepairrows)); `opts` is
+  `schema` (plus `limit` on the feed, `sinceTs`/`limit` on the pair rows), `LedgerStatsOpts` /
+  `RecentVerdictsOpts` / `JudgePairRowsOpts` are the option types.
+- `createPgAnchorStore` / `createPgModeStore` / `createPgDriftStore` / `createPgThresholdStore` /
+  `createPgVerdictSink` —
   the individual stores, if you assemble the bundle yourself (`PgSinkInput` is the sink's
-  widened input: band fields, `embedding`, `messageId`, `lang`).
+  widened input: band fields, `embedding`, `messageId`, `lang`; the threshold store takes
+  `{ schema }` only and reads the pool you hand it).
 - `toPgVector` / `fromPgVector` / `assertUnitVector` — the pgvector text literal round trip
   and the unit-norm guard.
 - `AsguardPgError` — the only error this package throws. The taxonomy is a closed five-code

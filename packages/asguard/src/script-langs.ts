@@ -14,7 +14,8 @@
  *
  * Both helpers are pure: `scriptLang` is the ledger's coarse script stamp (any consumer
  * writing its own sink rows wants the same tag), and `envTimeouts` is the budget parser
- * behind the playground's `ASGUARD_EMBED_MS` / `ASGUARD_DECISIONS_MS`.
+ * behind the playground's `ASGUARD_EMBED_MS` / `ASGUARD_DECISIONS_MS` /
+ * `ASGUARD_FILE_DECISIONS_MS`.
  */
 
 /**
@@ -70,13 +71,17 @@ function isDecoration(code: number): boolean {
 
 /**
  * Provider-call budgets from the environment, for slow links: `ASGUARD_EMBED_MS`
- * / `ASGUARD_DECISIONS_MS` override the playground's 2000/1500ms defaults. Values
- * must parse as positive integers — anything else (absent, garbage, zero,
- * negative) falls back to the default, never an error at boot.
+ * / `ASGUARD_DECISIONS_MS` / `ASGUARD_FILE_DECISIONS_MS` override the playground's
+ * 2000/1500/10000ms defaults — the last one judges turns carrying attachments,
+ * whose round-trip is seconds, not the text budget's 1.5s. Values must parse as
+ * positive integers — anything else (absent, garbage, zero, negative) falls
+ * back to the default, never an error at boot.
  */
 export function envTimeouts(
-  env: { ASGUARD_EMBED_MS?: string; ASGUARD_DECISIONS_MS?: string },
-): { embedMs: number; decisionsMs: number } {
+  env: {
+    ASGUARD_EMBED_MS?: string; ASGUARD_DECISIONS_MS?: string; ASGUARD_FILE_DECISIONS_MS?: string;
+  },
+): { embedMs: number; decisionsMs: number; fileDecisionsMs: number } {
   const parse = (value: string | undefined, fallback: number): number => {
     const n = value === undefined ? NaN : Number.parseInt(value, 10);
     return Number.isFinite(n) && n > 0 ? n : fallback;
@@ -84,5 +89,6 @@ export function envTimeouts(
   return {
     embedMs: parse(env.ASGUARD_EMBED_MS, 2000),
     decisionsMs: parse(env.ASGUARD_DECISIONS_MS, 1500),
+    fileDecisionsMs: parse(env.ASGUARD_FILE_DECISIONS_MS, 10_000),
   };
 }

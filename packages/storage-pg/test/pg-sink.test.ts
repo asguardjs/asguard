@@ -8,6 +8,7 @@ import { createPgStores } from "../src/create-pg-stores";
 import { createPgDriftStore } from "../src/pg-drift-store";
 import { createPgAnchorStore } from "../src/pg-anchor-store";
 import { createPgModeStore } from "../src/pg-mode-store";
+import { createPgThresholdStore } from "../src/pg-threshold-store";
 import { createPgVerdictSink, type PgSinkInput } from "../src/pg-verdict-sink";
 import { AsguardPgError } from "../src/error";
 import { provisionStores } from "../src/schema";
@@ -45,6 +46,7 @@ const DDL_COLUMNS = [
   "id", "ts", "agent", "identity_key", "modality", "action", "leg", "flagged", "confidence",
   "sim_in", "sim_out", "embed_band", "decisions_p", "decisions_band", "latency_ms", "reason",
   "original_action", "embedding", "message_id", "lang", "session_id", "embed_model", "created_at",
+  "v2_p", "v2_band",
 ];
 
 /** The single row the case just wrote, by its agent key — the ledger's only read path here. */
@@ -82,17 +84,19 @@ describePg("pg verdict sink", () => {
   });
 
   /**
-   * A FRESH full-pg bundle per call: TRUNCATEs all four pg tables — which also keeps "first
+   * A FRESH full-pg bundle per call: TRUNCATEs all five pg tables — which also keeps "first
    * id-less mint is anchor-1" true for the collision block.
    */
   const make = async (): Promise<StoresBundle> => {
     await pool.query(
-      "TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift, \"asguard\".asguard_verdicts",
+      "TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift, " +
+        '"asguard".asguard_thresholds, "asguard".asguard_verdicts',
     );
     return {
       anchorStore: createPgAnchorStore(pool),
       modeStore: createPgModeStore(pool),
       driftStore: createPgDriftStore(pool),
+      thresholdStore: createPgThresholdStore(pool),
       verdictSink: createPgVerdictSink(pool),
     };
   };
@@ -120,6 +124,8 @@ describePg("pg verdict sink", () => {
     expect(row?.lang).toBeNull();
     expect(row?.session_id).toBeNull();
     expect(row?.embed_model).toBeNull();
+    expect(row?.v2_p).toBeNull();
+    expect(row?.v2_band).toBeNull();
 
     const count = await pool.query<{ n: number }>(
       "SELECT count(*)::int AS n FROM \"asguard\".asguard_verdicts",
@@ -155,6 +161,47 @@ describePg("pg verdict sink", () => {
     expect(row?.decisions_band).toBe("allow");
     expect(row?.reason).toBe("OFF_TOPIC");
     expect(row?.original_action).toBe("redirect");
+  });
+
+  it("the judge-pair twin's pair lands in v2_p/v2_band — bands without them store NULL", async () => {
+    const sink = createPgVerdictSink(pool);
+    // The twin leg bands a raw probability and returns no verdict, so the pair is all the row
+    // carries of it — telemetry a later calibration fit reads.
+    await sink.write(minimalVerdict({ bands: { v2P: 0.42, v2Band: "abstain" }, agent: "pg-sink/v2-pair" }));
+    // v1 fields only: no v2 twin ran, so both columns read NULL — a row with holes.
+    await sink.write(
+      minimalVerdict({ bands: { simIn: 0.9, embedBand: "pass" }, agent: "pg-sink/v2-absent" }),
+    );
+
+    const pair = await rowByAgent(pool, "pg-sink/v2-pair");
+    expect(pair?.v2_p).toBeCloseTo(0.42, 5); // float4 column — never compared exactly
+    expect(pair?.v2_band).toBe("abstain");
+    expect((await rowByAgent(pool, "pg-sink/v2-absent"))?.v2_p).toBeNull();
+    expect((await rowByAgent(pool, "pg-sink/v2-absent"))?.v2_band).toBeNull();
+  });
+
+  it("the pair rides BOTH statement shapes — plain and with-embedding — without displacing the vector", async () => {
+    const sink = createPgVerdictSink(pool);
+    // Plain shape: v2_band joins the VERDICT_COLUMNS tail.
+    await sink.write(minimalVerdict({ bands: { v2P: 0.42, v2Band: "redirect" }, agent: "pg-sink/v2-plain" }));
+    // With-embedding shape: the pair joins the tail too, so the stamp and the `::vector`
+    // parameter keep their own slots — a misbound value here dies in the cast.
+    await sink.write(
+      minimalVerdict({
+        bands: { v2P: 0.42, v2Band: "redirect" },
+        embedding: { vector: unitVector768(), modelVersion: "pg-sink-v2-m1" },
+        agent: "pg-sink/v2-embedded",
+      }),
+    );
+
+    for (const agent of ["pg-sink/v2-plain", "pg-sink/v2-embedded"]) {
+      const row = await rowByAgent(pool, agent);
+      expect(row?.v2_p).toBeCloseTo(0.42, 5);
+      expect(row?.v2_band).toBe("redirect");
+    }
+    const embedded = await rowByAgent(pool, "pg-sink/v2-embedded");
+    expect(embedded?.embed_model).toBe("pg-sink-v2-m1"); // the stamp kept its slot
+    expect(embedded?.embedding).not.toBeNull(); // and so did the vector
   });
 
   it("original_action comes only from a STRING signals.originalAction — non-string or absent stays null", async () => {
@@ -249,8 +296,9 @@ describePg("pg verdict sink", () => {
     );
     const columns = result.rows.map((row) => row.column_name).sort();
 
-    // The exact DDL list (CREATE TABLE plus the additive embed_model ALTER), no more, no
-    // less: a new column means the schema moved and this pin must be re-cut.
+    // The exact DDL list (CREATE TABLE plus the additive ALTERs: embed_model, then the v2
+    // pair), no more, no less: a new column means the schema moved and this pin must be
+    // re-cut.
     expect(columns).toEqual([...DDL_COLUMNS].sort());
 
     for (const forbidden of ["content", "text", "utterance", "message"]) {

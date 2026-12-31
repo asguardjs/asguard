@@ -74,6 +74,27 @@ describe("createMemoryStores", () => {
     });
   });
 
+  describe("anchorStore.remove", () => {
+    it("remove deletes the row by id — the other rows survive in order", async () => {
+      const { anchorStore } = createMemoryStores();
+      await anchorStore.upsert({ ...row(), id: "travel:paris" });
+      await anchorStore.upsert({ ...row(), id: "travel:rome", utterance: "hotels in rome" });
+      await anchorStore.upsert({ ...row(), id: "in-scope:travel:my trips" });
+
+      await anchorStore.remove("travel:paris");
+
+      const rows = await anchorStore.load("text");
+      expect(rows.map((r) => r.id)).toEqual(["travel:rome", "in-scope:travel:my trips"]);
+    });
+
+    it("remove on an unknown id resolves without touching anything", async () => {
+      const { anchorStore } = createMemoryStores();
+      await anchorStore.upsert({ ...row(), id: "in-scope:travel:my trips" });
+      await expect(anchorStore.remove("absent")).resolves.toBeUndefined();
+      expect(await anchorStore.load("text")).toHaveLength(1);
+    });
+  });
+
   describe("anchorStore.removeByPack", () => {
     it("removes ALL of a pack's rows by default, across versions", async () => {
       const { anchorStore } = createMemoryStores();
@@ -228,6 +249,78 @@ describe("createMemoryStores", () => {
       // resolve applies the fallback; peek must not echo it
       expect(await modeStore.resolve("raw_only")).toBe("enforce");
       expect(await modeStore.peek!("raw_only")).toBeUndefined();
+    });
+  });
+
+  describe("thresholdStore", () => {
+    it("createMemoryStores always provides a thresholdStore", () => {
+      expect(createMemoryStores().thresholdStore).toBeDefined();
+    });
+
+    it("threshold resolve is undefined for a never-set agent — the config globals band the check", async () => {
+      const { thresholdStore } = createMemoryStores();
+      expect(await thresholdStore!.resolve("never_set")).toBeUndefined();
+    });
+
+    it("threshold set then resolve returns the bands", async () => {
+      const { thresholdStore } = createMemoryStores();
+      await thresholdStore!.set("support_bot", { llmAllow: 0.4, llmBlock: 0.75 });
+      expect(await thresholdStore!.resolve("support_bot")).toEqual({ llmAllow: 0.4, llmBlock: 0.75 });
+    });
+
+    it("threshold peek returns the bands with an updatedAt", async () => {
+      const { thresholdStore } = createMemoryStores();
+      await thresholdStore!.set("support_bot", { llmAllow: 0.4, llmBlock: 0.75 });
+      const peeked = await thresholdStore!.peek!("support_bot");
+      expect(peeked?.llmAllow).toBe(0.4);
+      expect(peeked?.llmBlock).toBe(0.75);
+      expect(peeked?.updatedAt).toBeInstanceOf(Date);
+    });
+
+    it("threshold peek is undefined for an agent with no stored row", async () => {
+      const { thresholdStore } = createMemoryStores();
+      expect(await thresholdStore!.peek!("never_peeked")).toBeUndefined();
+    });
+
+    it("threshold remove makes resolve undefined again — back to the globals", async () => {
+      const { thresholdStore } = createMemoryStores();
+      await thresholdStore!.set("support_bot", { llmAllow: 0.4, llmBlock: 0.75 });
+      await thresholdStore!.remove("support_bot");
+      expect(await thresholdStore!.resolve("support_bot")).toBeUndefined();
+    });
+
+    it("threshold rows are per-agent — two agents never see each other's bands", async () => {
+      const { thresholdStore } = createMemoryStores();
+      await thresholdStore!.set("support_bot", { llmAllow: 0.4, llmBlock: 0.75 });
+      await thresholdStore!.set("sales_bot", { llmAllow: 0.2, llmBlock: 0.9 });
+      expect(await thresholdStore!.resolve("support_bot")).toEqual({ llmAllow: 0.4, llmBlock: 0.75 });
+      expect(await thresholdStore!.resolve("sales_bot")).toEqual({ llmAllow: 0.2, llmBlock: 0.9 });
+    });
+
+    it("threshold list returns EVERY row with its agent and an updatedAt — orphans included", async () => {
+      const { thresholdStore } = createMemoryStores();
+      await thresholdStore!.set("support_bot", { llmAllow: 0.4, llmBlock: 0.75 });
+      // an agent no registry contains: the row a registry-driven enumeration could never see
+      await thresholdStore!.set("retired_bot", { llmAllow: 0.2, llmBlock: 0.9 });
+
+      const rows = await thresholdStore!.list!();
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toEqual({
+        agent: "support_bot",
+        llmAllow: 0.4,
+        llmBlock: 0.75,
+        updatedAt: expect.any(Date),        // the same per-read stamp peek mints
+      });
+      expect(rows[1]?.agent).toBe("retired_bot");
+
+      // remove takes the row out of the listing too — the list tracks the table, not a snapshot
+      await thresholdStore!.remove("support_bot");
+      expect((await thresholdStore!.list!()).map((row) => row.agent)).toEqual(["retired_bot"]);
+    });
+
+    it("threshold list of an empty store is an empty array", async () => {
+      const { thresholdStore } = createMemoryStores();
+      expect(await thresholdStore!.list!()).toEqual([]);
     });
   });
 

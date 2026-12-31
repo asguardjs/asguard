@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { DecisionsLeg } from "../src/legs/decisions.leg";
+import { DecisionsLeg, type DecisionsLegDeps } from "../src/legs/decisions.leg";
 import {
   DEFAULT_CONFIG, REDIRECT_REASON, resolveThresholds,
-  type DecisionAnswer, type DecisionPort, type GuardInput, type LoggerPort, type TopicGuardConfig,
+  type DecisionAnswer, type DecisionPort, type GuardInput, type LoggerPort, type Modality,
+  type TopicGuardConfig,
 } from "../src/types";
 
 // ─── fixtures ───
@@ -32,12 +33,16 @@ function fakeLogger() {
 
 function makeLeg(opts: {
   config?: Partial<TopicGuardConfig>;
+  modalities?: readonly Modality[];
   respond?: (input: GuardInput, questions: readonly string[]) => Promise<DecisionAnswer[]>;
 } = {}) {
   const config: TopicGuardConfig = { ...DEFAULT_CONFIG, ...opts.config };
   const { decisions, calls } = fakeDecisions(opts.respond ?? (() => Promise.resolve(q123(0.9))));
   const { logger, errors } = fakeLogger();
-  const leg = new DecisionsLeg({ decisions, config, logger });
+  const deps: DecisionsLegDeps = { decisions, config, logger };
+  // the key stays ABSENT unless the test asks for it — the default path is exercised for real
+  if (opts.modalities !== undefined) deps.modalities = opts.modalities;
+  const leg = new DecisionsLeg(deps);
   return { leg, config, calls, errors };
 }
 
@@ -45,6 +50,23 @@ const guardInput = (content: string, contextTurns?: string[]): GuardInput => ({
   modality: "text",
   content,
   ...(contextTurns === undefined ? {} : { contextTurns }),
+  meta: { identityKey: "identity-1", sessionId: "session-1" },
+});
+
+const FILE_KINDS = ["image", "pdf", "audio", "video"] as const;
+
+const MIME_BY_KIND = {
+  image: "image/png",
+  pdf: "application/pdf",
+  audio: "audio/mp4",
+  video: "video/mp4",
+} as const;
+
+/** A modality-consistent file turn: the declared modality equals every attachment's kind. */
+const fileTurn = (kind: Exclude<Modality, "text">): GuardInput => ({
+  modality: kind,
+  content: "what is in this file?",
+  attachments: [{ kind, mimeType: MIME_BY_KIND[kind], data: "ZmFrZQ==" }],
   meta: { identityKey: "identity-1", sessionId: "session-1" },
 });
 
@@ -254,5 +276,156 @@ describe("DecisionsLeg — the evaluate context", () => {
     const result = await leg.evaluate(guardInput("sort of about hotels"));
     expect(result.verdict).toBeUndefined();
     expect(result.bands?.decisionsBand).toBe("abstain");
+  });
+});
+
+// ─── modalities: routing is supports()'s job, verdicts stamp the TURN's modality ─────────────
+// v1 hardcoded "text" on the leg; a v2-composed cascade widens the deps' list so file turns reach
+// the judge. The leg's `modality` field stays the interface constant it always was — routing reads
+// the stored list, and every stamped verdict reports `input.modality`, never a leg constant.
+
+describe("DecisionsLeg — modalities", () => {
+  it("default deps: supports() is true for text only — the v1 routing, unchanged", () => {
+    const { leg } = makeLeg();
+    expect(leg.modality).toBe("text");   // the interface field stays the leg constant
+    expect(leg.supports(guardInput("a text turn"))).toBe(true);
+    for (const kind of FILE_KINDS) expect(leg.supports(fileTurn(kind))).toBe(false);
+  });
+
+  it.each([...FILE_KINDS])("deps widened: %s turns are supported (and text stays supported)", (kind) => {
+    const { leg } = makeLeg({ modalities: ["text", "image", "pdf", "audio", "video"] });
+    expect(leg.supports(guardInput("still text"))).toBe(true);
+    expect(leg.supports(fileTurn(kind))).toBe(true);
+  });
+
+  it.each([...FILE_KINDS])("%s turns evaluate to a verdict stamped with THAT modality", async (kind) => {
+    const { leg, calls } = makeLeg({
+      modalities: ["text", "image", "pdf", "audio", "video"],
+      respond: () => Promise.resolve(q123(0.9)),
+    });
+    const result = await leg.evaluate(fileTurn(kind));
+    expect(result.verdict).toMatchObject({ action: "allow", leg: "decisions", modality: kind, flagged: false });
+    expect(result.verdict?.modality).not.toBe("text");
+    expect(calls[0]?.input.modality).toBe(kind);                              // escalation keeps the turn's modality
+    expect(calls[0]?.input.attachments).toEqual(fileTurn(kind).attachments);  // and its attachments, untouched
+  });
+
+  it("an out-of-scope image turn REDIRECTS — the second verdict path stamps input.modality too", async () => {
+    const { leg } = makeLeg({
+      modalities: ["text", "image", "pdf", "audio", "video"],
+      respond: () => Promise.resolve(q123(0.2)),
+    });
+    const result = await leg.evaluate(fileTurn("image"));
+    expect(result.verdict).toMatchObject({
+      action: "redirect",
+      leg: "decisions",
+      reason: REDIRECT_REASON,
+      modality: "image",
+      flagged: false,
+    });
+  });
+
+  it.each([...FILE_KINDS])("a rejecting port fails %s turns open — verdict and log stamp input.modality", async (kind) => {
+    const { leg, errors } = makeLeg({
+      modalities: ["text", "image", "pdf", "audio", "video"],
+      respond: () => Promise.reject(new Error("decision model down")),
+    });
+    const result = await leg.evaluate(fileTurn(kind));
+    expect(result.verdict).toMatchObject({
+      action: "allow",
+      leg: "decisions",
+      flagged: true,
+      confidence: 0,
+      modality: kind,
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.meta?.modality).toBe(kind);
+  });
+});
+
+// ─── the judge budget by payload: a file turn gets the wider budget ──────────────────────────
+// timeoutDecisionsMs (1500) is fitted for the TEXT prefill; a multimodal round-trip (upload +
+// prefill) is seconds, so racing the text budget would fail-open every real file turn.
+
+describe("DecisionsLeg — the judge budget by payload", () => {
+  const hang = () => new Promise<DecisionAnswer[]>(() => {});
+
+  it("a file turn races on the FILE budget — still pending at the text budget, fail-open at 10s", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      // DEFAULT_CONFIG minus the file budget — what a pre-existing implementer's config looks
+      // like, so this exercises the leg's own `?? 10_000` fallback rather than the default value
+      const config: TopicGuardConfig = { ...DEFAULT_CONFIG };
+      delete config.timeoutDecisionsFileMs;
+      const { leg, errors } = makeLeg({ config, respond: hang });
+      const pending = leg.evaluate(fileTurn("image"));
+      await vi.advanceTimersByTimeAsync(1);                                  // arm the race
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutDecisionsMs);  // the TEXT budget elapses
+      expect(errors).toHaveLength(0);                        // no fail-open on the text budget
+      expect(vi.getTimerCount()).toBe(1);                    // the file budget is still armed
+      await vi.advanceTimersByTimeAsync(10_000 - DEFAULT_CONFIG.timeoutDecisionsMs);
+      const result = await pending;
+      expect(result.verdict).toMatchObject({ action: "allow", leg: "decisions", flagged: true, confidence: 0 });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.meta?.timedOut).toBe(true);
+      // and the timeout error names the budget that actually fired
+      expect(errors[0]?.meta?.error).toBe("decisions timed out after 10000ms");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a file turn honors an explicit timeoutDecisionsFileMs override", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { leg, errors } = makeLeg({
+        config: { timeoutDecisionsFileMs: 9000 },
+        modalities: ["text", "image", "pdf", "audio", "video"],
+        respond: hang,
+      });
+      const pending = leg.evaluate(fileTurn("image"));
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutDecisionsMs);   // 1500: not yet
+      expect(errors).toHaveLength(0);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(9000 - DEFAULT_CONFIG.timeoutDecisionsMs);
+      await pending;
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.meta?.error).toBe("decisions timed out after 9000ms");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a text turn still races on timeoutDecisionsMs (1500) — the regression pin", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { leg, errors } = makeLeg({ respond: hang });
+      const pending = leg.evaluate(guardInput("change my flight"));
+      await vi.advanceTimersByTimeAsync(1);
+      // it fires ON the text budget — nothing waits ten seconds for a text prefill
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutDecisionsMs);
+      const result = await pending;
+      expect(result.verdict).toMatchObject({ action: "allow", leg: "decisions", flagged: true, confidence: 0 });
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.meta?.error).toBe("decisions timed out after 1500ms");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("attachments present but EMPTY ride the text budget — the payload, not the modality, decides", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    try {
+      const { leg, errors } = makeLeg({ respond: hang });
+      const pending = leg.evaluate({ ...guardInput("a caption with no files"), attachments: [] });
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutDecisionsMs);
+      await pending;
+      expect(errors).toHaveLength(1);
+      expect(errors[0]?.meta?.error).toBe("decisions timed out after 1500ms");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

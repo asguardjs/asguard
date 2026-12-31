@@ -21,6 +21,7 @@ import {
   provisionDrift,
   provisionModes,
   provisionStores,
+  provisionThresholds,
   provisionVerdicts,
 } from "../src/schema";
 
@@ -53,6 +54,7 @@ describePg("provisioning", () => {
       await expect(pool.query('SELECT 1 FROM "asguard".asguard_anchors')).resolves.toBeDefined();
       await expect(pool.query('SELECT 1 FROM "asguard".asguard_agent_modes')).resolves.toBeDefined();
       await expect(pool.query('SELECT 1 FROM "asguard".asguard_drift')).resolves.toBeDefined();
+      await expect(pool.query('SELECT 1 FROM "asguard".asguard_thresholds')).resolves.toBeDefined();
       await expect(pool.query('SELECT 1 FROM "asguard".asguard_verdicts')).resolves.toBeDefined();
     });
   });
@@ -74,6 +76,7 @@ describePg("provisioning", () => {
       await expect(provisionAnchors(pool)).resolves.toEqual({ ok: true });
       await expect(provisionModes(pool)).resolves.toEqual({ ok: true });
       await expect(provisionDrift(pool)).resolves.toEqual({ ok: true });
+      await expect(provisionThresholds(pool)).resolves.toEqual({ ok: true });
       await expect(provisionVerdicts(pool)).resolves.toEqual({ ok: true });
     });
   });

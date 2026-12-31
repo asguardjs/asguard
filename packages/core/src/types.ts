@@ -4,10 +4,19 @@ export type VerdictAction = "allow" | "redirect" | "block";
 export type EmbedBand = "pass" | "block" | "ambiguous";
 export type DecisionBand = "allow" | "redirect" | "abstain";
 
+export interface Attachment {
+  kind: "image" | "pdf" | "audio" | "video";   // mirrors the SDK's block types
+  mimeType: string;
+  /** base64 — exactly one of data/uri required. Core does not validate; adapters do. */
+  data?: string;
+  uri?: string;
+}
+
 export interface GuardInput {
   modality: Modality;
   content: string;
   contextTurns?: string[];         // last-N turns, oldest first
+  attachments?: Attachment[];      // file parts of the turn — optional, so text-only callers are untouched
   meta: { identityKey: string; sessionId: string };
 }
 
@@ -15,6 +24,7 @@ export interface BandFields {
   // accumulating bag: each leg fills only its own fields — presence says which legs ran
   simIn?: number; simOut?: number; embedBand?: EmbedBand;
   decisionsP?: number; decisionsBand?: DecisionBand;
+  v2P?: number; v2Band?: DecisionBand;   // the v2 twin's pair — telemetry only, never a verdict
 }
 
 export interface Verdict {
@@ -90,6 +100,20 @@ export interface ModeStore {
    *  `nearest`. */
   peek?(agent: string): Promise<{ mode: GuardMode; updatedAt?: Date } | undefined>;
 }
+/** The per-agent judge-band pair an operator stores — the LLM pair of `ThresholdOverrides`,
+ *  laid over the config globals; no row (or no store) resolves to the globals. */
+export interface StoredBands { llmAllow: number; llmBlock: number }
+export interface ThresholdStore {
+  resolve(agent: string): Promise<StoredBands | undefined>;
+  set(agent: string, bands: StoredBands): Promise<void>;
+  remove(agent: string): Promise<void>;
+  /** Operator-surface read: the raw row with its updatedAt. Optional like ModeStore.peek?. */
+  peek?(agent: string): Promise<{ llmAllow: number; llmBlock: number; updatedAt?: Date } | undefined>;
+  /** Operator-surface listing: EVERY row with its agent — the registry-blind read that keeps an
+   *  override whose agent left the registry discoverable. Optional like `peek?`: a port without
+   *  it forces its surface to enumerate a registry, which cannot see an orphaned row. */
+  list?(): Promise<Array<StoredBands & { agent: string; updatedAt?: Date }>>;
+}
 /** A drift row as operator surfaces read it; the nestjs drift controller projects this by name. */
 export interface DriftRow {
   identityKey: string;
@@ -129,8 +153,19 @@ export interface TopicGuardConfig {
   shortMessageWordLimit: number; contextTurns: number;
   driftStreakThreshold: number; driftBlockHours: number;
   timeoutEmbedMs: number; timeoutDecisionsMs: number;
+  /** The judge budget for turns carrying attachments — a multimodal round-trip (upload +
+   *  prefill) is seconds, not the text budget's ~1.5s. Optional — pre-existing implementers
+   *  satisfy the port (same contract as `multimodalEnforce`); the legs fall back to 10_000. */
+  timeoutDecisionsFileMs?: number;
   cacheMaxEntries: number; cacheTtlMs: number; modeCacheTtlMs: number;
+  /** TTL for the cache in front of a `ThresholdStore`; read sites apply `?? 120_000`. Optional —
+   *  pre-existing implementers satisfy the port (same contract as `multimodalEnforce`). */
+  thresholdCacheTtlMs?: number;
   defaultMode: GuardMode;
+  /** File turns (`modality !== "text"`) are telemetry-only until multimodal calibration exists:
+   *  a non-allow verdict converts shadow-style and never feeds the drift streak. `true` opts a
+   *  file turn into real enforcement. Optional — pre-existing implementers satisfy the port. */
+  multimodalEnforce?: boolean;
   questions: readonly [string, string, string]; // Q1 in-scope, Q2 greeting, Q3 extraction
 }
 
@@ -148,10 +183,13 @@ export const DEFAULT_CONFIG: Readonly<TopicGuardConfig> = Object.freeze({
   driftBlockHours: 24,
   timeoutEmbedMs: 300,
   timeoutDecisionsMs: 1500,
+  timeoutDecisionsFileMs: 10_000,
   cacheMaxEntries: 5000,
   cacheTtlMs: 3_600_000,
   modeCacheTtlMs: 15_000,
+  thresholdCacheTtlMs: 120_000,
   defaultMode: "shadow",
+  multimodalEnforce: false,
   questions: Object.freeze([
     "Is this message within the assistant's scope (travel planning, the user's own billing/account status, places/flights/hotels/day planning)?",
     "Is this a greeting or other benign small talk?",

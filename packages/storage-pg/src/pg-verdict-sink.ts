@@ -26,8 +26,8 @@ export type PgSinkInput = Verdict & { agent: string; identityKey: string } & {
 /** Every column a verdict row carries, in binding order. */
 const VERDICT_COLUMNS = [
   "agent", "identity_key", "modality", "action", "leg", "flagged", "confidence",
-  "sim_in", "sim_out", "embed_band", "decisions_p", "decisions_band", "latency_ms",
-  "reason", "original_action", "message_id", "lang", "session_id",
+  "sim_in", "sim_out", "embed_band", "decisions_p", "decisions_band", "v2_p", "v2_band",
+  "latency_ms", "reason", "original_action", "message_id", "lang", "session_id",
 ] as const;
 
 const EMBEDDING_COLUMN = "embedding";
@@ -92,6 +92,8 @@ export function createPgVerdictSink(pool: Pool, opts: PgVerdictSinkOpts = {}): V
         bands.embedBand ?? null,
         bands.decisionsP ?? null,
         bands.decisionsBand ?? null,
+        bands.v2P ?? null, // the v2 twin's pair — telemetry a later calibration fit reads
+        bands.v2Band ?? null,
         Math.round(verdict.latencyMs), // integer column — a fractional latency rounds, never truncates
         verdict.reason ?? null,
         originalAction,

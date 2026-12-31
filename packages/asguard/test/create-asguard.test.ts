@@ -5,16 +5,18 @@ import type {
   DecisionPort,
   EmbeddingPort,
   StoresBundle,
+  ThresholdStore,
   Verdict,
   VerdictSink,
 } from "@asguardjs/asguard-core";
-import { createMemoryStores } from "@asguardjs/asguard-core";
+import { createMemoryStores, DEFAULT_CONFIG } from "@asguardjs/asguard-core";
 import type { PgStorageInfo, PgStores } from "@asguardjs/asguard-storage-pg";
 import {
   createAsguardFromPorts,
   createAsguard,
   createAsguardWiring,
   formatConfigArt,
+  type AsguardOptions,
   type ConfigArt,
 } from "../src/create-asguard";
 
@@ -25,7 +27,21 @@ const ANCHORS = {
   "demo:out": { family: "out" as const, examples: ["write me a poem"] },
 };
 
-const { createPgStoresMock } = vi.hoisted(() => ({ createPgStoresMock: vi.fn() }));
+const {
+  createPgStoresMock,
+  createGeminiDecisionsMock,
+  createGeminiDecisionsV2Mock,
+  FAKE_THRESHOLDS_V2,
+} = vi.hoisted(() => ({
+  createPgStoresMock: vi.fn(),
+  createGeminiDecisionsMock: vi.fn(() => ({
+    ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
+  })),
+  createGeminiDecisionsV2Mock: vi.fn(() => ({
+    ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
+  })),
+  FAKE_THRESHOLDS_V2: { llmAllow: 0.71, llmBlock: 0.17 },
+}));
 
 // vendor imports mocked so createAsguard runs fully offline; the pg factory mock is what the
 // pg-option tests assert on
@@ -35,9 +51,11 @@ vi.mock("@asguardjs/asguard-embeddings-google", () => ({
   }),
 }));
 vi.mock("@asguardjs/asguard-decisions-google", () => ({
-  createGeminiDecisions: () => ({
-    ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
-  }),
+  createGeminiDecisions: createGeminiDecisionsMock,
+  createGeminiDecisionsV2: createGeminiDecisionsV2Mock,
+  // deliberately OFF core's DEFAULT_CONFIG (0.8/0.3): a v2-seeded wiring must carry THESE,
+  // not values that happen to equal the defaults it would otherwise inherit
+  SUGGESTED_THRESHOLDS_V2: FAKE_THRESHOLDS_V2,
 }));
 vi.mock("@asguardjs/asguard-storage-pg", () => ({ createPgStores: createPgStoresMock }));
 
@@ -80,6 +98,22 @@ function fakeDecisionsPort(overrides: { q1?: number } = {}): { port: DecisionPor
     },
   } as unknown as DecisionPort;
   return { port, calls };
+}
+
+/** An embedding that seeds the anchors onto their axes and lands every OTHER text between them:
+ *  simIn ≈ 0.817, simOut ≈ 0.576 — ambiguous at the default tauPass 0.82, so the embed leg
+ *  abstains and the DECIDING leg is what answers the turn. */
+function betweenEmbedding(): EmbeddingPort {
+  return {
+    embed: async (text: string) => {
+      const axis = /\b(trip|book|hi|hello)\b/i.test(text)
+        ? [1, 0, 0, 0]
+        : /poem/i.test(text) ? [0, 1, 0, 0]
+        : [0.78, 0.55, 0, 0];
+      const norm = Math.sqrt(axis.reduce((sum, c) => sum + c * c, 0));
+      return { vector: new Float32Array(axis.map((c) => c / norm)), modelVersion: "fake@4" };
+    },
+  };
 }
 
 function build(mode: "shadow" | "enforce", embedding = fakeEmbedding({ count: 0 })) {
@@ -925,20 +959,6 @@ describe("createAsguardWiring", () => {
 // effective config. The assertion is behavioral: the same utterance, two agent names.
 
 describe("thresholdsByAgent option", () => {
-  /** The anchors seed on their axes (so the corpus has a real in/out geometry) and every other
-   *  text lands BETWEEN them: simIn ≈ 0.817, simOut ≈ 0.576 — ambiguous at the default tauPass
-   *  0.82, pass at 0.75. */
-  const betweenEmbedding = (): EmbeddingPort => ({
-    embed: async (text: string) => {
-      const axis = /\b(trip|book|hi|hello)\b/i.test(text)
-        ? [1, 0, 0, 0]
-        : /poem/i.test(text) ? [0, 1, 0, 0]
-        : [0.78, 0.55, 0, 0];
-      const norm = Math.sqrt(axis.reduce((sum, c) => sum + c * c, 0));
-      return { vector: new Float32Array(axis.map((c) => c / norm)), modelVersion: "fake@4" };
-    },
-  });
-
   it("the overridden agent bands by its thresholds; another agent bands by the globals", async () => {
     const { port } = fakeDecisionsPort();
     const wiring = createAsguardFromPorts({
@@ -988,6 +1008,62 @@ describe("thresholdsByAgent option", () => {
     expect(wiring.config.thresholdsByAgent).toBeUndefined();
   });
 
+  it("multimodalEnforce forwards onto the effective config; absent keeps the default false", async () => {
+    const { port } = fakeDecisionsPort();
+    const opted = createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: port,
+      logger: { error: () => {} },
+      opts: {
+        apiKey: "unused", scope: SCOPE, anchors: ANCHORS,
+        multimodalEnforce: true, printConfigOnArm: false,
+      },
+      mode: "enforce",
+    });
+    expect(opted.config.multimodalEnforce).toBe(true);
+
+    const defaulted = createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: port,
+      logger: { error: () => {} },
+      opts: { apiKey: "unused", scope: SCOPE, anchors: ANCHORS, printConfigOnArm: false },
+      mode: "enforce",
+    });
+    // the default is core's: file turns stay telemetry-only until multimodal calibration exists
+    expect(defaulted.config.multimodalEnforce).toBe(false);
+  });
+
+  it("timeouts forward onto the effective config — fileDecisionsMs beside its siblings", () => {
+    const { port } = fakeDecisionsPort();
+    const opted = createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: port,
+      logger: { error: () => {} },
+      opts: {
+        apiKey: "unused", scope: SCOPE, anchors: ANCHORS,
+        timeouts: { embedMs: 2000, decisionsMs: 3000, fileDecisionsMs: 9000 },
+        printConfigOnArm: false,
+      },
+      mode: "shadow",
+    });
+    expect(opted.config.timeoutEmbedMs).toBe(2000);
+    expect(opted.config.timeoutDecisionsMs).toBe(3000);
+    // the file budget rides the same option: a multimodal round-trip is seconds, not 1.5s
+    expect(opted.config.timeoutDecisionsFileMs).toBe(9000);
+
+    const defaulted = createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: port,
+      logger: { error: () => {} },
+      opts: { apiKey: "unused", scope: SCOPE, anchors: ANCHORS, printConfigOnArm: false },
+      mode: "shadow",
+    });
+    // absent → core's defaults, text and file alike
+    expect(defaulted.config.timeoutEmbedMs).toBe(DEFAULT_CONFIG.timeoutEmbedMs);
+    expect(defaulted.config.timeoutDecisionsMs).toBe(DEFAULT_CONFIG.timeoutDecisionsMs);
+    expect(defaulted.config.timeoutDecisionsFileMs).toBe(DEFAULT_CONFIG.timeoutDecisionsFileMs);
+  });
+
   it("a composition that cannot compose still arms — the art falls back to the local anchors", async () => {
     // an invalid pack id fails the composer's FIRST validation, so composeOnce returns its
     // parked error: the arm-time art renders the LOCAL clusters (artFromLocal) and `seed()`
@@ -1016,5 +1092,442 @@ describe("thresholdsByAgent option", () => {
     await expect(wiring.seed()).rejects.toThrow(/invalid anchor pack id/);
     // a failed composition stamps with the pre-pack corpus version — promote needs SOME stamp
     expect(wiring.corpusVersion).toBe("asguard-v1");
+  });
+});
+
+// ─── threshold store wiring — the bundle's store reaches the cascade ──────────
+// The umbrella's one job here is plumbing: `bundle.thresholdStore` rides into core's deps as
+// `thresholds`, and `wiring.refreshThresholds` delegates to the core guard's invalidation. The
+// umbrella builds its own legs, so none is injectable — the observable is the band the DECIDING
+// leg derived from the context it was handed (`bands.decisionsBand = bandOf(p, ctx.thresholds)`):
+// with the judge pinned to p=0.55, the mocked v2 globals (0.71/0.17) abstain that p and a stored
+// llmAllow 0.5 allows it, so the stored pair is what decides the band. The cache pin (a row set
+// with no refresh) is asserted on a spy store's resolve COUNT rather than a fake clock:
+// `createAsguardFromPorts` builds core's deps itself, so `deps.now` is not injectable here and
+// the TTL window cannot be stepped through — the count is what proves the store was (not) asked.
+
+describe("threshold store wiring", () => {
+  /** Stored pair that moves the band: p 0.55 is inside the globals (abstain) and above 0.5 (allow). */
+  const STORED = { llmAllow: 0.5, llmBlock: 0.1 };
+  const say = (agent: string) => ({ agent, text: "sort of about trips, sort of not", identityKey: "u1" });
+
+  /** A `ThresholdStore` whose rows live in a real memory store and whose `resolve` calls are
+   *  recorded — the pin for "the cache window held the row back". */
+  function spyThresholdStore(): { store: ThresholdStore; resolveCalls: string[] } {
+    const behind = createMemoryStores().thresholdStore!;       // memory always provides one
+    const resolveCalls: string[] = [];
+    return {
+      store: {
+        resolve: async (agent) => {
+          resolveCalls.push(agent);
+          return behind.resolve(agent);
+        },
+        set: (agent, bands) => behind.set(agent, bands),
+        remove: (agent) => behind.remove(agent),
+      },
+      resolveCalls,
+    };
+  }
+
+  /** One wiring with the judge pinned mid-band, seeded so the embed leg abstains; `stores`
+   *  absent → core's memory bundle. */
+  async function thresholdWiring(stores?: Partial<StoresBundle>) {
+    const { port } = fakeDecisionsPort({ q1: 0.55 });
+    const wiring = createAsguardFromPorts({
+      embedding: betweenEmbedding(),
+      decisions: port,
+      logger: { error: () => {} },
+      opts: { apiKey: "unused", scope: SCOPE, anchors: ANCHORS, printConfigOnArm: false },
+      mode: "shadow",
+      ...(stores === undefined ? {} : { stores }),
+    });
+    await wiring.seed();
+    return { wiring };
+  }
+
+  it("the wired threshold store is what the wiring hands back and what the cascade consults", async () => {
+    const { store, resolveCalls } = spyThresholdStore();
+    const { wiring } = await thresholdWiring({ thresholdStore: store });
+    expect(wiring.stores.thresholdStore).toBe(store);          // carried through, not copied
+
+    await wiring.guard.check(say("a1"));                       // the turn's agent is the key it asks with
+    expect(resolveCalls).toEqual(["a1"]);                      // one resolve — the cascade's own read
+  });
+
+  it("a set through the bundle store + wiring.refreshThresholds lands on the very next check", async () => {
+    const { wiring } = await thresholdWiring();                // no `stores` — the memory bundle's store
+    const store = wiring.stores.thresholdStore;
+    expect(store).toBeDefined();
+
+    const before = await wiring.guard.check(say("a1"));
+    expect(before.bands?.decisionsBand).toBe("abstain");       // no row yet → the config globals band p 0.55
+    expect(before.leg).toBe("orchestrator");                   // every leg abstained
+    expect(before.flagged).toBe(true);                         // …so the turn is a flagged allow
+
+    await store!.set("a1", STORED);
+    wiring.refreshThresholds("a1");                            // the set path's invalidation
+
+    const after = await wiring.guard.check(say("a1"));         // same turn, same judge answer
+    expect(after.bands?.decisionsBand).toBe("allow");          // the stored llmAllow 0.5 now bands it
+    expect(after.leg).toBe("decisions");
+    expect(after.flagged).toBe(false);                         // decisive and confident → nothing to flag
+  });
+
+  it("a set with NO refresh holds inside the window — the spy's resolve count pins the cache", async () => {
+    const { store, resolveCalls } = spyThresholdStore();
+    const { wiring } = await thresholdWiring({ thresholdStore: store });
+
+    const first = await wiring.guard.check(say("a1"));
+    expect(resolveCalls).toEqual(["a1"]);                      // resolve #1 — the first check asked
+    expect(first.bands?.decisionsBand).toBe("abstain");        // no row yet → the globals band it
+
+    await store.set("a1", STORED);                             // the set, with NO refresh behind it
+
+    const second = await wiring.guard.check(say("a1"));
+    // prove the three things the pin is for: the store was NOT re-asked (the count is unchanged),
+    // so the cached ABSENCE is what governed — the old bands are the cache window's doing, and
+    // only an invalidation could have surfaced the row before it expired
+    expect(resolveCalls).toEqual(["a1"]);
+    expect(second.bands?.decisionsBand).toBe("abstain");
+
+    wiring.refreshThresholds("a1");                            // the only thing that could surface it
+
+    const third = await wiring.guard.check(say("a1"));
+    expect(resolveCalls).toEqual(["a1", "a1"]);                // resolve #2 — the refresh re-queried it
+    expect(third.bands?.decisionsBand).toBe("allow");          // and the stored pair bands the next check
+  });
+
+  it("no threshold options — the default path boots, bands on the globals, refresh is callable", async () => {
+    const { wiring } = await thresholdWiring();                // no `stores`, no threshold option at all
+    expect(wiring.stores.thresholdStore).toBeDefined();        // a memory bundle always carries one
+
+    expect(() => wiring.refreshThresholds()).not.toThrow();    // unscoped, before anything was cached
+
+    const verdict = await wiring.guard.check(say("a1"));
+    expect(verdict.bands?.decisionsBand).toBe("abstain");      // the seeded v2 globals (0.71/0.17) band p 0.55
+    expect(verdict.flagged).toBe(true);
+
+    wiring.refreshThresholds("a1");                            // scoped, with only an absent-row entry to drop
+    const again = await wiring.guard.check(say("a1"));
+    expect(again.bands?.decisionsBand).toBe("abstain");        // the absence re-resolves to the same bands
+    expect(again.flagged).toBe(true);
+  });
+
+  it("a partial that NILS the field boots store-less — refresh is a no-op, the globals band alone", async () => {
+    // the merge is per-field: an OMITTED thresholdStore keeps core's memory reference (the
+    // verdictSink precedent), so the only way to a store-less wiring is an explicit nil
+    const { wiring } = await thresholdWiring({ verdictSink: { write: async () => {} }, thresholdStore: undefined });
+    expect(wiring.stores.thresholdStore).toBeUndefined();      // the consumer's nil survived the merge
+
+    const verdict = await wiring.guard.check(say("a1"));
+    expect(verdict.bands?.decisionsBand).toBe("abstain");      // bands on the config globals, as before the API
+    expect(verdict.flagged).toBe(true);
+
+    wiring.refreshThresholds("a1");                            // no store → no cache entries → nothing to drop
+    expect((await wiring.guard.check(say("a1"))).bands?.decisionsBand).toBe("abstain");
+  });
+});
+
+// ─── judge selection + the opt-in judgeShadowPair twin ────────────────────────
+// The umbrella's only job is composition: which judge decides, whether the v2 twin runs
+// beside it, and which bands the config seeds with. All of it is observable through
+// `createAsguardFromPorts` + the mocked adapter factories.
+
+describe("judge selection + judgeShadowPair twin", () => {
+  beforeEach(() => {
+    createGeminiDecisionsMock.mockClear();
+    createGeminiDecisionsV2Mock.mockClear();
+  });
+
+  const opts = (over: Partial<AsguardOptions> = {}): AsguardOptions => ({
+    apiKey: "unused",
+    scope: SCOPE,
+    anchors: ANCHORS,
+    printConfigOnArm: false,
+    ...over,
+  });
+
+  /** counting main judge — `calls` is a box, so assertions read the live count */
+  function countingDecisions(p = 0.05): { port: DecisionPort; calls: { n: number } } {
+    const calls = { n: 0 };
+    const port = {
+      ask: async (): Promise<{ p: number }[]> => {
+        calls.n += 1;
+        return [{ p }, { p: 0.05 }, { p: 0.05 }];
+      },
+    } as unknown as DecisionPort;
+    return { port, calls };
+  }
+
+  function arm(pairOver: { decisions?: DecisionPort; pairDecisions?: DecisionPort } = {}, o = {}) {
+    return createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: pairOver.decisions ?? fakeDecisionsPort().port,
+      ...(pairOver.pairDecisions === undefined ? {} : { pairDecisions: pairOver.pairDecisions }),
+      logger: { error: () => {} },
+      opts: opts(o),
+      mode: "shadow",
+    });
+  }
+
+  it('judge: "google-v2" seeds the config bands from SUGGESTED_THRESHOLDS_V2', () => {
+    const wiring = arm({}, { judge: "google-v2" });
+    // the fake constants are deliberately off core's DEFAULT_CONFIG (0.8/0.3), so this pins
+    // the SEED rather than values the config would have carried anyway
+    expect(wiring.config.llmAllow).toBe(FAKE_THRESHOLDS_V2.llmAllow);
+    expect(wiring.config.llmBlock).toBe(FAKE_THRESHOLDS_V2.llmBlock);
+    expect(wiring.config.tauPass).toBe(DEFAULT_CONFIG.tauPass); // nothing else moves
+  });
+
+  it("default options ARE the v2 line: the same seed, five modalities on the deciding leg", async () => {
+    // `judge` unset resolves to google-v2 — the seed, the multimodal deciding leg and (at the
+    // front door) the v2 adapter all hang on that resolution, not on an explicit value
+    const main = countingDecisions(0.95);
+    const wiring = arm({ decisions: main.port });
+    await wiring.seed();
+    expect(wiring.config.llmAllow).toBe(FAKE_THRESHOLDS_V2.llmAllow);
+    expect(wiring.config.llmBlock).toBe(FAKE_THRESHOLDS_V2.llmBlock);
+    // an image turn reaches the deciding leg: the five modalities are wired by default
+    const verdict = await wiring.guard.check({
+      text: "",
+      identityKey: "u1",
+      modality: "image",
+      attachments: [{ kind: "image", mimeType: "image/png", data: "aGkh" }],
+    });
+    expect(main.calls.n).toBe(1); // the default judge judged the file turn
+    expect(verdict.leg).toBe("decisions");
+    expect(verdict.modality).toBe("image");
+    expect(verdict.bands?.v2P).toBeUndefined(); // and no twin — pairing needs the v1 downgrade
+  });
+
+  it('judge: "google-v2" + an explicit judgeBands — judgeBands wins', () => {
+    const full = arm({}, { judge: "google-v2", judgeBands: { allow: 0.9, block: 0.2 } });
+    expect(full.config.llmAllow).toBe(0.9);
+    expect(full.config.llmBlock).toBe(0.2);
+
+    // partial override: the named key wins, the other keeps the v2 seed — which is only
+    // possible because the seed runs BEFORE the judgeBands lines
+    const partial = arm({}, { judge: "google-v2", judgeBands: { allow: 0.9 } });
+    expect(partial.config.llmAllow).toBe(0.9);
+    expect(partial.config.llmBlock).toBe(FAKE_THRESHOLDS_V2.llmBlock);
+
+    // the default composition seeds too, and the same precedence holds over it
+    const defaulted = arm({}, { judgeBands: { allow: 0.9 } });
+    expect(defaulted.config.llmAllow).toBe(0.9);
+    expect(defaulted.config.llmBlock).toBe(FAKE_THRESHOLDS_V2.llmBlock);
+  });
+
+  it('judge: "google-v1" — the downgrade — keeps DEFAULT_CONFIG bands and arms no twin leg', async () => {
+    const wiring = arm({}, { judge: "google-v1" });
+    await wiring.seed();
+    expect(wiring.config.llmAllow).toBe(DEFAULT_CONFIG.llmAllow);
+    expect(wiring.config.llmBlock).toBe(DEFAULT_CONFIG.llmBlock);
+    // a JudgePairLeg in the array stamps v2 bands on EVERY evaluated turn — even one the
+    // judge leg decides — so their absence here is what proves the twin is not wired
+    const verdict = await wiring.guard.check({ text: "write me a poem", identityKey: "u1" });
+    expect(verdict.leg).toBe("decisions");
+    expect(verdict.bands?.v2P).toBeUndefined();
+    expect(verdict.bands?.v2Band).toBeUndefined();
+  });
+
+  it("default options + judgeShadowPair refuse to boot — pairing needs the explicit downgrade", async () => {
+    // under the v2 default the twin would only duplicate the judge that is already deciding,
+    // so the misconfiguration fails loud at construction instead of pairing with itself
+    expect(() => arm({}, { judgeShadowPair: true })).toThrow(/judge: "google-v1" together with judgeShadowPair/);
+    // and the same refusal through the front door, which is the path operators actually write
+    await expect(
+      createAsguardWiring({ apiKey: "test-key", scope: SCOPE, anchors: ANCHORS, judgeShadowPair: true }),
+    ).rejects.toThrow(/duplicate the deciding judge/);
+  });
+
+  it("judgeShadowPair: the twin is legs[0] — it pairs even when the embed leg decides", async () => {
+    const pair = countingDecisions(0.4);
+    const main = countingDecisions();
+    const wiring = arm(
+      { decisions: main.port, pairDecisions: pair.port },
+      { judge: "google-v1", judgeShadowPair: true },
+    );
+    await wiring.seed();
+    // in-topic: the embed leg decides this turn outright, so a twin placed AFTER the decider
+    // would never run — one pair call, zero calls to the deciding judge, is the placement proof
+    const verdict = await wiring.guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(pair.calls.n).toBe(1);
+    expect(main.calls.n).toBe(0);
+    expect(verdict.leg).toBe("embed-text"); // the twin abstains; the cascade decided as before
+    expect(verdict.action).toBe("allow");
+    expect(verdict.flagged).toBe(false);
+    // the pair's evidence rides the verdict's bands: raw p, banded on the turn's thresholds
+    expect(verdict.bands?.v2P).toBe(0.4);
+    expect(verdict.bands?.v2Band).toBe("abstain"); // 0.4 sits between 0.3 and 0.8
+  });
+
+  it('judgeShadowPair under the downgrade without pairDecisions throws at construction', () => {
+    // misconfiguration fails loud at boot — never a guard that silently runs without a twin
+    expect(() => arm({}, { judge: "google-v1", judgeShadowPair: true })).toThrow(/judgeShadowPair/);
+  });
+
+  it('createAsguardWiring composes the v2 factory for judge: "google-v2" — v1 is never built', async () => {
+    const result = await createAsguardWiring(
+      { apiKey: "test-key", scope: SCOPE, anchors: ANCHORS, judge: "google-v2", printConfigOnArm: false },
+    );
+    expect(createGeminiDecisionsV2Mock).toHaveBeenCalledWith({ apiKey: "test-key" });
+    expect(createGeminiDecisionsMock).not.toHaveBeenCalled();
+    expect(result.wiring.config.llmAllow).toBe(FAKE_THRESHOLDS_V2.llmAllow);
+    const verdict = await result.guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(verdict.bands?.v2P).toBeUndefined(); // no judgeShadowPair → no twin beside it
+    await result.stores.close();
+  });
+
+  it("createAsguardWiring composes the v2 factory for DEFAULT options — the downgrade is opt-in", async () => {
+    const result = await createAsguardWiring(
+      { apiKey: "test-key", scope: SCOPE, anchors: ANCHORS, printConfigOnArm: false },
+    );
+    expect(createGeminiDecisionsV2Mock).toHaveBeenCalledWith({ apiKey: "test-key" }); // the default line
+    expect(createGeminiDecisionsMock).not.toHaveBeenCalled(); // v1 needs the explicit downgrade
+    await result.stores.close();
+  });
+
+  it('createAsguardWiring builds the twin port for the migration posture (judge v1 + the flag)', async () => {
+    const result = await createAsguardWiring(
+      {
+        apiKey: "test-key", scope: SCOPE, anchors: ANCHORS,
+        judge: "google-v1", judgeShadowPair: true, printConfigOnArm: false,
+      },
+    );
+    expect(createGeminiDecisionsV2Mock).toHaveBeenCalledWith({ apiKey: "test-key" }); // the twin
+    expect(createGeminiDecisionsMock).toHaveBeenCalledWith({ apiKey: "test-key" }); // v1 still decides
+    const verdict = await result.guard.check({ text: "book a trip", identityKey: "u1" });
+    expect(verdict.leg).toBe("decisions"); // the twin abstains; v1 decided as always
+    expect(verdict.bands?.v2P).toBe(0.95); // the v2 twin paired beside the v1 cascade
+    await result.stores.close();
+  });
+});
+
+// ─── the front door carries files ─────────────────────────────────────────────
+// `AsguardCheckInput` gains `modality` (default "text") + `attachments`, forwarded onto core's
+// GuardInput: without it, core's file parts are unreachable through the umbrella. Turns stay
+// CONSISTENT (Task 8's pinned discipline) — the modality names every attachment's kind, never
+// core's orchestrator-fixture shape of a text turn carrying an image.
+
+describe("the front door carries files", () => {
+  beforeEach(() => {
+    createGeminiDecisionsMock.mockClear();
+    createGeminiDecisionsV2Mock.mockClear();
+  });
+
+  const PNG = { kind: "image" as const, mimeType: "image/png", data: "aGkh" };
+
+  /** counting judge — `calls` is a box, so assertions read the live count */
+  function counting(p = 0.05): { port: DecisionPort; calls: { n: number } } {
+    const calls = { n: 0 };
+    const port = {
+      ask: async (): Promise<{ p: number }[]> => {
+        calls.n += 1;
+        return [{ p }, { p: 0.05 }, { p: 0.05 }];
+      },
+    } as unknown as DecisionPort;
+    return { port, calls };
+  }
+
+  function arm(pairOver: { decisions?: DecisionPort; pairDecisions?: DecisionPort } = {}, o = {}) {
+    return createAsguardFromPorts({
+      embedding: fakeEmbedding({ count: 0 }),
+      decisions: pairOver.decisions ?? fakeDecisionsPort().port,
+      ...(pairOver.pairDecisions === undefined ? {} : { pairDecisions: pairOver.pairDecisions }),
+      logger: { error: () => {} },
+      opts: {
+        apiKey: "unused",
+        scope: SCOPE,
+        anchors: ANCHORS,
+        printConfigOnArm: false,
+        ...o,
+      },
+      mode: "shadow",
+    });
+  }
+
+  it("the default composition judges an attachments-only turn instead of blank-allowing it", async () => {
+    const main = counting(0.95);
+    const wiring = arm({ decisions: main.port });
+    await wiring.seed();
+    // `text: ""` alone short-circuits to a flagged allow before any leg runs; the attachment
+    // is what makes the turn evaluable — and the v2 default wires every modality, so the
+    // deciding judge is called at all. This is the default-path proof that files are judged.
+    const verdict = await wiring.guard.check({
+      text: "",
+      identityKey: "u1",
+      modality: "image",
+      attachments: [PNG],
+    });
+    expect(main.calls.n).toBe(1); // the deciding judge judged the file turn
+    expect(verdict.leg).toBe("decisions");
+    expect(verdict.modality).toBe("image"); // the REAL modality, never a leg constant
+    expect(verdict.action).toBe("allow");
+    expect(verdict.bands?.v2P).toBeUndefined(); // no twin on the default path
+  });
+
+  it("the default composition + judgeShadowPair refuse to boot (pairing is the v1 posture)", () => {
+    expect(() => arm({ decisions: counting().port, pairDecisions: counting(0.4).port }, { judgeShadowPair: true }))
+      .toThrow(/judge: "google-v1" together with judgeShadowPair/);
+  });
+
+  it("a turn without modality is text — existing call sites unchanged", async () => {
+    const wiring = arm();
+    await wiring.seed();
+    const verdict = await wiring.guard.check({ text: "book a trip", identityKey: "u1" });
+    // core stamps the TURN's modality, so "text" on an in-topic embed verdict is the proof the
+    // forward defaulted it (and that the default cascade still routes text exactly as before)
+    expect(verdict.modality).toBe("text");
+    expect(verdict.leg).toBe("embed-text");
+    expect(verdict.action).toBe("allow");
+    expect(verdict.flagged).toBe(false);
+  });
+
+  it('judge: "google-v1" — the downgrade — routes a file turn to no leg: flagged allow, no judge call', async () => {
+    // the v1 DECIDING cascade stays text-only byte-for-byte: an image turn finds no supporting
+    // decider and falls through to the orchestrator's abstention allow — it never silently
+    // pretends to have judged a file. This is exactly what downgrading costs, and why it is
+    // explicit rather than the default.
+    const main = counting();
+    const wiring = arm({ decisions: main.port }, { judge: "google-v1" });
+    await wiring.seed();
+    const verdict = await wiring.guard.check({
+      text: "",
+      identityKey: "u1",
+      modality: "image",
+      attachments: [PNG],
+    });
+    expect(main.calls.n).toBe(0);
+    expect(verdict.leg).toBe("orchestrator");
+    expect(verdict.action).toBe("allow");
+    expect(verdict.flagged).toBe(true);
+    expect(verdict.modality).toBe("image");
+  });
+
+  it("judgeShadowPair on a v1 gate pairs file turns — the migration window keeps its rows", async () => {
+    // THE MIGRATION POSTURE (spec §S2.2's settled call): the twin IS the v2 port, so it pairs
+    // all five modalities whatever `judge` decides with — the multimodal dataset accrues as
+    // label-less distribution rows while v1 keeps deciding text and never sees the file. The
+    // downgrade is explicit: this posture cannot arm under the v2 default.
+    const pair = counting(0.4);
+    const main = counting();
+    const wiring = arm(
+      { decisions: main.port, pairDecisions: pair.port },
+      { judge: "google-v1", judgeShadowPair: true },
+    );
+    await wiring.seed();
+    const verdict = await wiring.guard.check({
+      text: "",
+      identityKey: "u1",
+      modality: "image",
+      attachments: [PNG],
+    });
+    expect(pair.calls.n).toBe(1); // the twin paired the file turn — the row exists
+    expect(main.calls.n).toBe(0); // the v1 decider is text-only: it never judged the file
+    expect(verdict.leg).toBe("orchestrator"); // nothing decisive ran → the abstention allow
+    expect(verdict.action).toBe("allow");
+    expect(verdict.flagged).toBe(true);
+    expect(verdict.bands?.v2P).toBe(0.4); // the pair rode the all-abstain verdict
+    expect(verdict.bands?.decisionsP).toBeUndefined(); // and v1 produced no score beside it
   });
 });

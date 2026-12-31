@@ -37,9 +37,15 @@ vi.mock("@asguardjs/asguard-embeddings-google", () => ({
   }),
 }));
 vi.mock("@asguardjs/asguard-decisions-google", () => ({
+  // the umbrella's default line is google-v2; v1 is only built on the explicit downgrade
   createGeminiDecisions: () => ({
     ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
   }),
+  createGeminiDecisionsV2: () => ({
+    ask: async () => [{ p: 0.95 }, { p: 0.05 }, { p: 0.05 }],
+  }),
+  // the default composition seeds the v2 bands over DEFAULT_CONFIG
+  SUGGESTED_THRESHOLDS_V2: { llmAllow: 0.8, llmBlock: 0.3 },
 }));
 vi.mock("@asguardjs/asguard-storage-pg", () => ({
   createPgStores: createPgStoresMock,
@@ -75,6 +81,16 @@ async function bootOverStub(guard: { check: (input: unknown) => Promise<Verdict>
   );
   return { controller, guard };
 }
+
+/** The verdict a stubbed guard hands back — only its presence matters to the forwarding tests. */
+const VERDICT_ALLOW: Verdict = {
+  action: "allow",
+  confidence: 1,
+  leg: "decisions",
+  modality: "image",
+  latencyMs: 2,
+  flagged: false,
+};
 
 describe("GuardAdminController", () => {
   beforeEach(() => {
@@ -209,6 +225,30 @@ describe("POST check (the /check route)", () => {
     expect(guard.check).toHaveBeenCalledWith({ text: "hi", identityKey: "", agent: "abigail" });
   });
 
+  it("forwards the file-turn fields only when the console named them", async () => {
+    const guard = { check: vi.fn(async () => VERDICT_ALLOW) };
+    const { controller } = await bootOverStub(guard);
+
+    const attachments = [{ kind: "image" as const, mimeType: "image/png", data: "aGkh" }];
+    await controller.check({
+      agent: "abigail",
+      message: "what hotel is this?",
+      modality: "image",
+      attachments,
+    });
+    expect(guard.check).toHaveBeenCalledWith({
+      text: "what hotel is this?",
+      identityKey: "",
+      agent: "abigail",
+      modality: "image",
+      attachments,
+    });
+
+    // a text turn forwards exactly what it always did — no modality key fabricated
+    await controller.check({ agent: "abigail", message: "hi" });
+    expect(guard.check).toHaveBeenLastCalledWith({ text: "hi", identityKey: "", agent: "abigail" });
+  });
+
   it("through a real armed cascade the reply stays inside CheckResult's declared fields", async () => {
     const { controller, service } = await boot({ ...BASE, agents: ["abigail"], mode: "shadow" });
     const result = await controller.check({ agent: "abigail", message: "book a trip" });
@@ -275,20 +315,65 @@ describe("the bodies' pipe (the ValidationPipe the POST routes actually carry)",
     expect(mode).toBeInstanceOf(SetModeBody);
     expect(mode).toEqual({ agent: "abigail", mode: "shadow" });
   });
+
+  it("accepts a captioned file turn — modality and nested attachments validated", async () => {
+    const body = (await pipe.transform(
+      {
+        agent: "abigail",
+        message: "what hotel is this?",
+        modality: "image",
+        attachments: [{ kind: "image", mimeType: "image/png", data: "aGkh" }],
+      },
+      bodyMeta(CheckBody),
+    )) as CheckBody;
+    expect(body).toBeInstanceOf(CheckBody);
+    expect(body.modality).toBe("image");
+    expect(body.attachments).toEqual([{ kind: "image", mimeType: "image/png", data: "aGkh" }]);
+    // an omitted modality is undefined — the service reads it as the text default
+    const plain = (await pipe.transform({ agent: "abigail", message: "hi" }, bodyMeta(CheckBody))) as CheckBody;
+    expect(plain.modality).toBeUndefined();
+    expect(plain.attachments).toBeUndefined();
+  });
+
+  it("rejects a file turn whose fields the DTO does not declare", async () => {
+    // a modality outside the five, and an attachment kind that is not a file kind
+    await expect(
+      pipe.transform({ agent: "abigail", message: "hi", modality: "hologram" }, bodyMeta(CheckBody)),
+    ).rejects.toThrow(BadRequestException);
+    await expect(
+      pipe.transform(
+        {
+          agent: "abigail",
+          message: "hi",
+          modality: "image",
+          attachments: [{ kind: "text", mimeType: "text/plain", data: "aGkh" }],
+        },
+        bodyMeta(CheckBody),
+      ),
+    ).rejects.toThrow(BadRequestException);
+  });
 });
 
 describe("the DTOs are classes Swagger's reflection can document", () => {
   // Proof via @nestjs/swagger's own introspection: `generateSchema` runs the real
   // SchemaObjectFactory — the code path that documents a `@Body()` in the served document.
   // An interface leaves nothing at runtime; a decorated class yields properties and required.
-  it("CheckBody: three properties, agent+message required, the message bound documented", () => {
+  it("CheckBody: five properties, agent+message required, the message bound documented", () => {
     const { schema } = generateSchema(CheckBody);
     expect(Object.keys(schema.properties as Record<string, SchemaObject>).sort())
-      .toEqual(["agent", "identityKey", "message"]);
+      .toEqual(["agent", "attachments", "identityKey", "message", "modality"]);
     expect(schema.required).toEqual(["agent", "message"]);
     const message = schema.properties?.message as SchemaObject;
     expect(message.type).toBe("string");
     expect(message.description).toMatch(/4000/);
+    // the file-turn fields are additive and optional: modality is the five-value enum,
+    // attachments is an array of the nested AttachmentDto
+    const modality = schema.properties?.modality as SchemaObject;
+    expect(modality.enum).toEqual(["text", "image", "pdf", "audio", "video"]);
+    const attachments = schema.properties?.attachments as SchemaObject;
+    expect(attachments.type).toBe("array");
+    // the items $ref is read off a plain shape: SchemaObject's own `$ref` key is optional here
+    expect((attachments.items as { $ref?: string }).$ref).toBe("#/components/schemas/AttachmentDto");
   });
 
   it("SetModeBody: the mode property carries the three-value enum", () => {
