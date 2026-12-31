@@ -253,3 +253,17 @@ describePg("pg threshold store", () => {
     expect(attempts).toBe(0); // no statement — however hostile — ever reached the pool
   });
 });
+
+// describePg, not a bare describe: without ASGUARD_PG_TEST_URL this must SKIP with the rest
+// of the file rather than reach for a database that was never promised
+describePg("pg threshold store — peek on an agent that was never pinned", () => {
+  it("peek is undefined for an unknown agent — the raw read, not a default", async () => {
+    const pool = new Pool({ connectionString: PG_URL as string, statement_timeout: 5000 });
+    try {
+      const store = createPgThresholdStore(pool);
+      expect(await store.peek?.("thresholds/never-pinned")).toBeUndefined();
+    } finally {
+      await pool.end();
+    }
+  });
+});
