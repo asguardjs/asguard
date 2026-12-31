@@ -78,8 +78,12 @@ describe("the backoff policy", () => {
         calls += 1;
         throw new Error("429");
       });
+      // The handler is attached BEFORE the advance: the loop rejects DURING the advance, and a
+      // rejection that exists for even one tick without a handler is an unhandled rejection.
+      // Locally that tick is invisible; CI's detector is not.
+      const settled = expect(pending).rejects.toThrow("429");
       await vi.advanceTimersByTimeAsync(60_000);
-      await expect(pending).rejects.toThrow("429");
+      await settled;
       // it stopped well short of maxAttempts — the window, not the count, was the bound
       expect(calls).toBeLessThan(5);
       expect(sleeps.length).toBeGreaterThan(0);
@@ -103,8 +107,9 @@ describe("the backoff policy", () => {
       const pending = retryWithBackoff(steady, attempt, async (ms) => {
         await new Promise((resolve) => setTimeout(resolve, ms));
       }, () => {}, () => 0.5);
+      const settled = expect(pending).rejects.toThrow("429"); // handler first — see above
       await vi.advanceTimersByTimeAsync(120_000);
-      await expect(pending).rejects.toThrow("429");
+      await settled;
       expect(attempt.mock.calls.length).toBeGreaterThanOrEqual(2); // never zero retries
     } finally {
       vi.useRealTimers();
