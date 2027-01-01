@@ -36,6 +36,9 @@ export interface PickerIo {
   rows(): number;
 }
 
+/** The six keys the picker can take from readline while a mention is live. */
+export type OwnedKey = "up" | "down" | "tab" | "escape" | "return" | "enter";
+
 /** One keypress event's key object, as readline hands it to a `keypress` listener. */
 export type KeypressKey = { name?: string; sequence?: string };
 
@@ -217,11 +220,24 @@ export function roomFor(wanted: number, below: number): number {
  * `enter` — and a picker that owned only one of them would submit the turn on the other.
  */
 export function isOwnedKey(name: string | undefined, hasCandidate: boolean): boolean {
-  if (name === "tab") return true;
-  if (!hasCandidate) return false;
-  return (
-    name === "up" || name === "down" || name === "escape" || name === "return" || name === "enter"
-  );
+  return ownedKeyOf(name, hasCandidate) !== undefined;
+}
+
+/**
+ * Which key the picker takes, narrowed to the six it can actually take — or undefined.
+ *
+ * The narrow return is what makes `onKey`'s switch EXHAUSTIVE, and the exhaustiveness is what
+ * lets there be no `default` arm: the compiler proves every owned key is handled, so there is no
+ * unreachable branch to leave untested. A boolean forced the switch to carry a dead `default`
+ * that no test could reach.
+ */
+export function ownedKeyOf(name: string | undefined, hasCandidate: boolean): OwnedKey | undefined {
+  if (name === "tab") return "tab";
+  if (!hasCandidate) return undefined;
+  if (name === "up" || name === "down" || name === "escape" || name === "return" || name === "enter") {
+    return name;
+  }
+  return undefined;
 }
 
 // ─── the picker itself ───
@@ -419,9 +435,10 @@ export function attachMentionPicker(
   const onKey = (_s: string, key: KeypressKey): boolean => {
     const ctx = context();
     if (ctx === undefined) return false;
-    if (!isOwnedKey(key?.name, candidates.length > 0)) return false;
+    const owned = ownedKeyOf(key?.name, candidates.length > 0);
+    if (owned === undefined) return false;
 
-    switch (key.name) {
+    switch (owned) {
       case "up":
         selected = Math.max(selected - 1, 0);
         break;
@@ -454,8 +471,6 @@ export function attachMentionPicker(
         rl.prompt(true);
         break;
       }
-      default:
-        return false; // a key `isOwnedKey` should not have claimed
     }
     return true;
   };
