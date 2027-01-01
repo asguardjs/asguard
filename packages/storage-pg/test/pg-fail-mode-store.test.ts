@@ -97,7 +97,13 @@ describePg("pg fail-mode store", () => {
     const broken = new Pool({ connectionString: PG_URL as string, statement_timeout: 5000 });
     const store = createPgFailModeStore(broken, { schema: DEFAULT_PG_SCHEMA });
     await broken.end(); // the pool is gone; the store still holds it
-    for (const call of [() => store.resolve("fail-mode/x"), () => store.set("fail-mode/x", "open")]) {
+    // every operation, peek included — each has its own catch, and an untested one is a
+    // wrapPgError arm that could silently stop attaching `cause`
+    for (const call of [
+      () => store.resolve("fail-mode/x"),
+      () => store.set("fail-mode/x", "open"),
+      () => store.peek!("fail-mode/x"),
+    ]) {
       await expect(call()).rejects.toSatisfy(
         (err: unknown) => err instanceof AsguardPgError && err.cause !== undefined,
       );
