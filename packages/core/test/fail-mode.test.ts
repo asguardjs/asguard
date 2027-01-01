@@ -203,3 +203,15 @@ describe("a fail-open is measurable — it is marked on the verdict, not just lo
     expect(verdict.failedOpen).toBeUndefined();
   });
 });
+
+describe("the memory fail-mode store", () => {
+  it("defaults to open, roundtrips a set, and peeks raw", async () => {
+    const { failModeStore } = createMemoryStores();
+    expect(failModeStore).toBeDefined();
+    expect(await failModeStore!.resolve("never-set")).toBe("open"); // no row means open
+    expect(await failModeStore!.peek!("never-set")).toBeUndefined(); // raw read, not the default
+    await failModeStore!.set("agent-1", "closed");
+    expect(await failModeStore!.resolve("agent-1")).toBe("closed");
+    expect(await failModeStore!.peek!("agent-1")).toEqual({ mode: "closed" });
+  });
+});

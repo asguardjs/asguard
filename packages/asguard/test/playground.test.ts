@@ -1548,3 +1548,41 @@ describe("the verdict box in colour — semantic, not decorative", () => {
     expect(formatVerdict(verdictFixture, 42)).not.toContain("\x1b[");
   });
 });
+
+describe("renderLedgerSummary — the two measurements", () => {
+  const base = {
+    total: 12, allowed: 9, deflected: 3, ambiguous: 2,
+    byLeg: { "embed-text": 5, decisions: 7 },
+    failedOpen: 0,
+    byModality: {},
+  };
+
+  it("an all-clear ledger prints neither line — a zero unexamined is good news, not a headline", () => {
+    expect(renderLedgerSummary(base)).toHaveLength(2);
+  });
+
+  it("a nonzero unexamined count prints, and so does the per-modality band split", () => {
+    const lines = renderLedgerSummary({
+      ...base,
+      failedOpen: 3,
+      byModality: {
+        image: { total: 5, embedPass: 3, embedAmbiguous: 1, embedBlock: 1, failedOpen: 2 },
+        text: { total: 7, embedPass: 6, embedAmbiguous: 1, embedBlock: 0, failedOpen: 1 },
+      },
+    });
+    expect(lines[2]).toContain("unexamined: 3");
+    expect(lines[3]).toContain("by modality:");
+    expect(lines[3]).toContain("image 5 (pass 3, ambiguous 1, block 1, unexamined 2)");
+    // a modality with nothing unexamined does not carry the phrase
+    expect(lines[3]).toContain("text 7 (pass 6, ambiguous 1, block 0)");
+    expect(lines[3]).not.toContain("block 0, unexamined");
+  });
+
+  it("a modality split with no unexamined rows still prints the bands", () => {
+    const lines = renderLedgerSummary({
+      ...base,
+      byModality: { text: { total: 7, embedPass: 7, embedAmbiguous: 0, embedBlock: 0, failedOpen: 0 } },
+    });
+    expect(lines[2]).toContain("text 7 (pass 7, ambiguous 0, block 0)");
+  });
+});
