@@ -1572,10 +1572,9 @@ describe("renderLedgerSummary — the two measurements", () => {
     });
     expect(lines[2]).toContain("unexamined: 3");
     expect(lines[3]).toContain("by modality:");
+    // each modality carries its own bands, and its own unexamined count when it has one
     expect(lines[3]).toContain("image 5 (pass 3, ambiguous 1, block 1, unexamined 2)");
-    // a modality with nothing unexamined does not carry the phrase
-    expect(lines[3]).toContain("text 7 (pass 6, ambiguous 1, block 0)");
-    expect(lines[3]).not.toContain("block 0, unexamined");
+    expect(lines[3]).toContain("text 7 (pass 6, ambiguous 1, block 0, unexamined 1)");
   });
 
   it("a modality split with no unexamined rows still prints the bands", () => {
@@ -1583,6 +1582,7 @@ describe("renderLedgerSummary — the two measurements", () => {
       ...base,
       byModality: { text: { total: 7, embedPass: 7, embedAmbiguous: 0, embedBlock: 0, failedOpen: 0 } },
     });
+    expect(lines[2]).toContain("by modality:");
     expect(lines[2]).toContain("text 7 (pass 7, ambiguous 0, block 0)");
   });
 });
