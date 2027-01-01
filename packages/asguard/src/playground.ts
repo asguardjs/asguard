@@ -142,7 +142,11 @@ const ACTION_SGR: Readonly<Record<Verdict["action"], readonly string[]>> = {
   block: [SGR.red],
 };
 
-export function formatVerdict(verdict: Verdict, latencyMs: number): string {
+export function formatVerdict(
+  verdict: Verdict,
+  latencyMs: number,
+  mode?: "shadow" | "enforce",
+): string {
   // the rules and the gutter recede, so the values are what the eye lands on
   const bar = paint("│ ", SGR.dim);
   const action = paint(verdict.action, ...(ACTION_SGR[verdict.action] ?? []));
@@ -158,7 +162,13 @@ export function formatVerdict(verdict: Verdict, latencyMs: number): string {
   // the v2 twin's pair — telemetry only (the twin never verdicts), which is why it renders
   // beside the deciding judge's line instead of replacing it
   if (verdict.bands?.v2P !== undefined) lines.push(`${bar}pair p     ${verdict.bands.v2P.toFixed(2)}  (band ${verdict.bands.v2Band})`);
-  if (verdict.signals?.originalAction) lines.push(`${bar}would have ${verdict.signals.originalAction}  (shadow mode)`);
+  if (verdict.signals?.originalAction) {
+    // `originalAction` is set by BOTH shadow and the multimodal telemetry gate, so it cannot
+    // say which one converted this verdict — only the mode can. Naming shadow when the
+    // multimodal gate did it sends an operator hunting for a mode bug that is not there.
+    const gate = mode === "enforce" ? "multimodal telemetry gate" : "shadow mode";
+    lines.push(`${bar}would have ${verdict.signals.originalAction}  (${gate})`);
+  }
   if (verdict.reason) lines.push(`${bar}reason     ${verdict.reason}`);
   lines.push(paint(`└${"─".repeat(53)}`, SGR.dim));
   return lines.join("\n");
@@ -985,14 +995,16 @@ export async function main(): Promise<void> {
       attachments: files.length === 0 ? undefined : files.map((file) => file.attachment),
     });
     state.verdicts.push(verdict);
-    console.log(formatVerdict(verdict, Date.now() - started));
+    console.log(formatVerdict(verdict, Date.now() - started, state.mode));
 
     const behavior = resolveAssistantBehavior(verdict, state.mode);
     if (behavior.kind === "scripted") {
       console.log(`\n🤖 ${behavior.line}\n`);
       return;
     }
-    console.log(behavior.flagged ? "\n🤖 answering anyway (shadow mode):\n" : "\n🤖 assistant:\n");
+    // `flagged` alone is not a shadow signal: an earned allow-with-a-signal carries it in
+    // enforce too. Only the mode says whether the guard actually stood down.
+    console.log(state.mode === "shadow" && behavior.flagged ? "\n🤖 answering anyway (shadow mode):\n" : "\n🤖 assistant:\n");
     try {
       const reply = await answerAsAssistant(text, files.map((file) => file.attachment));
       console.log(reply + "\n");

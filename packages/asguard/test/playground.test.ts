@@ -1586,3 +1586,25 @@ describe("renderLedgerSummary — the two measurements", () => {
     expect(lines[2]).toContain("text 7 (pass 7, ambiguous 0, block 0)");
   });
 });
+
+describe("a converted verdict names the gate that converted it", () => {
+  const converted: Verdict = {
+    action: "allow", confidence: 0.95, leg: "decisions", modality: "image",
+    latencyMs: 12, flagged: true,
+    signals: { originalAction: "redirect" },
+  };
+
+  it("in SHADOW the box says shadow mode — that gate really did convert it", () => {
+    expect(formatVerdict(converted, 12, "shadow")).toContain("(shadow mode)");
+  });
+
+  it("in ENFORCE the box names the multimodal telemetry gate instead — shadow never ran", () => {
+    const box = formatVerdict(converted, 12, "enforce");
+    expect(box).not.toContain("shadow mode");
+    expect(box).toContain("multimodal telemetry gate");
+  });
+
+  it("with no mode given the old wording stands — a library caller keeps its output", () => {
+    expect(formatVerdict(converted, 12)).toContain("(shadow mode)");
+  });
+});
