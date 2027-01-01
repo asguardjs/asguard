@@ -1608,3 +1608,32 @@ describe("a converted verdict names the gate that converted it", () => {
     expect(formatVerdict(converted, 12)).toContain("(shadow mode)");
   });
 });
+
+describe("the verdict box names WHAT each leg read", () => {
+  const bands = {
+    simIn: 0.71, simOut: 0.62, embedBand: "ambiguous" as const,
+    decisionsP: 0.05, decisionsBand: "redirect" as const,
+  };
+
+  it("on a file turn the caption and the media are labelled apart", () => {
+    const box = formatVerdict(
+      { action: "allow", confidence: 0.95, leg: "decisions", modality: "image", latencyMs: 12, flagged: true, bands },
+      12,
+      "enforce",
+    );
+    expect(box).toContain("caption    embed band ambiguous");
+    expect(box).toContain("media      judge p");
+  });
+
+  it("on a text turn both legs read the same thing, so both say text", () => {
+    const box = formatVerdict(
+      { action: "allow", confidence: 0.95, leg: "decisions", modality: "text", latencyMs: 12, flagged: false, bands },
+      12,
+      "enforce",
+    );
+    expect(box).toContain("text       embed band ambiguous");
+    expect(box).toContain("text       judge p");
+    expect(box).not.toContain("caption");
+    expect(box).not.toContain("media");
+  });
+});

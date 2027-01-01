@@ -157,11 +157,22 @@ export function formatVerdict(
     `${bar}leg        ${paint(verdict.leg, SGR.cyan)}`,
     `${bar}confidence ${verdict.confidence?.toFixed(2) ?? "n/a"}   latency ${latencyMs}ms`,
   ];
-  if (verdict.bands?.embedBand) lines.push(`${bar}embed band ${verdict.bands.embedBand}  (simIn ${verdict.bands.simIn?.toFixed(2)}, simOut ${verdict.bands.simOut?.toFixed(2)})`);
-  if (verdict.bands?.decisionsP !== undefined) lines.push(`${bar}judge p    ${verdict.bands.decisionsP.toFixed(2)}`);
+  // WHAT each leg read, not just which leg won. The embed leg only ever sees text — on a
+  // file turn that is the CAPTION — and the judge reads the bytes. One verdict covers both
+  // signals, so without this an operator cannot tell whether the caption or the media drew the
+  // deflection. On a text turn they are the same input, so both say text.
+  const read = (label: string): string => `${bar}${label.padEnd(10)} `;
+  const embedRead = verdict.modality === "text" ? "text" : "caption";
+  const judgeRead = verdict.modality === "text" ? "text" : "media";
+  if (verdict.bands?.embedBand) {
+    lines.push(`${read(embedRead)}embed band ${verdict.bands.embedBand}  (simIn ${verdict.bands.simIn?.toFixed(2)}, simOut ${verdict.bands.simOut?.toFixed(2)})`);
+  }
+  if (verdict.bands?.decisionsP !== undefined) {
+    lines.push(`${read(judgeRead)}judge p    ${verdict.bands.decisionsP.toFixed(2)}`);
+  }
   // the v2 twin's pair — telemetry only (the twin never verdicts), which is why it renders
   // beside the deciding judge's line instead of replacing it
-  if (verdict.bands?.v2P !== undefined) lines.push(`${bar}pair p     ${verdict.bands.v2P.toFixed(2)}  (band ${verdict.bands.v2Band})`);
+  if (verdict.bands?.v2P !== undefined) lines.push(`${read(judgeRead)}pair p     ${verdict.bands.v2P.toFixed(2)}  (band ${verdict.bands.v2Band})`);
   if (verdict.signals?.originalAction) {
     // `originalAction` is set by BOTH shadow and the multimodal telemetry gate, so it cannot
     // say which one converted this verdict — only the mode can. Naming shadow when the
