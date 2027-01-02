@@ -26,6 +26,29 @@ describe("TtlCache", () => {
     expect(c.get("c")).toBe("3");
     expect(c.size).toBe(2);
   });
+  it("delete drops one key and leaves the rest", () => {
+    let t = 0;
+    const c = new TtlCache<string>(3, 1000, () => t);
+    c.set("a", "1");
+    c.set("b", "2");
+    c.delete("a");
+    expect(c.get("a")).toBeUndefined();
+    expect(c.get("b")).toBe("2");
+    expect(c.size).toBe(1);
+    c.delete("a");                    // a second delete of a gone key is a no-op
+    expect(c.size).toBe(1);
+  });
+  it("clear drops every key", () => {
+    let t = 0;
+    const c = new TtlCache<string>(3, 1000, () => t);
+    c.set("a", "1");
+    c.set("b", "2");
+    c.clear();
+    expect(c.get("a")).toBeUndefined();
+    expect(c.get("b")).toBeUndefined();
+    expect(c.size).toBe(0);
+    expect(c.get("a")).toBeUndefined();   // still empty afterwards
+  });
 });
 
 describe("hashContent", () => {

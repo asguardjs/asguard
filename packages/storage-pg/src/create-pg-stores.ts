@@ -6,6 +6,8 @@ import { AsguardPgError } from "./error";
 import { createPgAnchorStore } from "./pg-anchor-store";
 import { createPgDriftStore } from "./pg-drift-store";
 import { createPgModeStore } from "./pg-mode-store";
+import { createPgFailModeStore } from "./pg-fail-mode-store";
+import { createPgThresholdStore } from "./pg-threshold-store";
 import { createPgVerdictSink } from "./pg-verdict-sink";
 import { runRetention } from "./retention";
 import {
@@ -28,7 +30,7 @@ export type PgDeps = { connectionString: string } | { pool: Pool };
 
 export interface PgStoresOpts {
   /**
-   * The Postgres schema asguard's four tables live under — `"asguard"` unless named. They
+   * The Postgres schema asguard's five tables live under — `"asguard"` unless named. They
    * never touch `public`, so they coexist with the consumer's own tables under one schema,
    * and the schema must be a plain identifier (`/^[A-Za-z_][A-Za-z0-9_]*$/`, because it is
    * interpolated into statement text): anything else throws a plain `Error` at construction,
@@ -192,6 +194,12 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
     anchorStore: createPgAnchorStore(pool, { anchorFilter: opts.anchorFilter, schema }),
     modeStore: createPgModeStore(pool, { defaultMode: opts.defaultMode, schema }),
     driftStore: createPgDriftStore(pool, { schema }),
+    // The bands are provisioned like modes and drift — always, never telemetry-gated — so the
+    // bundle carries the real store even when the ledger is withheld.
+    thresholdStore: createPgThresholdStore(pool, { schema }),
+    // the operator's fail-mode switch. Provisioned like modes and drift — always, never
+    // telemetry-gated — because it is a control, not a record.
+    failModeStore: createPgFailModeStore(pool, { schema }),
     verdictSink: telemetry ? createPgVerdictSink(pool, { schema }) : QUIET_SINK,
     provision: () => provisionStores(pool, { telemetry, schema }),
     runRetention: (retentionOpts) => runRetention(pool, { ...retentionOpts, schema }),
@@ -210,15 +218,11 @@ export async function createPgStores(deps: PgDeps, opts: PgStoresOpts = {}): Pro
   }
 
   // Provision at boot, but never from a throwing path: a cold database is a normal state,
-  // and `provision()` exists precisely so the caller can check and retry. The provisioner
-  // REPORTS rather than throws — `{ ok: false, error }` — so the failure is read off the
-  // result; the try/catch is the belt for anything else the boot path could raise.
-  let booted: ProvisionResult;
-  try {
-    booted = await provisionStores(pool, { telemetry, schema });
-  } catch (err) {
-    booted = { ok: false, error: err instanceof Error ? err.message : String(err) };
-  }
+  // and `provision()` exists precisely so the caller can check and retry. The never-aborts
+  // invariant lives in the provisioner itself — `runSteps` catches every statement failure
+  // and returns it — so boot awaits the result directly and reads the failure off it
+  // (`{ ok: false, error }`), reporting the one boot line and carrying on.
+  const booted = await provisionStores(pool, { telemetry, schema });
   if (!booted.ok) {
     (opts.logger ?? QUIET_LOGGER).error(PROVISION_FAILED, { error: booted.error });
   }

@@ -103,6 +103,112 @@ bookkeeping owns this too. Anchors load unfiltered, so pinning `anchorFilter`
 to an older `corpusVersion` yourself yields those stale rows and an embed leg
 that abstains into judge-only — silently.
 
+## Judge selection and the v2 shadow pair
+
+`judge` picks the deciding judge line — `"google-v2"` (default, the
+`gemini-decision-2` adapter: it judges chat AND every file modality) or
+`"google-v1"` to downgrade to the calibrated `gemini-decision-1` adapter.
+v2 seeds the judge bands from its `SUGGESTED_THRESHOLDS_V2` (`0.8` / `0.3`,
+provisional until the first paired-verdict re-fit lands); an explicit
+`judgeBands` still wins, and nothing else about the cascade moves. Provisional
+is the operative word: **enforcing under v2 before that re-fit is an operator
+choice**, while shadow mode stays telemetry-only regardless.
+
+`judgeShadowPair` (default `false`) is the migration path, not a feature, and
+it REQUIRES the downgrade: pairing exists to pair the v2 judge beside a
+deciding v1, so passing the flag under the v2 default is a construction error —
+there the pair would only duplicate the judge that is already deciding. Under
+the downgrade the twin composes the v2 judge BESIDE the deciding cascade: it
+runs first on every evaluated turn, always abstains, and can never change a
+verdict — its raw pair (`v2_p`, `v2_band`) rides the verdict, so with `pg`
+wired the ledger accumulates v1 outcomes next to v2 scores while v1 keeps
+deciding, and the fit derives v2's bands from your own traffic.
+
+```typescript
+const guard = await createAsguard({
+  apiKey: process.env.GEMINI_API_KEY,
+  scope: "…",
+  anchors: { /* … */ },
+  pg: { connectionString: process.env.DATABASE_URL }, // the pair needs a ledger to land in
+  judge: "google-v1",      // the downgrade — pairing is only meaningful beside a deciding v1
+  judgeShadowPair: true,   // pair v2 beside it and collect the rows
+});
+```
+
+Out of the box — neither option set — an install composes v2, judges chat and
+files, and stays shadow-safe: unfitted thresholds never block in shadow. The
+sequence is **pair first, re-fit, then drop the twin** (`judge: "google-v1"`
+with the flag); every evaluated turn pays the extra judge call for as long as
+the twin is on.
+
+## The thresholds API
+
+Whatever bands a composition ships with, they are in the box and replaceable without
+a redeploy: the default v2 line seeds its provisional `SUGGESTED_THRESHOLDS_V2`, the
+`judge: "google-v1"` downgrade keeps core's fitted v1 globals, and an explicit
+`judgeBands` beats both at construction. To change them on a running guard, pin a
+per-agent pair through the thresholds store riding the bundle
+(`stores.thresholdStore` — in-memory when you passed nothing, `asguard_thresholds`
+under pg). The cascade reads it through a two-minute TTL cache, and
+`wiring.refreshThresholds(agent?)` is the invalidation hook: a same-process write
+drops the cached pair and lands on the very next `check`. The operator path is the
+nestjs admin surface — `POST /internal/guard/thresholds` pins a validated pair
+(`DELETE …/:agent` un-pins), and `GET …/thresholds/:agent` answers with the
+effective pair and the layer that supplied it (`"stored"`, `"constructor"` or
+`"default"`). A pin made through this API always agrees with what the cascade bands
+on — the write drops the cached pair as it lands. The agreement is not absolute: an
+external write to the table (psql, a migration) can lead the cascade by up to the
+two-minute cache window, and a store outage bands the cascade on config while a read
+still reports the stored pair.
+
+## File turns (images, PDFs, audio, video)
+
+`check()` takes two more fields beside `text`:
+
+```typescript
+const verdict = await guard.check({
+  text: "what hotel is this?",   // a caption — an empty string is fine too
+  identityKey: "u1",
+  agent: "my-agent",
+  modality: "image",             // default "text": existing call sites are untouched
+  attachments: [
+    { kind: "image", mimeType: "image/png", data: base64 },   // or uri: "gs://…"
+  ],
+});
+```
+
+`modality` names the turn, `attachments` carry its file parts (`kind` +
+`mimeType`, and exactly one of base64 `data` or a `uri`) — a captioned photo is
+`modality: "image"` with `text` as the caption. A turn's modality has to
+match every attachment's kind, and an attachments-only turn is evaluable: the
+empty-turn shortcut fires only when there is neither text nor a file.
+
+Routing is by declaration: the embed leg stays text-only, so a file turn goes
+straight to the judge legs — and only a leg that declares the modality runs on
+it. The default v2 cascade declares all five, so a file turn is judged out of
+the box; the explicit `judge: "google-v1"` downgrade declares none, and a file
+turn then finds no decider and falls through to a flagged allow with no judge
+call at all — the downgrade's honest shape. The twin is the exception:
+`judgeShadowPair` composes the v2 judge, which pairs all five modalities
+whatever `judge` decides with — so a v1 gate with the twin on accrues file-turn
+pair rows without ever judging them, exactly the label-less distribution rows
+the calibration fit reads.
+
+File turns are **telemetry only** until calibration exists: a non-text turn's
+deflection converts exactly as shadow converts (allow + `flagged` +
+`signals.originalAction`) even in enforce mode, and never feeds drift's streak,
+until you pass `multimodalEnforce: true`. A drift-gate lockout is the exception:
+identity policy earned from text binds every modality, so converted file-turn
+redirects never feed the streak, but an existing lockout still blocks file turns.
+
+Per-kind behavior is deliberately uniform — the same three questions, the same
+thresholds, the same gate for every kind. What differs is the edge: `image`
+covers hotel/landmark/food photos and screenshots (extraction attempts ride Q3
+in the same call), `pdf` covers itineraries, booking confirmations and visas
+and is the one kind whose adapter takes a `processing` option, `audio` covers
+voice memos, and `video` ships type-level support for expectedly thin traffic.
+Size policy is yours — asguard validates shape, not bytes.
+
 ## Playground
 
 Experiment without writing code — an interactive REPL that arms the cascade:
@@ -111,11 +217,22 @@ flipping, scope re-stating. `GEMINI_API_KEY` gives you the real judge; without
 it (or with `--mock`) a toy classifier runs the whole flow offline:
 
 ```bash
-npx @asguardjs/asguard asguard-playground              # live Gemini judge (needs GEMINI_API_KEY)
+npx @asguardjs/asguard asguard-playground              # live Gemini judge (needs GEMINI_API_KEY) — files judged too
 npx @asguardjs/asguard asguard-playground --mock       # toy classifier: no key, no network
+npx @asguardjs/asguard asguard-playground --judge google-v1   # downgrade: the calibrated v1 line, files fall through
 npx @asguardjs/asguard asguard-playground --anchors ./my-scope.json   # start from an anchors file
 npx @asguardjs/asguard asguard-playground --pg postgres://user:pass@localhost:5432/mydb   # persist in Postgres
 ```
+
+`/file <path> [caption]` attaches a real file — a photo, an audio memo, a video
+or a PDF — and sends it through the same verdict path as a text message; an
+empty caption is fine, the attachment alone is the turn. It reads by extension:
+`jpg jpeg png gif webp heic pdf mp3 m4a wav mp4 mov webm`. A real session judges
+file turns by default — the judge is the multimodal google-v2 line, which mock
+composes by itself too, so `/file photo.jpg vacation` works with no key.
+`--judge google-v1` is the one downgrade: the text-only line cannot judge a
+file, so the turn falls through to a flagged allow and the verdict is
+telemetry-only.
 
 `--anchors` takes the same shape `createAsguard` does —
 `{ "cluster": { "family": "in" | "out", "examples": ["…"] } }`. Local Postgres
@@ -134,9 +251,11 @@ npx @asguardjs/asguard asguard-playground --pg "postgres://user:pass@localhost:5
 - `ASGUARD_SCOPE` — replaces the default demo mission on boot.
 - `ASGUARD_ASSISTANT_MODEL` — the demo assistant's Gemini model (default
   `gemini-2.5-flash`; the judge itself is unaffected).
-- `ASGUARD_EMBED_MS` / `ASGUARD_DECISIONS_MS` — provider-call budgets in ms
-  (defaults 2000/1500). On a slow link, raise the embed budget so verdicts
-  wait for a real score instead of failing open.
+- `ASGUARD_EMBED_MS` / `ASGUARD_DECISIONS_MS` / `ASGUARD_FILE_DECISIONS_MS` —
+  provider-call budgets in ms (defaults 2000/1500/10000 — the last one is the
+  judge budget on a turn carrying attachments, where a multimodal round-trip is
+  seconds). On a slow link, raise the embed budget so verdicts wait for a real
+  score instead of failing open.
 - `NO_COLOR` — turns off the arm-time configuration box's colors.
 
 If embeds time out on your machine (core's default budget is 300ms), the

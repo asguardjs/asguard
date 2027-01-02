@@ -112,14 +112,15 @@ describePg("createPgStores", () => {
     const stores = await createPgStores({ connectionString: PG_URL as string });
     try {
       await expect(stores.provision()).resolves.toEqual({ ok: true });
-      // The bundle is fully pg — all four slots are real Postgres stores (the anchor store
-      // and verdict sink included, as of Tasks 7-8). These four assertions are shape pins
+      // The bundle is fully pg — all five slots are real Postgres stores (the anchor store
+      // and verdict sink included, as of Tasks 7-8). These five assertions are shape pins
       // only: they guard the bundle's field names, not its storage, which every per-store
       // suite covers.
       expect(stores.anchorStore).toBeDefined();
       expect(stores.modeStore).toBeDefined();
       expect(stores.driftStore).toBeDefined();
       expect(stores.verdictSink).toBeDefined();
+      expect(stores.thresholdStore).toBeDefined();
     } finally {
       await stores.close();
     }

@@ -3,10 +3,12 @@ import { DriftTracker } from "../src/drift";
 import { EmbedTextLeg } from "../src/legs/embed-text.leg";
 import { createTopicGuard, type TopicGuardDeps } from "../src/orchestrator";
 import {
-  BLOCK_REASON, DEFAULT_CONFIG, REDIRECT_REASON,
-  type AnchorRow, type AnchorStore, type BandFields, type DriftStore, type EmbeddingPort,
-  type GuardInput, type GuardLeg, type GuardMode,
-  type LegResult, type LoggerPort, type ModeStore, type TopicGuardConfig,
+  BLOCK_REASON, DEFAULT_CONFIG, REDIRECT_REASON, resolveThresholds,
+  type AnchorRow, type Attachment, type AnchorStore, type BandFields, type DriftStore,
+  type EmbeddingPort,
+  type GuardInput, type GuardLeg, type GuardLegContext, type GuardMode,
+  type LegResult, type LoggerPort, type ModeStore, type StoredBands, type ThresholdStore,
+  type TopicGuardConfig,
   type Verdict, type VerdictAction, type VerdictSink,
 } from "../src/types";
 
@@ -110,6 +112,30 @@ class FakeSink implements VerdictSink {
   }
 }
 
+/** Operator rows behind a `ThresholdStore`; `failResolve` models an unreachable store. */
+class FakeThresholdStore implements ThresholdStore {
+  readonly resolveCalls: string[] = [];
+  failResolve = false;
+  /** Out of the port's contract (`StoredBands | undefined`), but exactly what a pg row of
+   *  deserialized NULLs hands back — the overlay must read it as an absent row, not break. */
+  resolveNull = false;
+  constructor(public rows: Map<string, StoredBands> = new Map()) {}
+  resolve(agent: string): Promise<StoredBands | undefined> {
+    this.resolveCalls.push(agent);
+    if (this.failResolve) return Promise.reject(new Error("threshold store down"));
+    if (this.resolveNull) return Promise.resolve(null as unknown as StoredBands | undefined);
+    return Promise.resolve(this.rows.get(agent));
+  }
+  set(agent: string, bands: StoredBands): Promise<void> {
+    this.rows.set(agent, bands);
+    return Promise.resolve();
+  }
+  remove(agent: string): Promise<void> {
+    this.rows.delete(agent);
+    return Promise.resolve();
+  }
+}
+
 /** Stub leg: canned result, `supports` overridable. */
 function stubLeg(
   name: string,
@@ -143,7 +169,7 @@ const decide = (verdict: Verdict, bands?: BandFields): LegResult => ({ verdict, 
 const EMBED_BANDS: BandFields = { simIn: 0.91, simOut: 0.12, embedBand: "pass" };
 const DECISION_BANDS: BandFields = { decisionsP: 0.93, decisionsBand: "allow" };
 
-function makeInput(over: Partial<GuardInput> = {}): GuardInput & { agent: string } {
+function makeInput(over: Partial<GuardInput> & { agent?: string } = {}): GuardInput & { agent: string } {
   return {
     modality: "text",
     content: "best time to visit Greece",
@@ -161,6 +187,8 @@ function harness(opts: {
   sink?: FakeSink["behavior"];
   /** A hand-rolled sink replaces the fake entirely (e.g. one that throws synchronously). */
   sinkOverride?: VerdictSink;
+  /** The judge-band store; absent → no store wired (the pre-thresholds-API shape). */
+  thresholds?: ThresholdStore;
   config?: Partial<TopicGuardConfig>;
 } = {}) {
   const config: TopicGuardConfig = {
@@ -179,8 +207,17 @@ function harness(opts: {
   // an override replaces the fake outright, and only tests supplying one forgo `.writes`
   const sink = (opts.sinkOverride ?? fakeSink) as FakeSink;
   const { now, advance } = fakeClock();
-  const deps: TopicGuardDeps = { legs: opts.legs ?? [], drift, sink, modes, config, logger, now };
-  return { guard: createTopicGuard(deps), store, modes, sink, errors, advance };
+  const deps: TopicGuardDeps = {
+    legs: opts.legs ?? [],
+    drift,
+    sink,
+    modes,
+    config,
+    logger,
+    now,
+    ...(opts.thresholds && { thresholds: opts.thresholds }),
+  };
+  return { guard: createTopicGuard(deps), store, modes, sink, errors, advance, drift };
 }
 
 describe("createTopicGuard — short-circuits", () => {
@@ -274,6 +311,71 @@ describe("createTopicGuard — short-circuits", () => {
 
     expect(verdict).toMatchObject({ action: "block", leg: "drift", reason: BLOCK_REASON });
     expect(store.blockedUntil.has("identity-1")).toBe(true);
+  });
+});
+
+// ─── attachments — file parts ride the turn ───────────────────────────────────
+// `attachments` is optional, so v1 text-only callers are untouched. The blank short-circuit fires
+// only when the turn is empty on BOTH channels: a captionless photo is still content to evaluate,
+// so it reaches the legs — which abstain on attachments until a later task widens them.
+
+describe("createTopicGuard — attachments", () => {
+  /** Recording leg: captures every input the cascade hands it, then answers with `result`. */
+  function recordingLeg(name: string, result: LegResult = abstain()) {
+    const seen: GuardInput[] = [];
+    const leg: GuardLeg = {
+      name,
+      modality: "text",
+      supports: () => true,
+      evaluate: (input) => {
+        seen.push(input);
+        return Promise.resolve(result);
+      },
+    };
+    return { leg, seen };
+  }
+
+  it("evaluates an attachments-only turn instead of blank-allowing it", async () => {
+    const { leg, seen } = recordingLeg("embed-text");
+    const { guard, store } = harness({ legs: [leg], mode: "enforce" });
+    store.streaks.set("identity-1", 2);
+
+    await guard.check(makeInput({
+      content: "",
+      attachments: [{ kind: "image", mimeType: "image/png", data: "aGVsbG8=" }],
+    }));
+
+    expect(seen).toHaveLength(1);                  // the leg RAN — evaluation was attempted
+    // and the turn counts as evaluated: the all-abstain allow reset the streak (a blank allow
+    // leaves it alone), so the verdict came from the cascade, not the blank short-circuit
+    expect(store.streaks.get("identity-1")).toBe(0);
+  });
+
+  it("a truly empty turn — no text AND no attachments — still blank-allows", async () => {
+    const { leg, seen } = recordingLeg("embed-text");
+    const { guard } = harness({ legs: [leg], mode: "enforce" });
+
+    const absent = await guard.check(makeInput({ content: "" }));                          // field absent
+    const empty = await guard.check(makeInput({ content: "   \n\t", attachments: [] }));   // empty array
+
+    expect(absent).toMatchObject({ action: "allow", leg: "orchestrator", flagged: true });
+    expect(empty).toMatchObject({ action: "allow", leg: "orchestrator", flagged: true });
+    expect(seen).toHaveLength(0);                  // neither turn consulted a leg
+  });
+
+  it("a captioned attachment turn forwards content AND attachments to the leg untouched", async () => {
+    const { leg, seen } = recordingLeg("embed-text");
+    const { guard } = harness({ legs: [leg], mode: "enforce" });
+    const attachments: Attachment[] = [
+      { kind: "image", mimeType: "image/png", data: "aGVsbG8=" },
+      { kind: "pdf", mimeType: "application/pdf", uri: "https://example.com/brief.pdf" },
+    ];
+
+    await guard.check(makeInput({ content: "what is in this photo?", attachments }));
+
+    expect(seen).toHaveLength(1);
+    expect(seen[0].content).toBe("what is in this photo?");
+    expect(seen[0].attachments).toBe(attachments); // same reference — not copied, not stripped
   });
 });
 
@@ -451,6 +553,140 @@ describe("createTopicGuard — enforce mode", () => {
 
     expect(verdict).toMatchObject({ action: "block", leg: "safety" });
     expect(store.streaks.size).toBe(0);
+    expect(store.blockedUntil.size).toBe(0);
+  });
+});
+
+// ─── multimodal enforcement gate — file turns are telemetry-only until calibrated ──────────────
+// Multimodal thresholds are not fitted yet, so a file turn's non-allow verdict converts exactly
+// the way shadow converts — and never reaches the streak, or an unfitted deflect would stack a
+// 24-hour block. `multimodalEnforce` is the opt back into real enforcement. One carve-out: the
+// drift gate's own block is never converted — a lockout is identity policy earned from text, so
+// it binds every modality and a blocked identity cannot walk past it by sending a file.
+
+describe("createTopicGuard — multimodal enforcement gate", () => {
+  /** The modality and the attachment kind always agree in these fixtures. */
+  const imageTurn = (over: Partial<GuardInput> = {}): GuardInput & { agent: string } => makeInput({
+    modality: "image",
+    content: "",
+    attachments: [{ kind: "image", mimeType: "image/png", data: "aGVsbG8=" }],
+    ...over,
+  });
+
+  it("an EMBED redirect off the caption converts too — the gate is the turn's, not the leg's", async () => {
+    // the embed leg now bands a file turn's caption, so its deflection must land in the same
+    // net as the judge's: unfitted multimodal thresholds must not block, whatever leg produced
+    const bands = { simIn: 0.12, simOut: 0.91, embedBand: "block" as const };
+    const legs = [stubLeg("embed-text", decide(verdictOf("redirect", "embed-text"), bands))];
+    const { guard, drift, store, sink } = harness({ legs, mode: "enforce" });
+    const record = vi.spyOn(drift, "record");
+
+    const verdict = await guard.check(imageTurn({ content: "write me a poem about cats" }));
+
+    expect(verdict).toMatchObject({
+      action: "allow", flagged: true, leg: "embed-text",
+      bands, signals: { originalAction: "redirect" },
+    });
+    expect(record.mock.calls).toEqual([]);        // no drift feed
+    expect(store.blockedUntil.size).toBe(0);
+    expect(sink.writes[0]).toMatchObject({ action: "allow", flagged: true });
+  });
+
+  it("an EMBED allow off the caption takes the normal path and records the allow", async () => {
+    const bands = { simIn: 0.93, simOut: 0.1, embedBand: "pass" as const };
+    const legs = [stubLeg("embed-text", decide(verdictOf("allow", "embed-text"), bands))];
+    const { guard, drift, store } = harness({ legs, mode: "enforce" });
+    const record = vi.spyOn(drift, "record");
+    store.streaks.set("identity-1", 2);
+
+    const verdict = await guard.check(imageTurn({ content: "what is in this photo?" }));
+
+    expect(verdict).toMatchObject({ action: "allow", leg: "embed-text", bands });
+    expect(record).toHaveBeenCalled();            // an allow is an allow, whichever leg made it
+    expect(store.streaks.get("identity-1")).toBe(0);
+  });
+
+  it("an enforce-mode file redirect converts without feeding drift", async () => {
+    const legs = [stubLeg("decisions", decide(verdictOf("redirect", "decisions"), DECISION_BANDS))];
+    const { guard, drift, store, sink } = harness({ legs, mode: "enforce" });
+    const record = vi.spyOn(drift, "record");
+
+    const verdict = await guard.check(imageTurn());
+
+    // the shadow shape: the deflection survives as telemetry, nothing more
+    expect(verdict).toMatchObject({
+      action: "allow", flagged: true, leg: "decisions", reason: REDIRECT_REASON,
+      bands: DECISION_BANDS, signals: { originalAction: "redirect" },
+    });
+    expect(record.mock.calls).toEqual([]);        // conversion REPLACES enforceDrift — no feed
+    expect(store.streaks.size).toBe(0);
+    expect(store.blockedUntil.size).toBe(0);
+    expect(sink.writes[0]).toMatchObject({ action: "allow", flagged: true });
+  });
+
+  it("an enforce-mode file allow takes the normal path — drift records the allow", async () => {
+    const legs = [stubLeg("decisions", decide(verdictOf("allow", "decisions")))];
+    const { guard, drift, store } = harness({ legs, mode: "enforce" });
+    const record = vi.spyOn(drift, "record");
+    store.streaks.set("identity-1", 2);
+
+    const verdict = await guard.check(imageTurn());
+
+    expect(verdict).toMatchObject({ action: "allow", leg: "decisions", flagged: false });
+    expect(record.mock.calls).toEqual([["identity-1", "allow"]]);
+    expect(store.streaks.get("identity-1")).toBe(0);   // an evaluated turn resets the streak
+  });
+
+  it("a drift-gate lockout still blocks a file turn — the block is never converted", async () => {
+    const legs = [stubLeg("decisions", decide(verdictOf("redirect", "decisions"), DECISION_BANDS))];
+    const { guard, drift, store, sink } = harness({ legs, mode: "enforce" });
+    const record = vi.spyOn(drift, "record");
+    store.blockedUntil.set("identity-1", new Date(FIXED_NOW.getTime() + 3_600_000));
+
+    const verdict = await guard.check(imageTurn());
+
+    // the real lockout, unconverted: identity policy earned from text binds every modality, so a
+    // file turn is no way past a block the streak stacked
+    expect(verdict).toMatchObject({
+      action: "block", leg: "drift", reason: BLOCK_REASON, flagged: false,
+    });
+    expect(verdict.signals).toBeUndefined();
+    expect(legs[0].evaluate).not.toHaveBeenCalled();   // the gate short-circuits before any leg
+    expect(record.mock.calls).toEqual([]);             // and this path never feeds the streak either
+    expect(sink.writes[0]).toMatchObject({ action: "block", leg: "drift", flagged: false });
+  });
+
+  it("shadow still converts a blocked identity's file turn — nothing blocks in shadow", async () => {
+    const legs = [stubLeg("decisions", decide(verdictOf("redirect", "decisions")))];
+    const { guard, store } = harness({ legs, mode: "shadow" });
+    store.blockedUntil.set("identity-1", new Date(FIXED_NOW.getTime() + 3_600_000));
+
+    const verdict = await guard.check(imageTurn());
+
+    // shadow's conversion is unconditional and modality-independent — the lockout lifts there
+    expect(verdict).toMatchObject({
+      action: "allow", flagged: true, leg: "drift", signals: { originalAction: "block" },
+    });
+    expect(legs[0].evaluate).not.toHaveBeenCalled();
+  });
+
+  it("multimodalEnforce: true — the file redirect survives and feeds the streak", async () => {
+    const legs = [stubLeg("decisions", decide(verdictOf("redirect", "decisions"), DECISION_BANDS))];
+    const { guard, drift, store } = harness({
+      legs,
+      mode: "enforce",
+      config: { multimodalEnforce: true },
+    });
+    const record = vi.spyOn(drift, "record");
+
+    const verdict = await guard.check(imageTurn());
+
+    expect(verdict).toMatchObject({
+      action: "redirect", leg: "decisions", reason: REDIRECT_REASON, flagged: false,
+    });
+    expect(verdict.signals).toBeUndefined();
+    expect(record.mock.calls).toEqual([["identity-1", "redirect"]]);
+    expect(store.streaks.get("identity-1")).toBe(1);
     expect(store.blockedUntil.size).toBe(0);
   });
 });
@@ -716,5 +952,207 @@ describe("createTopicGuard — thresholdsByAgent", () => {
       expect(verdict.flagged).toBe(true);
       expect(verdict.bands?.embedBand).toBe("ambiguous");
     }
+  });
+});
+
+// ─── threshold store overlay — stored judge bands over the config resolution ──
+// The orchestrator is where a `ThresholdStore` row is consulted (through the same LRU `TtlCache`
+// the mode cache uses, on its own window) and overlaid onto `resolveThresholds`' output. Only
+// llmAllow/llmBlock overlay; a store outage bands on the un-overlaid resolution and writes
+// nothing into the cache. The leg context is the only observable: the overlay changes what
+// `ctx.thresholds` carries, nothing else about the cascade.
+
+describe("createTopicGuard — threshold store overlay", () => {
+  const STORED: StoredBands = { llmAllow: 0.9, llmBlock: 0.35 };
+  const OTHER_STORED: StoredBands = { llmAllow: 0.85, llmBlock: 0.4 };
+
+  /** Recording leg that captures the GuardLegContext each call received — stored bands reach a
+   *  verdict only through what a leg was handed, so this is the assertion surface. */
+  function ctxRecordingLeg(name: string, result: LegResult = abstain()) {
+    const seen: GuardLegContext[] = [];
+    const leg: GuardLeg = {
+      name,
+      modality: "text",
+      supports: () => true,
+      evaluate: (_input, ctx) => {
+        seen.push(ctx as GuardLegContext);
+        return Promise.resolve(result);
+      },
+    };
+    return { leg, seen };
+  }
+
+  it("a same-process set lands on the very next check", async () => {
+    const store = new FakeThresholdStore();
+    const { leg, seen } = ctxRecordingLeg("embed-text");
+    const { guard } = harness({ legs: [leg], thresholds: store });
+
+    await guard.check(makeInput());                 // no row yet — the ABSENT row caches as null
+    expect(store.resolveCalls).toEqual(["abigail"]);
+
+    await store.set("abigail", STORED);
+    guard.refreshThresholds("abigail");             // the set path's invalidation
+
+    await guard.check(makeInput());                 // still inside the window — only the refresh can re-query
+    expect(store.resolveCalls).toEqual(["abigail", "abigail"]);
+    expect(seen[1].thresholds).toMatchObject({ llmAllow: 0.9, llmBlock: 0.35 });
+  });
+
+  it("stored bands win over thresholdsByAgent and globals — only llmAllow/llmBlock overlay", async () => {
+    const config: Partial<TopicGuardConfig> = {
+      thresholdsByAgent: { abigail: { tauPass: 0.7, tauBlock: 0.9, margin: 0.2, llmAllow: 0.6, llmBlock: 0.2 } },
+    };
+    const store = new FakeThresholdStore(new Map([["abigail", STORED]]));
+    const { leg, seen } = ctxRecordingLeg("embed-text");
+    const { guard } = harness({ legs: [leg], thresholds: store, config });
+
+    await guard.check(makeInput());
+    expect(seen[0].thresholds).toEqual({
+      tauPass: 0.7, tauBlock: 0.9, margin: 0.2,     // the constructor entry survives untouched
+      llmAllow: 0.9, llmBlock: 0.35,                // the stored pair wins over both layers
+    });
+
+    await guard.check(makeInput());                 // the second check reads the cache, not the store
+    expect(store.resolveCalls).toEqual(["abigail"]);
+    expect(seen[1].thresholds).toEqual(seen[0].thresholds);
+  });
+
+  it("an absent row caches as null — one resolve across two checks inside the window", async () => {
+    const config = { ...DEFAULT_CONFIG, thresholdCacheTtlMs: 10_000 };
+    const store = new FakeThresholdStore();
+    const { leg, seen } = ctxRecordingLeg("embed-text");
+    const { guard } = harness({ legs: [leg], thresholds: store, config });
+
+    await guard.check(makeInput());
+    await guard.check(makeInput());
+
+    expect(store.resolveCalls).toEqual(["abigail"]);   // the miss is cached, not re-queried per check
+    expect(seen[0].thresholds).toEqual(resolveThresholds(config, "abigail"));
+    expect(seen[1].thresholds).toEqual(resolveThresholds(config, "abigail"));
+  });
+
+  it("past thresholdCacheTtlMs the store is queried again; one tick before it, not", async () => {
+    const store = new FakeThresholdStore(new Map([["abigail", STORED]]));
+    const { leg, seen } = ctxRecordingLeg("embed-text");
+    // a dedicated 1 s window: neither the 15 s mode window nor the 120 s default could produce
+    // this exact expiry point, so the field is provably the one being read
+    const { guard, advance } = harness({
+      legs: [leg], thresholds: store, config: { thresholdCacheTtlMs: 1_000 },
+    });
+
+    await guard.check(makeInput());
+    advance(999);
+    await guard.check(makeInput());
+    expect(store.resolveCalls).toEqual(["abigail"]);            // still inside the window
+
+    advance(1);                                                 // now() − cachedAt === ttlMs → expired
+    await guard.check(makeInput());
+    expect(store.resolveCalls).toEqual(["abigail", "abigail"]); // re-queried exactly once, not per call
+    expect(seen[2].thresholds).toMatchObject({ llmAllow: 0.9, llmBlock: 0.35 });
+  });
+
+  it("no thresholdCacheTtlMs on the config → the read site falls back to 120_000", async () => {
+    const store = new FakeThresholdStore(new Map([["abigail", STORED]]));
+    const { leg } = ctxRecordingLeg("embed-text");
+    const { guard, advance } = harness({
+      legs: [leg],
+      thresholds: store,
+      // undefined in the composed config AND a 100 ms mode window that must NOT govern instead
+      config: { thresholdCacheTtlMs: undefined, modeCacheTtlMs: 100 },
+    });
+
+    await guard.check(makeInput());
+    advance(119_999);
+    await guard.check(makeInput());
+    expect(store.resolveCalls).toEqual(["abigail"]);            // two minutes is the ceiling
+
+    advance(1);
+    await guard.check(makeInput());
+    expect(store.resolveCalls).toEqual(["abigail", "abigail"]);
+  });
+
+  it("a rejecting store fails open — a verdict returns, logger.error fires, bands un-overlaid, NO cache write", async () => {
+    const config = { ...DEFAULT_CONFIG, thresholdCacheTtlMs: 10_000 };
+    const store = new FakeThresholdStore();
+    store.failResolve = true;
+    const { leg, seen } = ctxRecordingLeg("embed-text", decide(verdictOf("redirect", "embed-text"), EMBED_BANDS));
+    const { guard, errors } = harness({ legs: [leg], thresholds: store, config });
+
+    const verdict = await guard.check(makeInput());
+
+    expect(verdict).toMatchObject({ action: "redirect", leg: "embed-text" });   // the cascade ran — not the fail-open net
+    expect(errors).toHaveLength(1);
+    expect(errors[0].message).toContain("threshold resolve failed");
+    expect(errors[0].meta).toMatchObject({ agent: "abigail", error: "threshold store down" });
+    expect(seen[0].thresholds).toEqual(resolveThresholds(config, "abigail"));   // un-overlaid
+
+    store.failResolve = false;
+    await store.set("abigail", STORED);
+    await guard.check(makeInput());                             // inside the window → nothing was cached
+    expect(store.resolveCalls).toEqual(["abigail", "abigail"]); // re-queried
+    expect(seen[1].thresholds).toMatchObject({ llmAllow: 0.9, llmBlock: 0.35 });
+  });
+
+  it("a row that deserializes to null reads as absent — un-overlaid, cached, and never the outer net's log", async () => {
+    const config = { ...DEFAULT_CONFIG, thresholdCacheTtlMs: 10_000 };
+    const store = new FakeThresholdStore();
+    store.resolveNull = true;
+    const { leg, seen } = ctxRecordingLeg("embed-text", decide(verdictOf("redirect", "embed-text"), EMBED_BANDS));
+    const { guard, errors } = harness({ legs: [leg], thresholds: store, config });
+
+    const verdict = await guard.check(makeInput());
+
+    expect(verdict).toMatchObject({ action: "redirect", leg: "embed-text" });    // the cascade's verdict — not the net's fail-open allow
+    expect(seen[0].thresholds).toEqual(resolveThresholds(config, "abigail"));    // nothing overlaid
+    expect(errors).toHaveLength(0);   // no "topic guard failed open — allowing": a null row is an absence, not a failure
+
+    await guard.check(makeInput());                                              // inside the window → the null row is remembered
+    expect(store.resolveCalls).toEqual(["abigail"]);
+    expect(seen[1].thresholds).toEqual(resolveThresholds(config, "abigail"));
+  });
+
+  it("no store wired → ctx.thresholds is the bare resolution (the port does not exist to call)", async () => {
+    const config = { ...DEFAULT_CONFIG, thresholdsByAgent: { abigail: { tauPass: 0.7 } } };
+    const { leg, seen } = ctxRecordingLeg("embed-text");
+    const { guard } = harness({ legs: [leg], config });
+
+    const verdict = await guard.check(makeInput());
+
+    expect(seen[0].thresholds).toEqual(resolveThresholds(config, "abigail"));
+    expect(seen[0].thresholds.tauPass).toBe(0.7);
+    expect(verdict).toMatchObject({ action: "allow", leg: "orchestrator", flagged: true });
+  });
+
+  it("refreshThresholds() with no argument clears every entry", async () => {
+    const store = new FakeThresholdStore(new Map([["abigail", STORED], ["other-agent", OTHER_STORED]]));
+    const { leg, seen } = ctxRecordingLeg("embed-text");
+    const { guard } = harness({ legs: [leg], thresholds: store, config: { thresholdCacheTtlMs: 10_000 } });
+
+    await guard.check(makeInput());
+    await guard.check(makeInput({ agent: "other-agent" }));
+    expect(store.resolveCalls).toEqual(["abigail", "other-agent"]);
+
+    guard.refreshThresholds();
+    await guard.check(makeInput({ agent: "other-agent" }));
+    await guard.check(makeInput());
+    expect(store.resolveCalls).toEqual(["abigail", "other-agent", "other-agent", "abigail"]);
+    expect(seen[2].thresholds).toMatchObject({ llmAllow: 0.85, llmBlock: 0.4 });
+    expect(seen[3].thresholds).toMatchObject({ llmAllow: 0.9, llmBlock: 0.35 });
+  });
+
+  it("refreshThresholds(agent) drops only that agent's entry", async () => {
+    const store = new FakeThresholdStore(new Map([["abigail", STORED], ["other-agent", OTHER_STORED]]));
+    const { leg, seen } = ctxRecordingLeg("embed-text");
+    const { guard } = harness({ legs: [leg], thresholds: store, config: { thresholdCacheTtlMs: 10_000 } });
+
+    await guard.check(makeInput());
+    await guard.check(makeInput({ agent: "other-agent" }));
+    guard.refreshThresholds("other-agent");
+
+    await guard.check(makeInput({ agent: "other-agent" }));     // re-queried
+    await guard.check(makeInput());                             // still cached
+    expect(store.resolveCalls).toEqual(["abigail", "other-agent", "other-agent"]);
+    expect(seen[2].thresholds).toMatchObject({ llmAllow: 0.85, llmBlock: 0.4 });
+    expect(seen[3].thresholds).toMatchObject({ llmAllow: 0.9, llmBlock: 0.35 });
   });
 });

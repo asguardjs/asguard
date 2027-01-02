@@ -362,6 +362,120 @@ export function defineStoreContract(name: string, make: () => Promise<StoresBund
       });
     });
 
+    // `failModeStore` is optional on `StoresBundle` for the same reason thresholdStore is, so
+    // the `!` is load-bearing the same way: an arm that ships without one fails HERE, loudly,
+    // instead of silently leaving every outage to fail open.
+    describe("failModeStore", () => {
+      it("an unknown agent resolves to open — fail-open is the default, never a stored row", async () => {
+        expect(await stores.failModeStore!.resolve("contract/agent/unknown")).toBe("open");
+      });
+
+      it("set then resolve roundtrips, and never leaks to another agent", async () => {
+        await stores.failModeStore!.set("contract/agent/strict", "closed");
+        expect(await stores.failModeStore!.resolve("contract/agent/strict")).toBe("closed");
+        expect(await stores.failModeStore!.resolve("contract/agent/untouched")).toBe("open");
+      });
+
+      it("flip it back and the row says open — a closed switch is not a one-way door", async () => {
+        await stores.failModeStore!.set("contract/agent/strict", "open");
+        expect(await stores.failModeStore!.resolve("contract/agent/strict")).toBe("open");
+      });
+
+      it("peek returns the stored row, with a Date where the arm tracks one", async () => {
+        await stores.failModeStore!.set("contract/agent/peeked", "closed");
+        const peeked = await stores.failModeStore!.peek!("contract/agent/peeked");
+        expect(peeked?.mode).toBe("closed");
+        // updatedAt is arm-dependent (absent on memory); present, it must be a Date, not a string.
+        if (peeked?.updatedAt !== undefined) expect(peeked.updatedAt).toBeInstanceOf(Date);
+      });
+
+      it("peek is undefined for an unknown agent — the raw read, not the default fallback", async () => {
+        const agent = "contract/agent/never-peeked";
+        expect(await stores.failModeStore!.resolve(agent)).toBe("open");
+        expect(await stores.failModeStore!.peek!(agent)).toBeUndefined();
+      });
+    });
+
+    // `thresholdStore` is optional on `StoresBundle`, so the `!` is load-bearing: an arm that
+    // ships without one fails HERE, loudly, instead of silently leaving the bands to the
+    // config globals. Cases compare with `toBeCloseTo` because pg's `real` column rounds —
+    // memory returns the exact number it was handed.
+    describe("thresholdStore", () => {
+      it("resolve is undefined for an agent with no row — the config globals band the check", async () => {
+        expect(await stores.thresholdStore!.resolve("contract/thresholds/unknown")).toBeUndefined();
+      });
+
+      it("set then resolve roundtrips, and never leaks to another agent", async () => {
+        await stores.thresholdStore!.set("contract/thresholds/pinned", {
+          llmAllow: 0.85,
+          llmBlock: 0.3,
+        });
+        const resolved = await stores.thresholdStore!.resolve("contract/thresholds/pinned");
+        expect(resolved?.llmAllow).toBeCloseTo(0.85, 5);
+        expect(resolved?.llmBlock).toBeCloseTo(0.3, 5);
+        // the neighbor was never written: its resolve is still the no-row answer
+        expect(await stores.thresholdStore!.resolve("contract/thresholds/neighbor")).toBeUndefined();
+      });
+
+      // `peek` is the operator surface: the raw row and its last write, which `resolve`
+      // (the read path the orchestrator uses) cannot answer. Optional on the port like
+      // `ModeStore.peek`; required here.
+      it("peek returns the stored row with updatedAt, and undefined for an unknown agent", async () => {
+        await stores.thresholdStore!.set("contract/thresholds/peeked", {
+          llmAllow: 0.75,
+          llmBlock: 0.25,
+        });
+        const peeked = await stores.thresholdStore!.peek!("contract/thresholds/peeked");
+        expect(peeked?.llmAllow).toBeCloseTo(0.75, 5);
+        expect(peeked?.llmBlock).toBeCloseTo(0.25, 5);
+        // every arm that returns a row returns a timestamp with it — memory mints one per
+        // read, pg persists one — and it must be a Date, not a string.
+        expect(peeked?.updatedAt).toBeInstanceOf(Date);
+        expect(await stores.thresholdStore!.peek!("contract/thresholds/never-peeked")).toBeUndefined();
+      });
+
+      // `remove` is the operator clearing an override — the ROW goes, so the agent falls back
+      // to the globals, and the key is settable again afterwards (a delete, not a tombstone).
+      it("remove drops the row — resolve reads undefined again, then a re-set lands", async () => {
+        const agent = "contract/thresholds/removed";
+        await stores.thresholdStore!.set(agent, { llmAllow: 0.6, llmBlock: 0.2 });
+        expect(await stores.thresholdStore!.resolve(agent)).toBeDefined();
+
+        await stores.thresholdStore!.remove(agent);
+
+        expect(await stores.thresholdStore!.resolve(agent)).toBeUndefined();
+        expect(await stores.thresholdStore!.peek!(agent)).toBeUndefined();
+        await stores.thresholdStore!.set(agent, { llmAllow: 0.7, llmBlock: 0.4 });
+        expect((await stores.thresholdStore!.resolve(agent))?.llmAllow).toBeCloseTo(0.7, 5);
+      });
+
+      it("remove of an unknown agent resolves — nothing to delete is not an error", async () => {
+        await expect(
+          stores.thresholdStore!.remove("contract/thresholds/never-set"),
+        ).resolves.toBeUndefined();
+      });
+
+      // `list` is the registry-blind listing: EVERY row, an agent no registry contains included.
+      // This is what keeps an override whose agent left the registry discoverable — the one
+      // thing a registry-driven enumeration structurally cannot do. Optional on the port like
+      // `peek`; required here.
+      it("list returns every row with its agent, orphans included", async () => {
+        const rows = await stores.thresholdStore!.list!();
+        // one bundle serves the whole block, so earlier cases' rows may be here: this case
+        // pins its OWN row — agent, bands, timestamp — not the table's full contents
+        await stores.thresholdStore!.set("contract/thresholds/listed", { llmAllow: 0.8, llmBlock: 0.3 });
+        await stores.thresholdStore!.set("contract/thresholds/orphan", { llmAllow: 0.9, llmBlock: 0.2 });
+        const after = await stores.thresholdStore!.list!();
+        expect(after.length).toBe(rows.length + 2);
+        const listed = after.find((row) => row.agent === "contract/thresholds/listed");
+        expect(listed?.llmAllow).toBeCloseTo(0.8, 5);
+        expect(listed?.llmBlock).toBeCloseTo(0.3, 5);
+        expect(listed?.updatedAt).toBeInstanceOf(Date);
+        // the orphan is in the listing: no registry anywhere contains it
+        expect(after.some((row) => row.agent === "contract/thresholds/orphan")).toBe(true);
+      });
+    });
+
     describe("driftStore", () => {
       it("getStreak is 0 for an identity with no history", async () => {
         expect(await stores.driftStore.getStreak("contract/drift/streak-default")).toBe(0);

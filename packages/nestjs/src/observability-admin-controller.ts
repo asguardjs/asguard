@@ -101,8 +101,10 @@ export class ObservabilityAdminController {
       allowed: stats.allowed,
       deflected: stats.deflected,
       ambiguous: stats.ambiguous,
-      // ledgerStats's own freshly built object — its keys are exactly the set this reply carries
+      // ledgerStats's own freshly built objects — their keys are exactly the sets this reply carries
       byLeg: stats.byLeg,
+      failedOpen: stats.failedOpen,
+      byModality: stats.byModality,
     };
     return summary;
   }

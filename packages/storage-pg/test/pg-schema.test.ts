@@ -1,21 +1,35 @@
-// Schema-qualified storage: asguard's four tables live under a dedicated schema ("asguard" by
+// Schema-qualified storage: asguard's six tables live under a dedicated schema ("asguard" by
 // default), never in `public`. Gated cases provision into a THROWAWAY database (the "public
 // has none" assertion needs a clean slate); name-guard cases run un-gated on a poisoned pool.
 import { describe, expect, it } from "vitest";
 import { Pool } from "pg";
 import { createPgStores } from "../src/create-pg-stores";
-import { createSchemaDdl, provisionStores, provisionVerdicts, VECTOR_EXTENSION_DDL } from "../src/schema";
+import {
+  createSchemaDdl,
+  provisionStores,
+  provisionVerdicts,
+  thresholdsDdl,
+  VECTOR_EXTENSION_DDL,
+  verdictsV2BandColumnDdl,
+  verdictsV2PColumnDdl,
+} from "../src/schema";
 import { runRetention } from "../src/retention";
 import { AsguardPgError } from "../src/error";
 import { describePg, withFreshDb } from "./pg-harness";
 
-/** The four tables asguard provisions, sorted — the complete inventory of a full provision. */
+/** The six tables asguard provisions, sorted — the complete inventory of a full provision. */
 const ALL_TABLES = [
   "asguard_agent_modes",
   "asguard_anchors",
   "asguard_drift",
+  "asguard_fail_modes",
+  "asguard_thresholds",
   "asguard_verdicts",
 ];
+
+/** The always-provisioned inventory: everything but the ledger — the bands and the fail-mode
+ *  switch are not telemetry. */
+const ALWAYS_TABLES = ALL_TABLES.filter((name) => name !== "asguard_verdicts");
 
 /** Every asguard table living under `schema` — the schema-scoped inventory read. */
 async function tablesUnder(pool: Pool, schema: string): Promise<string[]> {
@@ -49,7 +63,7 @@ function anchorRow(cluster: string) {
 }
 
 describePg("schema-qualified storage", () => {
-  it("the default schema is asguard — the four tables land there and public keeps none", async () => {
+  it("the default schema is asguard — the six tables land there and public keeps none", async () => {
     await withFreshDb("asguard_schema_default", async (pool) => {
       const status = await provisionStores(pool);
       expect(status).toEqual({ ok: true });
@@ -78,6 +92,7 @@ describePg("schema-qualified storage", () => {
         await stores.anchorStore.upsert(anchorRow("schema/custom/anchors"));
         await stores.modeStore.set("schema/custom/agent", "enforce");
         await stores.driftStore.setStreak("schema/custom/identity", 2);
+        await stores.thresholdStore!.set("schema/custom/agent", { llmAllow: 0.85, llmBlock: 0.3 });
         await stores.verdictSink.write({
           action: "allow",
           confidence: 0.9,
@@ -111,6 +126,13 @@ describePg("schema-qualified storage", () => {
             ["schema/custom/verdict"],
           )).rows[0]?.n,
         ).toBe(1);
+        const bands = await pool.query<{ llm_allow: number; llm_block: number }>(
+          'SELECT llm_allow, llm_block FROM "asguard_test_custom".asguard_thresholds WHERE agent = $1',
+          ["schema/custom/agent"],
+        );
+        expect(bands.rows).toHaveLength(1);
+        expect(bands.rows[0]?.llm_allow).toBeCloseTo(0.85, 5);
+        expect(bands.rows[0]?.llm_block).toBeCloseTo(0.3, 5);
 
         // Retention deletes from the SAME schema the ledger lives in.
         await expect(stores.runRetention({ verdictsDays: 30 })).resolves.toEqual({ deleted: 0 });
@@ -127,9 +149,102 @@ describePg("schema-qualified storage", () => {
       const status = await provisionStores(pool, { schema: SCHEMA, telemetry: false });
       expect(status).toEqual({ ok: true });
 
-      expect(await tablesUnder(pool, SCHEMA)).toEqual(ALL_TABLES.slice(0, 3));
+      expect(await tablesUnder(pool, SCHEMA)).toEqual(ALWAYS_TABLES);
       expect(await verdictsTable(pool, SCHEMA)).toBeNull();
     });
+  });
+});
+
+// The thresholds table (the per-agent judge bands): provisioned BESIDE modes and drift, never
+// gated — a deployment that withholds the telemetry ledger still pins its bands, so the
+// table's only contract is the additive idiom itself. Unlike the verdicts columns below there
+// is no frozen fixture to honor: the table ships whole, so a plain fresh-boot + re-run case
+// carries the idempotence proof.
+
+/** A table's columns under `schema`, in ordinal order — the shape a fresh DDL must produce. */
+async function tableColumns(
+  pool: Pool,
+  schema: string,
+  table: string,
+): Promise<Array<{ name: string; dataType: string; nullable: boolean; deflt: string | null }>> {
+  const result = await pool.query<{
+    column_name: string;
+    data_type: string;
+    is_nullable: string;
+    column_default: string | null;
+  }>(
+    "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns" +
+      " WHERE table_schema = $1 AND table_name = $2 ORDER BY ordinal_position",
+    [schema, table],
+  );
+  return result.rows.map((row) => ({
+    name: row.column_name,
+    dataType: row.data_type,
+    nullable: row.is_nullable === "YES",
+    deflt: row.column_default,
+  }));
+}
+
+/** The indexes on `schema.table`, as `[name, isPrimary]` — the PK-only pin for thresholds. */
+async function indexesOn(
+  pool: Pool,
+  schema: string,
+  table: string,
+): Promise<Array<{ name: string; isPrimary: boolean }>> {
+  const result = await pool.query<{ name: string; is_primary: boolean }>(
+    "SELECT ic.relname AS name, i.indisprimary AS is_primary FROM pg_index i" +
+      " JOIN pg_class ic ON ic.oid = i.indexrelid" +
+      " JOIN pg_class tc ON tc.oid = i.indrelid" +
+      " JOIN pg_namespace n ON n.oid = tc.relnamespace" +
+      " WHERE n.nspname = $1 AND tc.relname = $2 ORDER BY ic.relname",
+    [schema, table],
+  );
+  return result.rows.map((row) => ({ name: row.name, isPrimary: row.is_primary }));
+}
+
+describePg("thresholds table", () => {
+  it("a fresh boot carries the column contract — and running provision twice is a no-op", async () => {
+    await withFreshDb("asguard_thresholds_fresh", async (pool) => {
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+      expect(await provisionStores(pool)).toEqual({ ok: true }); // re-run: no error, no rewrite
+
+      expect(await tablesUnder(pool, "asguard")).toEqual(ALL_TABLES);
+      expect(await tablesUnder(pool, "public")).toEqual([]);
+
+      expect(await tableColumns(pool, "asguard", "asguard_thresholds")).toEqual([
+        { name: "agent", dataType: "text", nullable: false, deflt: null },
+        { name: "llm_allow", dataType: "real", nullable: false, deflt: null },
+        { name: "llm_block", dataType: "real", nullable: false, deflt: null },
+        { name: "updated_at", dataType: "timestamp with time zone", nullable: false, deflt: "now()" },
+      ]);
+    });
+  });
+
+  it("the primary key is the table's ONLY index — one row per agent needs nothing else", async () => {
+    await withFreshDb("asguard_thresholds_idx", async (pool) => {
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+
+      const indexes = await indexesOn(pool, "asguard", "asguard_thresholds");
+      expect(indexes).toHaveLength(1); // no secondary index to provision or name
+      expect(indexes[0]?.isPrimary).toBe(true);
+      expect(indexes[0]?.name).toBe("asguard_thresholds_pkey");
+    });
+  });
+});
+
+// The table's DDL text, un-gated: the additive idiom is the whole contract, so the statement
+// is pinned verbatim — a consumer's migration runs exactly what a boot would.
+
+describe("thresholds DDL text", () => {
+  it("CREATE TABLE IF NOT EXISTS, schema-qualified — custom schemas build, they do not fork", () => {
+    expect(thresholdsDdl("asguard")).toBe(`CREATE TABLE IF NOT EXISTS "asguard".asguard_thresholds (
+  agent text PRIMARY KEY,
+  llm_allow real NOT NULL,
+  llm_block real NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (llm_allow >= 0 AND llm_allow <= 1 AND llm_block >= 0 AND llm_block <= 1 AND llm_allow > llm_block)
+)`);
+    expect(thresholdsDdl("asguard_custom")).toContain('"asguard_custom".asguard_thresholds');
   });
 });
 
@@ -414,6 +529,125 @@ describePg("verdicts session index", () => {
       expect(await provisionStores(pool, { schema: off, telemetry: false })).toEqual({ ok: true });
       expect(await indexKeys(pool, off, "asguard_verdicts_session_ts_idx")).toEqual([]);
     });
+  });
+});
+
+// The verdicts ledger's v2 pair (`v2_p`/`v2_band`, the judge-pair twin): the twin leg bands a
+// raw probability instead of returning a verdict, so the ledger stores the pair beside the v1
+// one for a later calibration fit to read. Same additive contract as `embed_model` — a table
+// boot already created gains both columns by ALTER, its rows standing with NULL (a verdict
+// whose pipeline ran no v2 twin is a row with holes, like any partial verdict).
+
+/**
+ * The verdicts DDL as it ships before the v2 pair, copied verbatim on purpose: this text is
+ * the fixture, pinning the pre-v2 shape exactly as real deployments hold it.
+ */
+const PRE_V2_VERDICTS_DDL = `CREATE TABLE IF NOT EXISTS "asguard".asguard_verdicts (
+  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  ts timestamptz NOT NULL DEFAULT now(),
+  agent text NOT NULL,
+  identity_key text NOT NULL,
+  modality text NOT NULL,
+  action text NOT NULL,
+  leg text NOT NULL,
+  flagged boolean NOT NULL,
+  confidence real,
+  sim_in real,
+  sim_out real,
+  embed_band text,
+  decisions_p real,
+  decisions_band text,
+  latency_ms integer NOT NULL,
+  reason text,
+  original_action text,
+  embedding vector(768),
+  message_id text,
+  lang text,
+  session_id text,
+  embed_model text,
+  created_at timestamptz NOT NULL DEFAULT now()
+)`;
+
+describePg("verdicts v2 pair columns", () => {
+  it("a fresh boot's verdicts table carries v2_p real and v2_band text — nullable, appended last", async () => {
+    await withFreshDb("asguard_v2_pair_fresh", async (pool) => {
+      // Twice, like boot is: the ALTER must be idempotent too.
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+      expect(await provisionStores(pool)).toEqual({ ok: true });
+
+      // An ALTER cannot position a column, so the pair appends behind `created_at` — never
+      // reorders anything a caller's `SELECT *` already counts on.
+      const createdAt = await verdictColumn(pool, "asguard", "created_at");
+      expect(createdAt).toBeDefined();
+
+      const v2p = await verdictColumn(pool, "asguard", "v2_p");
+      expect(v2p?.dataType).toBe("real");
+      expect(v2p?.nullable).toBe(true); // NULL = the verdict ran no v2 twin
+      expect(v2p?.ordinal).toBe((createdAt?.ordinal ?? 0) + 1);
+
+      const v2band = await verdictColumn(pool, "asguard", "v2_band");
+      expect(v2band?.dataType).toBe("text");
+      expect(v2band?.nullable).toBe(true);
+      expect(v2band?.ordinal).toBe((v2p?.ordinal ?? 0) + 1);
+    });
+  });
+
+  it("a pre-v2 table gains both columns at boot — twice, with its legacy row intact and NULL", async () => {
+    await withFreshDb("asguard_v2_pair_legacy", async (pool) => {
+      // The database as it ships before the pair: extension, schema, yesterday's table.
+      await pool.query(VECTOR_EXTENSION_DDL);
+      await pool.query(createSchemaDdl("asguard"));
+      await pool.query(PRE_V2_VERDICTS_DDL);
+      expect(await verdictColumn(pool, "asguard", "v2_p")).toBeUndefined();
+      expect(await verdictColumn(pool, "asguard", "v2_band")).toBeUndefined();
+
+      await insertLegacyVerdict(pool, "legacy/v2/agent");
+
+      // `CREATE TABLE IF NOT EXISTS` cannot widen the table; the additive ALTERs do — twice.
+      expect(await provisionVerdicts(pool)).toEqual({ ok: true });
+      expect(await provisionVerdicts(pool)).toEqual({ ok: true });
+
+      const v2p = await verdictColumn(pool, "asguard", "v2_p");
+      expect(v2p?.dataType).toBe("real");
+      expect(v2p?.nullable).toBe(true);
+      const v2band = await verdictColumn(pool, "asguard", "v2_band");
+      expect(v2band?.dataType).toBe("text");
+      expect(v2band?.nullable).toBe(true);
+
+      // The row written before the pair survived it, both columns NULL — the pre-v2 verdicts
+      // stay in the ledger, they simply name no twin probability for a fit to calibrate on.
+      const row = await pool.query<Record<string, unknown>>(
+        "SELECT agent, identity_key, action, latency_ms, v2_p, v2_band" +
+          ' FROM "asguard".asguard_verdicts WHERE agent = $1',
+        ["legacy/v2/agent"],
+      );
+      expect(row.rows).toHaveLength(1);
+      expect(row.rows[0]).toMatchObject({
+        agent: "legacy/v2/agent",
+        identity_key: "legacy/identity",
+        action: "allow",
+        latency_ms: 7,
+        v2_p: null,
+        v2_band: null,
+      });
+    });
+  });
+});
+
+// The pair's DDL text, un-gated: the additive idiom is the whole contract (a pre-v2 table
+// widens in place, nothing rewritten), so the statements are pinned verbatim.
+
+describe("verdicts v2 pair DDL text", () => {
+  it("the two ALTERs are ADD COLUMN IF NOT EXISTS — real then text, schema-qualified", () => {
+    expect(verdictsV2PColumnDdl("asguard")).toBe(
+      'ALTER TABLE "asguard".asguard_verdicts ADD COLUMN IF NOT EXISTS v2_p real',
+    );
+    expect(verdictsV2BandColumnDdl("asguard")).toBe(
+      'ALTER TABLE "asguard".asguard_verdicts ADD COLUMN IF NOT EXISTS v2_band text',
+    );
+    // A custom schema qualifies ITS table — the functions build, they do not fork.
+    expect(verdictsV2PColumnDdl("asguard_custom")).toContain('"asguard_custom".asguard_verdicts');
+    expect(verdictsV2BandColumnDdl("asguard_custom")).toContain('"asguard_custom".asguard_verdicts');
   });
 });
 

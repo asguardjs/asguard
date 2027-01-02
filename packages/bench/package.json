@@ -18,6 +18,7 @@
     "@asguardjs/asguard-core": "^0.2.0",
     "@asguardjs/asguard-decisions-google": "^0.2.0",
     "@asguardjs/asguard-embeddings-google": "^0.2.0",
+    "@asguardjs/asguard-storage-pg": "^0.2.3",
     "openai": "^6.0.0"
   },
   "devDependencies": {

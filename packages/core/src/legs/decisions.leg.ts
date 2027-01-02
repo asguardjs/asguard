@@ -4,6 +4,7 @@ import {
   type GuardInput, type GuardLeg, type GuardLegContext, type LegResult, type LoggerPort, type Modality,
   type ThresholdOverrides, type TopicGuardConfig, type Verdict, type VerdictAction,
 } from "../types";
+import { retryPolicyOf, retryWithBackoff } from "./retry";
 
 /** The five thresholds a context (or the deps' globals) always carries in full. */
 type ResolvedThresholds = Required<ThresholdOverrides>;
@@ -18,6 +19,8 @@ export interface DecisionsLegDeps {
   decisions: DecisionPort;
   config: TopicGuardConfig;
   logger: LoggerPort;
+  /** Modalities this leg evaluates; default ["text"] — v1 behavior byte-identical. */
+  modalities?: readonly Modality[];
 }
 
 /** Marker for the race loss (timer beat the port) — distinct from a port error in the log. */
@@ -29,6 +32,16 @@ class DecisionTimeoutError extends Error {
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * The Q1 band rule, shared with the judge-pair twin: thresholds on p only. `>=`/`<=` are
+ * inclusive, so a p sitting exactly on a threshold bands with the confident side.
+ */
+export function bandOf(p: number, t: { llmAllow: number; llmBlock: number }): DecisionBand {
+  return p >= t.llmAllow ? "allow"
+    : p <= t.llmBlock ? "redirect"
+    : "abstain";
+}
 
 /**
  * L2b judge leg (design doc §cascade ⑥c): ONE port call per evaluate — the message plus the last
@@ -44,15 +57,23 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  *
  * Escalation is context-dependent, so nothing here is ever cached. Failure modes never take chat
  * down: any error, timeout, or malformed response fails open (ALLOW + flagged + logger.error).
+ *
+ * Modalities are a deps option (default `["text"]`, which is v1 unchanged): `supports()` routes on
+ * the stored list, and every verdict stamps the TURN's modality — never a leg constant.
  */
 export class DecisionsLeg implements GuardLeg {
   readonly name = "decisions";
+  // the GuardLeg interface constant, NOT the route table: routing reads `supports()`, which reads `this.modalities`
   readonly modality: Modality = "text";
+  /** Normalized once — `deps.modalities` or the v1 default — and the only thing routing reads. */
+  private readonly modalities: readonly Modality[];
 
-  constructor(private readonly deps: DecisionsLegDeps) {}
+  constructor(private readonly deps: DecisionsLegDeps) {
+    this.modalities = deps.modalities ?? ["text"];
+  }
 
   supports(input: GuardInput): boolean {
-    return input.modality === this.modality;
+    return this.modalities.includes(input.modality);
   }
 
   async evaluate(input: GuardInput, ctx?: GuardLegContext): Promise<LegResult> {
@@ -68,7 +89,10 @@ export class DecisionsLeg implements GuardLeg {
         throw new Error(`decisions port returned no in-scope answer (${answers.length} answers)`);
       }
       const bands = this.bands(p, thresholds);
-      return { verdict: this.decide(p, answers[1]?.p ?? 0, Date.now() - startedAt, bands, thresholds), bands };
+      return {
+        verdict: this.decide(p, answers[1]?.p ?? 0, Date.now() - startedAt, bands, thresholds, input.modality),
+        bands,
+      };
     } catch (err) {
       return this.failOpen(input, startedAt, err);                 // evaluate() never throws
     }
@@ -76,11 +100,7 @@ export class DecisionsLeg implements GuardLeg {
 
   /** Thresholds on p only — the greeting carve-out changes the action, never the band. */
   private bands(p: number, thresholds: ResolvedThresholds): BandFields {
-    const band: DecisionBand =
-      p >= thresholds.llmAllow ? "allow"
-      : p <= thresholds.llmBlock ? "redirect"
-      : "abstain";
-    return { decisionsP: p, decisionsBand: band };
+    return { decisionsP: p, decisionsBand: bandOf(p, thresholds) };
   }
 
   /** Q1 confident, or a greeting (which outranks a low Q1); confident out-of-scope redirects; else abstain. */
@@ -90,13 +110,14 @@ export class DecisionsLeg implements GuardLeg {
     latencyMs: number,
     bands: BandFields,
     thresholds: ResolvedThresholds,
+    modality: Modality,
   ): Verdict | undefined {
     if (p >= thresholds.llmAllow || greetingP >= GREETING_ALLOW) {
       // confidence reports the in-scope probability so the verdict and bands.decisionsP agree
-      return this.verdict("allow", p, latencyMs, bands, false);
+      return this.verdict("allow", p, latencyMs, bands, false, modality);
     }
     if (p <= thresholds.llmBlock) {
-      return this.verdict("redirect", 1 - p, latencyMs, bands, false, REDIRECT_REASON);
+      return this.verdict("redirect", 1 - p, latencyMs, bands, false, modality, REDIRECT_REASON);
     }
     return undefined;   // middle band — abstain and let the orchestrator decide
   }
@@ -107,10 +128,11 @@ export class DecisionsLeg implements GuardLeg {
     latencyMs: number,
     bands: BandFields,
     flagged: boolean,
+    modality: Modality,
     reason?: string,
   ): Verdict {
     return {
-      action, confidence, leg: this.name, modality: this.modality, latencyMs, flagged, bands,
+      action, confidence, leg: this.name, modality, latencyMs, flagged, bands,
       ...(reason === undefined ? {} : { reason }),
     };
   }
@@ -131,15 +153,43 @@ export class DecisionsLeg implements GuardLeg {
         : maxTurns <= 0 ? []
         : turns.slice(-maxTurns),
     };
-    const call = this.deps.decisions.ask(escalated, this.deps.config.questions);
+    // the budget rides the payload: a file turn's judge round-trip (upload + prefill) is
+    // seconds, so the text budget would fail-open every real multimodal turn
+    const budget = input.attachments?.length
+      ? (this.deps.config.timeoutDecisionsFileMs ?? 10_000)
+      : this.deps.config.timeoutDecisionsMs;
+    return retryWithBackoff(
+      retryPolicyOf(this.deps.config),
+      () => this.askOnce(escalated, budget),
+      sleep,
+      (failure, delayMs) =>
+        this.deps.logger.error("decisions attempt failed — retrying", {
+          leg: this.name,
+          budgetMs: budget,
+          delayMs,
+          error: failure instanceof Error ? failure.message : String(failure),
+        }),
+    );
+  }
+
+  /**
+   * One port attempt, raced against its own budget.
+   *
+   * A FRESH budget per attempt, deliberately. Sharing one deadline would mean a timed-out port
+   * leaves nothing for the retry — a bypass, since an attacker who can make the judge slow would
+   * get a guaranteed fail-open while a fast 429 earned a second chance. Every failure gets the
+   * same one retry; the worst case is twice the budget, and paying it is the point.
+   */
+  private async askOnce(input: GuardInput, budgetMs: number): Promise<DecisionAnswer[]> {
+    const call = this.deps.decisions.ask(input, this.deps.config.questions);
     // explicit union: TS 7 widens the boolean literal away, which breaks the discriminant
     const settled = await Promise.race<
       { timedOut: false; answers: DecisionAnswer[] } | { timedOut: true }
     >([
       call.then((answers) => ({ timedOut: false as const, answers })),
-      sleep(this.deps.config.timeoutDecisionsMs).then(() => ({ timedOut: true as const })),
+      sleep(budgetMs).then(() => ({ timedOut: true as const })),
     ]);
-    if (settled.timedOut) throw new DecisionTimeoutError(this.deps.config.timeoutDecisionsMs);
+    if (settled.timedOut) throw new DecisionTimeoutError(budgetMs);
     return settled.answers;
   }
 
@@ -153,11 +203,15 @@ export class DecisionsLeg implements GuardLeg {
       error: err instanceof Error ? err.message : String(err),
     });
     return {
+      // marked on the RESULT, not the verdict: an allow the leg EARNED and an allow it fell back
+      // to are otherwise identical, and the orchestrator needs the difference to know whether the
+      // agent's fail-mode switch applies
+      failedOpen: true,
       verdict: {
         action: "allow",
         confidence: 0,
         leg: this.name,
-        modality: this.modality,
+        modality: input.modality,
         latencyMs: Date.now() - startedAt,
         flagged: true,
       },

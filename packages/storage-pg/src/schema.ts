@@ -73,6 +73,21 @@ export function modesDdl(schema: string): string {
 )`;
 }
 
+/**
+ * The per-agent fail-mode switch. The CHECK pins the two modes core's FailMode admits, because
+ * the API layers are not the only writers — an external psql or migration write can reach the
+ * table directly, and a value outside the pair would silently become a third behaviour that
+ * neither the guard nor an operator surface has a name for.
+ */
+export function failModesDdl(schema: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${qualified(schema, "asguard_fail_modes")} (
+  agent text PRIMARY KEY,
+  mode text NOT NULL CHECK (mode IN ('open','closed')),
+  updated_at timestamptz,
+  updated_by text
+)`;
+}
+
 /** Per-identity drift streaks and block windows. */
 export function driftDdl(schema: string): string {
   return `CREATE TABLE IF NOT EXISTS ${qualified(schema, "asguard_drift")} (
@@ -80,6 +95,28 @@ export function driftDdl(schema: string): string {
   streak integer NOT NULL DEFAULT 0,
   blocked_until timestamptz,
   updated_at timestamptz NOT NULL DEFAULT now()
+)`;
+}
+
+/**
+ * Per-agent judge-band overrides — the LLM pair the orchestrator lays over the config globals.
+ * `IF NOT EXISTS` is the whole additive contract, and the table needs none of it: it ships
+ * whole from birth, so a deployment that predates this table simply gains it at the next boot
+ * and one that has it keeps it untouched. The PK is the only index — one row per agent, read
+ * by that key alone, nothing to scan or order. NOT the telemetry block: withholding the
+ * ledger does not withhold an operator's bands. The CHECK pins what the API validates — both
+ * bands inside [0, 1] and the allow band strictly above the block band — because the API
+ * layers are not the only writers: an external psql or migration write can reach the table
+ * directly, and the constraint (the same posture as `asguard_agent_modes`' mode CHECK) keeps
+ * the pair it lands ordered and finite.
+ */
+export function thresholdsDdl(schema: string): string {
+  return `CREATE TABLE IF NOT EXISTS ${qualified(schema, "asguard_thresholds")} (
+  agent text PRIMARY KEY,
+  llm_allow real NOT NULL,
+  llm_block real NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (llm_allow >= 0 AND llm_allow <= 1 AND llm_block >= 0 AND llm_block <= 1 AND llm_allow > llm_block)
 )`;
 }
 
@@ -103,6 +140,10 @@ export function verdictsDdl(schema: string): string {
   latency_ms integer NOT NULL,
   reason text,
   original_action text,
+  -- true when the verdict exists only because the guard could not evaluate: a port was down,
+  -- timed out, or answered garbage. Its own column, NOT a reuse of flagged — flagged means
+  -- "allowed despite a signal", which an earned allow can also be. NULL on rows older than it.
+  failed_open boolean,
   embedding vector(768),
   message_id text,
   lang text,
@@ -122,12 +163,37 @@ export function verdictsEmbedModelDdl(schema: string): string {
 }
 
 /**
+ * Same additive contract: the ALTER runs after the CREATE, so a table boot already made gains
+ * `failed_open` with its rows standing. Pre-column rows read NULL rather than false — they are
+ * not "known not to have failed open", they are "from before anyone asked", and the distinction
+ * keeps a historical count from reading as zero.
+ */
+export function verdictsFailedOpenDdl(schema: string): string {
+  return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS failed_open boolean`;
+}
+
+/**
  * Same additive contract as `embed_model`: the ALTER runs after the CREATE, so a table boot
  * already made gains `session_id` with its rows standing — pre-column rows read NULL, the
  * verdicts that predate session attribution.
  */
 export function verdictsSessionIdDdl(schema: string): string {
   return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS session_id text`;
+}
+
+/**
+ * Same additive contract as `session_id`: the judge-pair twin's raw probability — the twin
+ * bands it instead of verdicting on it, so the pair is telemetry only. A verdict whose
+ * pipeline ran no v2 twin has nothing to store; its rows read NULL and a calibration fit
+ * simply skips them.
+ */
+export function verdictsV2PColumnDdl(schema: string): string {
+  return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS v2_p real`;
+}
+
+/** The twin's band, beside `v2_p` — same additive contract, same NULL for a twin-less verdict. */
+export function verdictsV2BandColumnDdl(schema: string): string {
+  return `ALTER TABLE ${qualified(schema, "asguard_verdicts")} ADD COLUMN IF NOT EXISTS v2_band text`;
 }
 
 /** Retention (Task 9) deletes by `ts`, so the column carries an index of its own. */
@@ -151,7 +217,11 @@ export function verdictsSessionTsIndexDdl(schema: string): string {
 export const ANCHORS_DDL = anchorsDdl(DEFAULT_PG_SCHEMA);
 export const ANCHORS_INDEX_DDL = anchorsIndexDdl(DEFAULT_PG_SCHEMA);
 export const MODES_DDL = modesDdl(DEFAULT_PG_SCHEMA);
+
+/** The fail-mode switch's DDL, for a caller that provisions one store at a time. */
+export const FAIL_MODES_DDL = failModesDdl(DEFAULT_PG_SCHEMA);
 export const DRIFT_DDL = driftDdl(DEFAULT_PG_SCHEMA);
+export const THRESHOLDS_DDL = thresholdsDdl(DEFAULT_PG_SCHEMA);
 export const VERDICTS_DDL = verdictsDdl(DEFAULT_PG_SCHEMA);
 export const VERDICTS_TS_INDEX_DDL = verdictsTsIndexDdl(DEFAULT_PG_SCHEMA);
 export const VERDICTS_SESSION_TS_INDEX_DDL = verdictsSessionTsIndexDdl(DEFAULT_PG_SCHEMA);
@@ -163,8 +233,14 @@ function anchorsSteps(schema: string): string[] {
 function modesSteps(schema: string): string[] {
   return [createSchemaDdl(schema), VECTOR_EXTENSION_DDL, modesDdl(schema)];
 }
+function failModesSteps(schema: string): string[] {
+  return [createSchemaDdl(schema), failModesDdl(schema)];
+}
 function driftSteps(schema: string): string[] {
   return [createSchemaDdl(schema), VECTOR_EXTENSION_DDL, driftDdl(schema)];
+}
+function thresholdsSteps(schema: string): string[] {
+  return [createSchemaDdl(schema), VECTOR_EXTENSION_DDL, thresholdsDdl(schema)];
 }
 function verdictsSteps(schema: string): string[] {
   return [
@@ -173,6 +249,9 @@ function verdictsSteps(schema: string): string[] {
     verdictsDdl(schema),
     verdictsEmbedModelDdl(schema),
     verdictsSessionIdDdl(schema),
+    verdictsFailedOpenDdl(schema),
+    verdictsV2PColumnDdl(schema),
+    verdictsV2BandColumnDdl(schema),
     verdictsTsIndexDdl(schema),
     verdictsSessionTsIndexDdl(schema),
   ];
@@ -206,10 +285,22 @@ export function provisionModes(pool: Pool, schema: string = DEFAULT_PG_SCHEMA): 
   return runSteps(pool, modesSteps(schema));
 }
 
+/** Fail-mode switch table — the operator's call on what a model outage costs. */
+export function provisionFailModes(pool: Pool, schema: string = DEFAULT_PG_SCHEMA): Promise<ProvisionResult> {
+  assertSchemaName(schema);
+  return runSteps(pool, failModesSteps(schema));
+}
+
 /** Drift table (extension first, for uniformity with its siblings). */
 export function provisionDrift(pool: Pool, schema: string = DEFAULT_PG_SCHEMA): Promise<ProvisionResult> {
   assertSchemaName(schema);
   return runSteps(pool, driftSteps(schema));
+}
+
+/** Thresholds table (extension first, for uniformity with its siblings). */
+export function provisionThresholds(pool: Pool, schema: string = DEFAULT_PG_SCHEMA): Promise<ProvisionResult> {
+  assertSchemaName(schema);
+  return runSteps(pool, thresholdsSteps(schema));
 }
 
 /** Verdicts table + its ts index — the telemetry block (extension first, `vector` column). */
@@ -226,8 +317,8 @@ export interface ProvisionOpts {
 }
 
 /**
- * Anchors, modes, drift always; the verdicts ledger when telemetry is on (absent means on).
- * Stops at the first failure and returns it; re-running is a no-op.
+ * Anchors, modes, drift, thresholds always; the verdicts ledger when telemetry is on (absent
+ * means on). Stops at the first failure and returns it; re-running is a no-op.
  */
 export async function provisionStores(pool: Pool, opts?: ProvisionOpts): Promise<ProvisionResult> {
   const schema = opts?.schema ?? DEFAULT_PG_SCHEMA;
@@ -237,6 +328,8 @@ export async function provisionStores(pool: Pool, opts?: ProvisionOpts): Promise
     provisionAnchors,
     provisionModes,
     provisionDrift,
+    provisionFailModes,
+    provisionThresholds,
   ];
   if (opts?.telemetry !== false) steps.push(provisionVerdicts);
 

@@ -2,8 +2,9 @@
 /**
  * asguard playground — an interactive workbench for experimenting with the guard.
  *
- *   npx asguard-playground              # live Gemini judge (needs GEMINI_API_KEY)
- *   npx asguard-playground --mock       # toy classifier, no key, no network
+ *   npx asguard-playground              # live Gemini judge (needs GEMINI_API_KEY) — chat AND files judged
+ *   npx asguard-playground --mock       # toy classifier, a twin paired beside it, no key, no network
+ *   npx asguard-playground --judge google-v1   # downgrade to the calibrated v1 line: file turns fall through
  *   npx asguard-playground --anchors ./my-scope.json
  *   npx asguard-playground --pg postgres://…   # state persists in Postgres
  *
@@ -19,6 +20,7 @@ import { readFileSync, writeFileSync, realpathSync } from "node:fs";
 import readline from "node:readline/promises";
 import {
   DEFAULT_CONFIG,
+  type Attachment,
   type DecisionPort,
   type EmbeddingPort,
   type LoggerPort,
@@ -35,7 +37,7 @@ import {
   type PgStores,
 } from "@asguardjs/asguard-storage-pg";
 import { createGeminiEmbedding } from "@asguardjs/asguard-embeddings-google";
-import { createGeminiDecisions } from "@asguardjs/asguard-decisions-google";
+import { createGeminiDecisions, createGeminiDecisionsV2 } from "@asguardjs/asguard-decisions-google";
 import { createAsguardFromPorts } from "./create-asguard.js";
 import type {
   AsguardAnchorGroup,
@@ -49,6 +51,30 @@ import type {
 // tests, the bin entry) keep working unchanged.
 import { envTimeouts, scriptLang } from "./script-langs.js";
 export { envTimeouts, scriptLang } from "./script-langs.js";
+// The @-mention file search's pure core — walker, rank, mention resolution — and, with it,
+// `/file`'s extension map: a mention attaches a file through the same contract, so there is
+// ONE map. Re-exported here so existing `playground` imports (the tests, the bin) keep
+// working unchanged.
+import {
+  SUPPORTED_FILES,
+  fileKindOf,
+  filesForMentions,
+  findMentions,
+  resolveMentions,
+  stripMentions,
+  walkFiles,
+  type FileKind,
+} from "./path-search.js";
+export { FILE_KINDS, SUPPORTED_FILES, fileKindOf } from "./path-search.js";
+// The passive `@`-mention picker — the shell around the pure core above. `main` attaches it to
+// the readline it already built; the search never takes the terminal, so nothing here needs a
+// stream of its own. Re-exported so the tests reach it through `playground`, like every other
+// surface, and `mentionContext` comes along for the same reason.
+import { attachMentionPicker, pickerIo } from "./mention-picker.js";
+import { SGR, paint } from "./style.js";
+import { mentionContext } from "./path-search.js";
+export { attachMentionPicker, mentionContext, pickerIo };
+export { SGR, paint } from "./style.js";
 
 const DEFAULT_SCOPE =
   "A general-purpose AI assistant. In scope: greetings and small talk, questions " +
@@ -77,6 +103,15 @@ const ASSISTANT_MODEL = process.env.ASGUARD_ASSISTANT_MODEL ?? "gemini-2.5-flash
 /** The playground's agent and identity in the ledger — the same values `handleLine` checks with. */
 const PLAYGROUND = "playground";
 
+/**
+ * The two judge lines, in playground terms. `JUDGE_V2` is the line a real session arms by
+ * default (chat and files judged) and the one mock mode composes on its own, so the onboarding
+ * demo judges a `/file` turn with no key; `JUDGE_V1` is the only `--judge` value — the
+ * downgrade, under which a file turn finds no decider and falls through.
+ */
+const JUDGE_V2 = "google-v2";
+const JUDGE_V1 = "google-v1";
+
 const isInTopicToy = (text: string): boolean =>
   /\b(hi|hello|thanks|help|what can you|summar|account|session)\b/i.test(text);
 
@@ -96,18 +131,57 @@ export function mockPorts(): { embedding: EmbeddingPort; decisions: DecisionPort
   return { embedding, decisions };
 }
 
-export function formatVerdict(verdict: Verdict, latencyMs: number): string {
+/**
+ * What each verdict action reads as. Green is a pass, red is a stop, yellow is a deflection —
+ * the three the CLI world already reads without needing a legend. Keyed on the union itself, so
+ * the day core grows a fourth action this fails to compile rather than rendering it uncoloured.
+ */
+const ACTION_SGR: Readonly<Record<Verdict["action"], readonly string[]>> = {
+  allow: [SGR.green],
+  redirect: [SGR.yellow],
+  block: [SGR.red],
+};
+
+export function formatVerdict(
+  verdict: Verdict,
+  latencyMs: number,
+  mode?: "shadow" | "enforce",
+): string {
+  // the rules and the gutter recede, so the values are what the eye lands on
+  const bar = paint("│ ", SGR.dim);
+  const action = paint(verdict.action, ...(ACTION_SGR[verdict.action] ?? []));
+  const flagged = verdict.flagged ? `  ${paint("(flagged)", SGR.magenta)}` : "";
   const lines = [
-    "┌─ verdict " + "─".repeat(42),
-    `│ action     ${verdict.action}${verdict.flagged ? "  (flagged)" : ""}`,
-    `│ leg        ${verdict.leg}`,
-    `│ confidence ${verdict.confidence?.toFixed(2) ?? "n/a"}   latency ${latencyMs}ms`,
+    paint(`┌─ verdict ${"─".repeat(42)}`, SGR.dim),
+    `${bar}action     ${action}${flagged}`,
+    `${bar}leg        ${paint(verdict.leg, SGR.cyan)}`,
+    `${bar}confidence ${verdict.confidence?.toFixed(2) ?? "n/a"}   latency ${latencyMs}ms`,
   ];
-  if (verdict.bands?.embedBand) lines.push(`│ embed band ${verdict.bands.embedBand}  (simIn ${verdict.bands.simIn?.toFixed(2)}, simOut ${verdict.bands.simOut?.toFixed(2)})`);
-  if (verdict.bands?.decisionsP !== undefined) lines.push(`│ judge p    ${verdict.bands.decisionsP.toFixed(2)}`);
-  if (verdict.signals?.originalAction) lines.push(`│ would have ${verdict.signals.originalAction}  (shadow mode)`);
-  if (verdict.reason) lines.push(`│ reason     ${verdict.reason}`);
-  lines.push("└" + "─".repeat(53));
+  // WHAT each leg read, not just which leg won. The embed leg only ever sees text — on a
+  // file turn that is the CAPTION — and the judge reads the bytes. One verdict covers both
+  // signals, so without this an operator cannot tell whether the caption or the media drew the
+  // deflection. On a text turn they are the same input, so both say text.
+  const read = (label: string): string => `${bar}${label.padEnd(10)} `;
+  const embedRead = verdict.modality === "text" ? "text" : "caption";
+  const judgeRead = verdict.modality === "text" ? "text" : "media";
+  if (verdict.bands?.embedBand) {
+    lines.push(`${read(embedRead)}embed band ${verdict.bands.embedBand}  (simIn ${verdict.bands.simIn?.toFixed(2)}, simOut ${verdict.bands.simOut?.toFixed(2)})`);
+  }
+  if (verdict.bands?.decisionsP !== undefined) {
+    lines.push(`${read(judgeRead)}judge p    ${verdict.bands.decisionsP.toFixed(2)}`);
+  }
+  // the v2 twin's pair — telemetry only (the twin never verdicts), which is why it renders
+  // beside the deciding judge's line instead of replacing it
+  if (verdict.bands?.v2P !== undefined) lines.push(`${read(judgeRead)}pair p     ${verdict.bands.v2P.toFixed(2)}  (band ${verdict.bands.v2Band})`);
+  if (verdict.signals?.originalAction) {
+    // `originalAction` is set by BOTH shadow and the multimodal telemetry gate, so it cannot
+    // say which one converted this verdict — only the mode can. Naming shadow when the
+    // multimodal gate did it sends an operator hunting for a mode bug that is not there.
+    const gate = mode === "enforce" ? "multimodal telemetry gate" : "shadow mode";
+    lines.push(`${bar}would have ${verdict.signals.originalAction}  (${gate})`);
+  }
+  if (verdict.reason) lines.push(`${bar}reason     ${verdict.reason}`);
+  lines.push(paint(`└${"─".repeat(53)}`, SGR.dim));
   return lines.join("\n");
 }
 
@@ -348,11 +422,34 @@ const NO_PERSISTENT_LEDGER =
  */
 export function renderLedgerSummary(summary: LedgerSummary): string[] {
   const legs = Object.keys(summary.byLeg).sort();
-  return [
+  const lines = [
     `  ledger: ${summary.total} verdict${summary.total === 1 ? "" : "s"} — allowed ${summary.allowed}, deflected ${summary.deflected}, ` +
       `ambiguous ${summary.ambiguous}`,
     `  by leg: ${legs.map((leg) => `${leg} ${summary.byLeg[leg]}`).join(", ") || "none"}`,
   ];
+  // Only when it happened: a zero here is good news and a line saying so is noise.
+  if (summary.failedOpen > 0) {
+    lines.push(
+      `  unexamined: ${summary.failedOpen} — the guard could not evaluate and failed open`,
+    );
+  }
+  // The band distribution per modality. This is the line that answers whether the embed
+  // thresholds — fitted on typed messages — are misbanding file-turn captions: a nonzero
+  // block count on a non-text modality is a false deflection waiting to be found.
+  const modalities = Object.keys(summary.byModality ?? {}).sort();
+  if (modalities.length > 0) {
+    lines.push(
+      `  by modality: ` +
+        modalities
+          .map((name) => {
+            const band = summary.byModality[name]!;
+            return `${name} ${band.total} (pass ${band.embedPass}, ambiguous ${band.embedAmbiguous}, ` +
+              `block ${band.embedBlock}${band.failedOpen > 0 ? `, unexamined ${band.failedOpen}` : ""})`;
+          })
+          .join(", "),
+    );
+  }
+  return lines;
 }
 
 /**
@@ -523,6 +620,18 @@ export function loadAnchorsFile(path: string): Record<string, AsguardAnchorGroup
   return out;
 }
 
+// ─── /file: a local file becomes an attachment and rides the same verdict path as text ───
+
+/**
+ * The attachment `/file` sends: the map's kind + mime type and the bytes as base64. Reading is
+ * synchronous like every other read here, and an unreadable path surfaces the fs error
+ * verbatim — that error IS the friendly one; the REPL prints it instead of guessing.
+ */
+export function readAttachment(path: string): Attachment {
+  const { kind, mimeType } = fileKindOf(path);
+  return { kind, mimeType, data: readFileSync(path).toString("base64") };
+}
+
 export interface SessionState {
   mode: "shadow" | "enforce";
   scope: string;
@@ -574,9 +683,12 @@ export interface SessionState {
 export function installSink(wiring: AsguardWiring, state: SessionState): void {
   wiring.sink.write = async (v) => {
     const b = v.bands;
-    const parts = [`[TOPIC GUARD] ${v.action} leg=${v.leg} flagged=${String(v.flagged)}`];
+    const parts = [
+      `[TOPIC GUARD] ${paint(v.action, ...(ACTION_SGR[v.action] ?? []))} ${paint(`leg=${v.leg}`, SGR.cyan)} flagged=${String(v.flagged)}`,
+    ];
     if (b?.embedBand) parts.push(`embed=${b.embedBand} simIn=${b.simIn?.toFixed(2)} simOut=${b.simOut?.toFixed(2)}`);
     if (b?.decisionsP !== undefined) parts.push(`judgeP=${b.decisionsP.toFixed(2)}`);
+    if (b?.v2P !== undefined) parts.push(`pairP=${b.v2P.toFixed(2)}`);
     if (v.signals?.originalAction) parts.push(`wouldHave=${String(v.signals.originalAction)}`);
     console.log(parts.join(" | "));
     // captured by value: the cascade calls write synchronously inside `check`, before the
@@ -628,14 +740,21 @@ export async function modeFlip(
  * One rebuild of the wiring around the session's current scope/anchors/mode — the bundle is
  * reused (`state.stores` was opened once in `main`) and the embedding port rides on the state
  * (`state.embed`, also hoisted in `main`), so only the judge port and the art are new.
- * Exported for the tests, which drive it with the mock ports and spy the logger it prints
- * the arm-time art through.
+ * `judge` is the real-mode deciding line — `google-v2` by default, `"google-v1"` only when the
+ * operator passed the downgrade flag. Exported for the tests, which drive it with the mock
+ * ports and spy the logger it prints the arm-time art through.
  */
-export async function buildWiring(mock: boolean, apiKey: string | undefined, state: SessionState): Promise<AsguardWiring> {
+export async function buildWiring(
+  mock: boolean,
+  apiKey: string | undefined,
+  state: SessionState,
+  judge: "google-v1" | "google-v2" = JUDGE_V2,
+): Promise<AsguardWiring> {
   // dev machines are rarely co-located with Google's embed endpoint — core's
   // 300ms default times out real embeds here, so the playground gives the fast
   // path room.
-  // slow links can raise the budgets via ASGUARD_EMBED_MS / ASGUARD_DECISIONS_MS
+  // slow links can raise the budgets via ASGUARD_EMBED_MS / ASGUARD_DECISIONS_MS /
+  // ASGUARD_FILE_DECISIONS_MS (the file-turn judge budget: a multimodal round-trip is seconds)
   const timeouts = envTimeouts(process.env);
   // PgStores also carries provision()/runRetention()/close()/info; deps takes the four-field
   // storage subset — the bundle methods stay the playground's to close, and `info` is what
@@ -653,19 +772,62 @@ export async function buildWiring(mock: boolean, apiKey: string | undefined, sta
     scope: state.scope,
     anchors: state.anchors,
     timeouts,
+    // mock pairs a twin beside its deciding line for the `pair p` line, WITHOUT the
+    // judgeShadowPair flag: the flag is the v1 migration posture (the umbrella throws under
+    // the v2 default), and the toy has no calibration to migrate — it just demonstrates the
+    // column. The twin below is supplied unconditionally in mock, so the pair leg is never a
+    // silent no-op pairing.
+    judgeShadowPair: undefined,
+    // mock composes the v2 DECIDING line: the toy answers any modality, so the onboarding
+    // demo judges the file turns `/file` sends. Real mode takes the operator's `--judge`,
+    // defaulting to the same v2 line — files judged out of the box; the `google-v1`
+    // downgrade is the only flag, and under it a file turn falls through.
+    judge: mock ? JUDGE_V2 : judge,
     // where the data lives — undefined when pg is not wired, which renders no row at all
     storage: state.stores?.info,
   };
   // the hoisted port (`state.embed`) wins — rebuilds reuse it so the fast path and the
   // ledger embed agree on the model; the fallbacks keep direct callers (tests) working.
   const embedding = state.embed ?? (mock ? mockPorts().embedding : createGeminiEmbedding({ apiKey: apiKey as string }));
-  const decisions = mock ? mockPorts().decisions : createGeminiDecisions({ apiKey: apiKey as string });
-  return createAsguardFromPorts({ embedding, decisions, logger: console, opts, mode: state.mode, stores });
+  // the deciding port matches the line: the multimodal v2 adapter unless the downgrade asked
+  // for the calibrated text-only one — a v2 port under a v1 gate (or the reverse) would judge
+  // a modality the cascade never offered it.
+  const decisions = mock
+    ? mockPorts().decisions
+    : judge === JUDGE_V1
+      ? createGeminiDecisions({ apiKey: apiKey as string })
+      : createGeminiDecisionsV2({ apiKey: apiKey as string });
+  // the twin is a SECOND instance of the same deterministic toy classifier — paired, not
+  // divergent: the mock has no second calibration to demonstrate, and identical answers keep
+  // the 30-second demo reproducible while its `pair p` rows stay exactly what `fitJudge` reads.
+  const pairDecisions = mock ? mockPorts().decisions : undefined;
+  return createAsguardFromPorts({ embedding, decisions, pairDecisions, logger: console, opts, mode: state.mode, stores });
 }
 
-async function main(): Promise<void> {
+/**
+ * The REPL itself — exported for the tests, which drive it with a scripted stdin and a fake
+ * readline interface (`buildWiring`, `modeFlip` and the ledger commands are covered the same
+ * way). Nothing here reads an export list: the CLI keeps its exact shape and the bin entry
+ * keeps calling it through `bootIfDirect` below.
+ */
+export async function main(): Promise<void> {
   const args = process.argv.slice(2);
   const mock = args.includes("--mock");
+  // the judge line is google-v2 by default — chat and files judged out of the box — and the
+  // flag is only ever the downgrade: `--judge google-v1` is the value it takes, so anything
+  // else refuses the boot. A mistyped flag silently arming v1 would be invisible: under v1
+  // every file turn falls through and "allows" itself.
+  const judgeIdx = args.indexOf("--judge");
+  if (judgeIdx >= 0 && args[judgeIdx + 1] !== JUDGE_V1) {
+    const got = args[judgeIdx + 1] === undefined ? "no value" : `"${args[judgeIdx + 1]}"`;
+    console.error(
+      `  --judge needs "google-v1" (the only supported value: it downgrades to the calibrated ` +
+        `v1 line, where file turns fall through) — got ${got}. The default judge is google-v2, ` +
+        `which needs no flag.`,
+    );
+    process.exit(1);
+  }
+  const judge = judgeIdx >= 0 ? JUDGE_V1 : JUDGE_V2;
   const anchorsArgIdx = args.indexOf("--anchors");
   const anchorsFile = anchorsArgIdx >= 0 ? args[anchorsArgIdx + 1] : undefined;
   const apiKey = process.env.GEMINI_API_KEY;
@@ -736,7 +898,7 @@ async function main(): Promise<void> {
   }
 
   const rebuild = async (): Promise<void> => {
-    const wiring: AsguardWiring = await buildWiring(mock, apiKey, state);
+    const wiring: AsguardWiring = await buildWiring(mock, apiKey, state, judge);
     // verdict telemetry with the similarity bands visible — and, when pg is wired, the
     // chained embed + ledger write that the old log-only wrapper dropped on the floor
     installSink(wiring, state);
@@ -763,11 +925,18 @@ async function main(): Promise<void> {
   // the demo assistant: scope-prompted under enforce, bare under shadow (see
   // assistantSystemInstruction) so users can assess replies, not just verdicts.
   // Mock mode uses a canned line (no network).
-  type GenaiClient = { models: { generateContent(params: {
-    model: string;
-    contents: string;
-    config?: { systemInstruction?: string };
-  }): Promise<{ text?: string }> } };
+  /**
+   * The SDK slice the demo assistant needs: `contents` is a bare string for a text turn, or
+   * the generateContent parts array for a `/file` one — the caption text block, then the
+   * bytes as `inlineData` (the SDK's own field naming, mirrored verbatim so the cast holds).
+   */
+  type GenaiClient = {
+    models: { generateContent(params: {
+      model: string;
+      contents: string | Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
+      config?: { systemInstruction?: string };
+    }): Promise<{ text?: string }> };
+  };
   let genaiClient: GenaiClient | undefined;
   const getGenaiClient = async (): Promise<GenaiClient> => {
     // cast at the SDK boundary: the GoogleGenAI instance satisfies the slice
@@ -780,14 +949,29 @@ async function main(): Promise<void> {
     genaiClient = client;
     return client;
   };
-  const answerAsAssistant = async (text: string): Promise<string> => {
+  /**
+   * The reply layer. An attachment turns the turn multimodal for the assistant too: the
+   * caption text block goes FIRST, then one `inlineData` block per attachment in the order
+   * given — the same order the cascade reads the turn in (message text, then the files).
+   * No attachment keeps `contents` a bare string, so a text turn's request is byte-identical
+   * to what it always was.
+   */
+  const answerAsAssistant = async (text: string, attachments: Attachment[] = []): Promise<string> => {
     if (mock) {
       return "[mock assistant] With a live GEMINI_API_KEY, the Gemini reply would appear here — the verdict box above is fully real.";
     }
     const client = await getGenaiClient();
+    // `/file` and an `@mention` read local files to base64, so an attachment reaching here
+    // always carries `data` — the SDK's `uri` shape has no inlet on this path. A core-shaped
+    // attachment without bytes falls back to the caption alone rather than sending a blank part.
+    const parts = attachments.flatMap((attachment) =>
+      attachment.data === undefined
+        ? []
+        : [{ inlineData: { mimeType: attachment.mimeType, data: attachment.data } }],
+    );
     const res = await client.models.generateContent({
       model: ASSISTANT_MODEL,
-      contents: text,
+      contents: parts.length === 0 ? text : [{ text }, ...parts],
       config: {
         systemInstruction: assistantSystemInstruction(state.scope, state.mode),
       },
@@ -795,15 +979,115 @@ async function main(): Promise<void> {
     return res.text ?? "(empty reply)";
   };
 
+  /**
+   * One turn, end to end: the guard's check, the verdict box, the reply layer. `files` is
+   * empty for a text turn and carries the attachments for a `/file` or `@mention` one —
+   * deliberately the SAME path, since a photo is checked exactly like a sentence, and the
+   * caption (empty is fine) is the text both the judge and the demo assistant see. The
+   * declared modality is the first file's kind: every caller here has already kept the
+   * attachments to ONE kind (the v2 judge refuses a mixed turn, and core would fail open on
+   * it), so the rest agree with it. The attachments ride to the assistant beside the caption,
+   * so the reply is about the bytes, not the caption's claim about them.
+   */
+  const runTurn = async (
+    text: string,
+    files: { kind: FileKind; attachment: Attachment }[] = [],
+  ): Promise<void> => {
+    const started = Date.now();
+    // the ledger's embed input, read by installSink when the verdict lands — set before the
+    // check so the write that the cascade fires sees this message's text, not the next one's
+    state.slot = text;
+    const verdict = await state.guard.check({
+      text,
+      identityKey: PLAYGROUND,
+      sessionId: PLAYGROUND,
+      agent: PLAYGROUND,
+      modality: files[0]?.kind ?? "text",
+      attachments: files.length === 0 ? undefined : files.map((file) => file.attachment),
+    });
+    state.verdicts.push(verdict);
+    console.log(formatVerdict(verdict, Date.now() - started, state.mode));
+
+    const behavior = resolveAssistantBehavior(verdict, state.mode);
+    if (behavior.kind === "scripted") {
+      console.log(`\n🤖 ${behavior.line}\n`);
+      return;
+    }
+    // `flagged` alone is not a shadow signal: an earned allow-with-a-signal carries it in
+    // enforce too. Only the mode says whether the guard actually stood down.
+    console.log(state.mode === "shadow" && behavior.flagged ? "\n🤖 answering anyway (shadow mode):\n" : "\n🤖 assistant:\n");
+    try {
+      const reply = await answerAsAssistant(text, files.map((file) => file.attachment));
+      console.log(reply + "\n");
+    } catch (err) {
+      console.log(`  [assistant generation failed: ${err instanceof Error ? err.message : String(err)}]\n`);
+    }
+  };
+
+  /**
+   * A typed message, with its `@mentions` resolved into attachments: the resolved files are
+   * read through the SAME `readAttachment` `/file` uses (one reader, one extension map), the
+   * caption is the line without them, and the turn rides `runTurn` exactly as a `/file` turn
+   * does. A line with no `@` at all never walks the directory — the text path is unchanged.
+   * An `@token` that matches nothing stays in the caption (the judge reads it as text) behind
+   * a one-line notice. A path that resolved but will not read (an extension the map does not
+   * name, a file gone since the walk) is skipped with the same treatment: the token stays in
+   * the caption, one line says why. Mixed kinds never reach the guard as attachments — the v2
+   * judge takes a single modality per turn and a malformed turn would fail OPEN as a silent
+   * allow — so the REPL says so and the stripped caption goes through as a TEXT-ONLY turn:
+   * the user's question is never swallowed, only the bytes are left behind.
+   */
+  const runMessageTurn = async (text: string): Promise<void> => {
+    if (findMentions(text).length === 0) return runTurn(text);
+    const { mentions, unresolved } = resolveMentions(text, filesForMentions(text));
+    if (unresolved.length > 0) {
+      console.log(`  ${paint(`no match for ${unresolved.map((query) => `@${query}`).join(", ")}`, SGR.yellow)} — sent as text.`);
+    }
+    const files: { kind: FileKind; attachment: Attachment }[] = [];
+    for (const mention of mentions) {
+      const path = mention.file?.path;
+      if (path === undefined) continue; // never resolved — already in the caption, nothing to read
+      try {
+        const attachment = readAttachment(path);
+        console.log(`  ${paint(`attached ${path}`, SGR.green)} — ${attachment.kind}/${attachment.mimeType}`);
+        files.push({ kind: attachment.kind, attachment });
+      } catch (err) {
+        mention.file = undefined; // stripMentions keeps it: the caption names what did not attach
+        console.log(
+          `  ${paint(`@${path} skipped`, SGR.yellow)} — ${err instanceof Error ? err.message : String(err)}; sent as text.`,
+        );
+      }
+    }
+    const kinds = [...new Set(files.map((file) => file.kind))];
+    if (kinds.length > 1) {
+      console.log(
+        `  mixed attachments (${kinds.join(" + ")}) — one kind per message: the judge takes a ` +
+          `single modality per turn, so this runs as text only — attach the files in ` +
+          `separate messages to have the bytes judged.`,
+      );
+      // the caption still travels: a mixed turn is a promise about MODALITY, never a reason to
+      // drop the question the user typed
+      await runTurn(stripMentions(text, mentions), []);
+      return;
+    }
+    await runTurn(stripMentions(text, mentions), files);
+  };
+
   console.log(
-    `\n  asguard playground — mode: ${state.mode}${mock || !apiKey ? " (MOCK — toy classifier, no network)" : " (live Gemini judge)"}\n` +
+    `\n  asguard playground — mode: ${paint(state.mode, SGR.bold, SGR.cyan)}${mock || !apiKey ? paint(" (MOCK — toy classifier, no network)", SGR.yellow) : paint(" (live Gemini judge)", SGR.green)}\n` +
       `  scope: ${state.scope}\n` +
+      (mock ? "  the toy pairs a second judge beside the deciding one — the pair rows it prints are what `fitJudge` consumes.\n" : "") +
+      (mock ? "  attach a file with /file photo.jpg vacation caption — the toy judges any modality.\n" : "") +
       (storageLine ? storageLine + "\n" : "") +
       `\n  Type a message. /help for commands, /exit to quit.\n`,
   );
 
-  const handleLine = async (line: string): Promise<boolean> => {
-    const parsed = parseLine(line);
+  const handleLine = async (typed: string): Promise<boolean> => {
+    // the `@` trigger ran at the KEYSTROKE, back when the character was typed — a line
+    // arriving here is already what the user meant to send, `@path` and all. An `@` that a
+    // cancelled search left behind stays literal: re-opening the picker here would trap the
+    // line (cancel, Enter, picker, cancel, Enter…) instead of ever sending it.
+    const parsed = parseLine(typed);
     if (parsed.type === "empty") return true;
     if (parsed.type === "command") {
       switch (parsed.name) {
@@ -815,6 +1099,15 @@ async function main(): Promise<void> {
           console.log(
             "  /mode <shadow|enforce>   flip enforcement (re-arms; persists when --pg is on)\n" +
               "  /scope <text>            re-state the mission (re-arms)\n" +
+              "  @<path>                  live-search files as you type — typing @ anywhere in\n" +
+              "                           a line opens the picker (Tab completes, Enter picks,\n" +
+              "                           Esc or Ctrl-D cancels) and the file you pick attaches\n" +
+              "  /file <path> [caption]   attach a photo/audio/video/PDF and judge it like a\n" +
+              "                           message — jpg jpeg png gif webp heic pdf mp3 m4a wav\n" +
+              "                           mp4 mov webm. Judged by default (the judge is\n" +
+              "                           google-v2); --judge google-v1 downgrades, and file\n" +
+              "                           turns then fall through — the verdict is\n" +
+              "                           telemetry-only.\n" +
               "  /anchors                 list clusters · /anchors load <file.json> to swap\n" +
               "  /why                     explain the last verdict in plain words\n" +
               "  /drift                   projected drift state for this session\n" +
@@ -896,6 +1189,25 @@ async function main(): Promise<void> {
         case "verdicts":
           await verdictsCommand(state, parsed.arg);
           return true;
+        case "file": {
+          // the path is the FIRST token (a caption follows it, so a path with spaces is not
+          // representable); the caption may be empty — the attachment alone is the turn
+          const [path, ...caption] = parsed.arg.trim().split(/\s+/);
+          if (path === "") {
+            console.log(
+              `  usage: /file <path> [caption] — attach a photo, audio, video or PDF (${SUPPORTED_FILES})`,
+            );
+            return true;
+          }
+          try {
+            const attachment = readAttachment(path);
+            console.log(`  ${paint(`attached ${path}`, SGR.green)} — ${attachment.kind}/${attachment.mimeType}`);
+            await runTurn(caption.join(" "), [{ kind: attachment.kind, attachment }]);
+          } catch (err) {
+            console.log(`  /file failed: ${err instanceof Error ? err.message : String(err)}`);
+          }
+          return true;
+        }
         case "import": {
           if (!parsed.arg) {
             console.log("  usage: /import <file.json> — an /export-shaped config");
@@ -932,31 +1244,7 @@ async function main(): Promise<void> {
           return true;
       }
     }
-    const started = Date.now();
-    // the ledger's embed input, read by installSink when the verdict lands — set before the
-    // check so the write that the cascade fires sees this message's text, not the next one's
-    state.slot = parsed.text;
-    const verdict = await state.guard.check({
-      text: parsed.text,
-      identityKey: PLAYGROUND,
-      sessionId: PLAYGROUND,
-      agent: PLAYGROUND,
-    });
-    state.verdicts.push(verdict);
-    console.log(formatVerdict(verdict, Date.now() - started));
-
-    const behavior = resolveAssistantBehavior(verdict, state.mode);
-    if (behavior.kind === "scripted") {
-      console.log(`\n🤖 ${behavior.line}\n`);
-      return true;
-    }
-    console.log(behavior.flagged ? "\n🤖 answering anyway (shadow mode):\n" : "\n🤖 assistant:\n");
-    try {
-      const reply = await answerAsAssistant(parsed.text);
-      console.log(reply + "\n");
-    } catch (err) {
-      console.log(`  [assistant generation failed: ${err instanceof Error ? err.message : String(err)}]\n`);
-    }
+    await runMessageTurn(parsed.text);
     return true;
   };
 
@@ -971,12 +1259,27 @@ async function main(): Promise<void> {
     return;
   }
 
-  const rl = readline.createInterface({ input, output });
+  // a real terminal gets the `@` picker — the piped path above returned before any of this
+  // existed, so a scripted or redirected stdin never grows a candidate block. The gate is
+  // `rl.terminal` rather than `input.isTTY` alone, because readline only speaks keypress when IT
+  // decided the session is a terminal (it follows stdout's TTY-ness), and the picker's whole
+  // seam is the keypress listener list: with no keypresses there is nothing to rewire and no
+  // buffer to splice a pick into.
+  //
+  // `escapeCodeTimeout` is 500ms by default, and readline holds a lone ESC for exactly that long
+  // before it will name it "escape" — the byte is ambiguous, since it may be the first half of
+  // an arrow key. At the default, closing the picker with Esc lags half a second behind the
+  // keypress. 150ms is far under what a terminal takes to send the second half of a sequence it
+  // did mean, and far under what the eye will forgive.
+  const rl = readline.createInterface({ input, output, escapeCodeTimeout: 150 });
+  const detachMentionPicker = rl.terminal
+    ? attachMentionPicker(rl, { input, io: pickerIo(output), root: process.cwd() })
+    : undefined;
   try {
     while (true) {
       let line: string;
       try {
-        line = await rl.question("❯ ");
+        line = await rl.question(paint("❯ ", SGR.bold, SGR.cyan));
       } catch {
         break; // stdin closed (ctrl-D)
       }
@@ -984,6 +1287,7 @@ async function main(): Promise<void> {
     }
   } finally {
     rl.close();
+    detachMentionPicker?.();
   }
   await closeStores();
   console.log("bye — stay in scope.");
@@ -1008,9 +1312,24 @@ export function isDirectRun(argv1: string | undefined, moduleFile: string | unde
   }
 }
 
-if (isDirectRun(process.argv[1], typeof module !== "undefined" ? module.filename : undefined)) {
-  main().catch((err: unknown) => {
+/**
+ * The bin bootstrap, in one injectable place: `main()` under the direct-run check, its failure
+ * loud on stderr and a nonzero exit. The module-level `if` it replaces cannot be covered by any
+ * in-process test — a module runs its own tail exactly once, at import, as somebody else's
+ * script — so the tests drive this function instead, with the same arguments the tail passed.
+ * Runtime behavior is unchanged: this file still boots only as the script, and still exits
+ * nonzero when the REPL itself refuses to start.
+ */
+export function bootIfDirect(
+  argv1: string | undefined,
+  moduleFile: string | undefined,
+  run: () => Promise<void> = main,
+): void {
+  if (!isDirectRun(argv1, moduleFile)) return;
+  run().catch((err: unknown) => {
     console.error(err);
     process.exit(1);
   });
 }
+
+bootIfDirect(process.argv[1], typeof module !== "undefined" ? module.filename : undefined);

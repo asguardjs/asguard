@@ -1,9 +1,10 @@
 import {
-  type AnchorRow, type AnchorStore, type DriftStore, type GuardMode, type Modality,
-  type ModeStore, type VerdictSink,
+  type AnchorRow, type AnchorStore, type DriftStore, type FailMode, type FailModeStore,
+  type GuardMode, type Modality, type ModeStore, type StoredBands, type ThresholdStore,
+  type VerdictSink,
 } from "./types";
 
-/** The canonical in-memory reference for core's four storage ports — the pg stores mirror its
+/** The canonical in-memory reference for core's five storage ports — the pg stores mirror its
  *  semantics and the contract suite asserts parity against them. Rows come back by reference
  *  (in-memory aliasing, where pg hands back fresh query results). */
 
@@ -15,6 +16,10 @@ export interface StoresBundle {
   modeStore: ModeStore;
   driftStore: DriftStore;
   verdictSink: VerdictSink;
+  /** Optional — pre-existing third-party bundles still satisfy the shape; memory always provides one. */
+  thresholdStore?: ThresholdStore;
+  /** Optional for the same reason. Memory always provides one, defaulting to fail-open. */
+  failModeStore?: FailModeStore;
 }
 
 /** The anchor corpus: dedupe-by-id upserts, synthesized ids for id-less rows. */
@@ -103,6 +108,58 @@ class MemoryModeStore implements ModeStore {
   }
 }
 
+/** The fail-mode switch over a Map; no row means fail-open, which is the design constant. */
+class MemoryFailModeStore implements FailModeStore {
+  private readonly modes = new Map<string, FailMode>();
+
+  async resolve(agent: string): Promise<FailMode> {
+    return this.modes.get(agent) ?? "open";
+  }
+
+  async set(agent: string, mode: FailMode): Promise<void> {
+    this.modes.set(agent, mode);
+  }
+
+  async peek(agent: string): Promise<{ mode: FailMode } | undefined> {
+    const mode = this.modes.get(agent);
+    return mode === undefined ? undefined : { mode };
+  }
+}
+
+/** Per-agent judge bands over a Map; no row means the config globals band the check. */
+class MemoryThresholdStore implements ThresholdStore {
+  private readonly bands = new Map<string, StoredBands>();
+
+  async resolve(agent: string): Promise<StoredBands | undefined> {
+    return this.bands.get(agent);
+  }
+
+  async set(agent: string, bands: StoredBands): Promise<void> {
+    this.bands.set(agent, bands);
+  }
+
+  async remove(agent: string): Promise<void> {
+    this.bands.delete(agent);
+  }
+
+  async peek(agent: string): Promise<{ llmAllow: number; llmBlock: number; updatedAt: Date } | undefined> {
+    // fresh per call — memory keeps no write time, yet this operator surface expects one
+    // (unlike ModeStore.peek); pg's is the persisted timestamp
+    const bands = this.bands.get(agent);
+    return bands === undefined ? undefined : { ...bands, updatedAt: new Date() };
+  }
+
+  async list(): Promise<Array<StoredBands & { agent: string; updatedAt?: Date }>> {
+    // insertion order — the order the operator pinned them in. Every row mints its own stamp,
+    // exactly as peek does; remove already took the row out, so the list tracks the table.
+    return [...this.bands.entries()].map(([agent, bands]) => ({
+      ...bands,
+      agent,
+      updatedAt: new Date(),
+    }));
+  }
+}
+
 /** Streaks and block windows over two Maps; a window is live only strictly before its deadline. */
 class MemoryDriftStore implements DriftStore {
   private readonly streaks = new Map<string, number>();
@@ -158,7 +215,9 @@ export function createMemoryStores(
   return {
     anchorStore: new MemoryAnchorStore(opts?.anchorFilter),
     modeStore: new MemoryModeStore(opts?.defaultMode ?? "shadow"),
+    failModeStore: new MemoryFailModeStore(),
     driftStore: new MemoryDriftStore(),
     verdictSink: QUIET_SINK,
+    thresholdStore: new MemoryThresholdStore(),
   };
 }

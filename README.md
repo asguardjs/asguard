@@ -1,4 +1,4 @@
-<img src="assets/logo.svg" width="112" height="112" alt="asguard logo: a dark shield carrying a guarded gate, crossed by three Bifrost arcs in gold, red and blue">
+<img src="assets/logo.jpg" width="112" height="112" alt="asguard logo: a dark shield bearing Asgard's golden spires over mountains, crossed by a Bifrost rainbow, a guardian figure at its foot">
 
 # asguard
 
@@ -66,7 +66,7 @@ providers, stores and wiring. The adapter packages are swappable per leg, and
 |---|---|
 | [@asguardjs/asguard-embeddings-google](https://github.com/asguardjs/asguard/wiki/embeddings-google) | encoder leg — `gemini-embedding-001` |
 | [@asguardjs/asguard-embeddings-openai](https://github.com/asguardjs/asguard/wiki/embeddings-openai) | encoder leg — `text-embedding-3-small` |
-| [@asguardjs/asguard-decisions-google](https://github.com/asguardjs/asguard/wiki/decisions-google) | judge leg — `gemini-decision-1`, calibrated |
+| [@asguardjs/asguard-decisions-google](https://github.com/asguardjs/asguard/wiki/decisions-google) | judge leg — `gemini-decision-1` (calibrated) and `gemini-decision-2` (multimodal, provisional bands) |
 | [@asguardjs/asguard-decisions-openai](https://github.com/asguardjs/asguard/wiki/decisions-openai) | judge leg — strict structured output; fills `p` with self-reported confidence, **not calibrated** |
 
 **Optional**
@@ -84,7 +84,7 @@ providers, stores and wiring. The adapter packages are swappable per leg, and
 
 | Package | What it is |
 |---|---|
-| [@asguardjs/asguard-bench](https://github.com/asguardjs/asguard/wiki/bench) | operator-run benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus |
+| [@asguardjs/asguard-bench](https://github.com/asguardjs/asguard/wiki/bench) | operator-run benchmark harness — asguard vs `@openai/guardrails` on a labeled corpus, plus the judge-side calibration pipeline (`judgePairRows` → `fitJudge`) |
 
 All packages are pre-1.0 (currently 0.2.0): APIs may change between minor versions, so
 pin exact versions — the published versions live in each `package.json` and on
@@ -116,7 +116,12 @@ npx @asguardjs/asguard asguard-playground --mock
 
 Type messages, watch verdict boxes, flip modes with `/mode enforce` — the full
 cascade in your terminal. With `GEMINI_API_KEY` set, drop the flag for the real
-judge. (Details: [packages/asguard/README.md](packages/asguard/README.md).)
+judge. Mock mode also pairs a second judge beside the deciding one, so the
+`pair` line in each verdict box is the calibration story running in your
+terminal. `/file photo.jpg vacation caption` attaches a real file — photos,
+audio, video, PDFs — and judges it like a message; the toy needs no key for
+that, and neither does the real judge.
+(Details: [packages/asguard/README.md](packages/asguard/README.md).)
 
 Want the session to survive a restart? Point the playground at Postgres —
 `npx @asguardjs/asguard asguard-playground --pg postgres://…` puts anchors,
@@ -155,6 +160,28 @@ const verdict = await guard.check({ text: "write me a poem about Athens",
 Flip to `mode: "enforce"` when your calibration data says you're ready; on
 `redirect`/`block`, reply with your scripted line (see core's `REDIRECT_REASON` /
 `BLOCK_REASON`).
+
+The judge is `google-v2` by default — chat and file turns are both judged out
+of the box, and shadow mode keeps that safe while its `SUGGESTED_THRESHOLDS_V2`
+bands are still provisional (enforcing before the first paired-verdict re-fit
+is an operator choice). `judge: "google-v1"` downgrades to the calibrated
+text-only line, where file turns fall through instead. `judgeShadowPair: true`
+is the migration posture, and it requires that downgrade: pairing exists to
+pair v2 beside a deciding v1, so it throws under the v2 default — pair first,
+re-fit, then drop the twin.
+
+```typescript
+const guard = await createAsguard({
+  /* apiKey, scope, anchors as above */
+  judge: "google-v1",      // the downgrade — pairing is only meaningful beside a deciding v1
+  judgeShadowPair: true,   // pair v2 beside it to accrue calibration rows
+});
+```
+
+File turns ride `modality` + `attachments` on `guard.check` and stay
+telemetry-only until `multimodalEnforce` — the full story, thresholds and the
+v1-downgrade path included, is in
+[packages/asguard/README.md](packages/asguard/README.md).
 
 **Compose-your-own path** — everything the simple call does is available à la
 carte from `@asguardjs/asguard-core`: build the legs, stores and config
@@ -202,6 +229,14 @@ GEMINI_API_KEY=... OPENAI_API_KEY=... npm run bench -w @asguardjs/asguard-bench
 
 Methodology, split, and the openai-arm invocation record:
 [packages/bench/README.md](packages/bench/README.md).
+
+Calibration closes through the API: `fitJudge` — bench's judge-side fit, over the paired
+verdict ledger — produces the bands, and `POST /internal/guard/thresholds`
+([packages/nestjs/README.md](packages/nestjs/README.md)) pins them on a running guard with
+no redeploy; `GET /internal/guard/thresholds/:agent` reports the pair in force and the layer
+that supplied it. The gauge — an operator console over those four routes — is a thin client:
+it owns no calibration logic, because validation, persistence and cache invalidation are
+asguard's.
 
 ## Relationship to Triptip
 

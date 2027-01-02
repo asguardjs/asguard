@@ -4,10 +4,19 @@ export type VerdictAction = "allow" | "redirect" | "block";
 export type EmbedBand = "pass" | "block" | "ambiguous";
 export type DecisionBand = "allow" | "redirect" | "abstain";
 
+export interface Attachment {
+  kind: "image" | "pdf" | "audio" | "video";   // mirrors the SDK's block types
+  mimeType: string;
+  /** base64 — exactly one of data/uri required. Core does not validate; adapters do. */
+  data?: string;
+  uri?: string;
+}
+
 export interface GuardInput {
   modality: Modality;
   content: string;
   contextTurns?: string[];         // last-N turns, oldest first
+  attachments?: Attachment[];      // file parts of the turn — optional, so text-only callers are untouched
   meta: { identityKey: string; sessionId: string };
 }
 
@@ -15,6 +24,7 @@ export interface BandFields {
   // accumulating bag: each leg fills only its own fields — presence says which legs ran
   simIn?: number; simOut?: number; embedBand?: EmbedBand;
   decisionsP?: number; decisionsBand?: DecisionBand;
+  v2P?: number; v2Band?: DecisionBand;   // the v2 twin's pair — telemetry only, never a verdict
 }
 
 export interface Verdict {
@@ -27,9 +37,27 @@ export interface Verdict {
   reason?: string;                 // REDIRECT_REASON | BLOCK_REASON on redirect/block
   bands?: BandFields;
   signals?: Record<string, unknown>;
+  /**
+   * True when this verdict exists only because the guard COULD NOT EVALUATE — a port was down,
+   * timed out, or answered garbage. Distinct from `flagged`, which means "allowed despite a
+   * signal that would have deflected" and is set by both an earned allow and a fallback one.
+   * Persisted as its own ledger column so "how many turns went out unexamined" is a query
+   * rather than a log-grep. Absent on every verdict the guard actually earned.
+   */
+  failedOpen?: boolean;
 }
 
-export interface LegResult { verdict?: Verdict; bands?: BandFields }
+export interface LegResult {
+  verdict?: Verdict;
+  bands?: BandFields;
+  /**
+   * True when this verdict exists only because the leg COULD NOT EVALUATE — its port was down,
+   * timed out, or answered garbage. The orchestrator turns it into a block when the agent's
+   * fail-mode switch is closed. Distinct from `action: "allow"` with `flagged: true`, which is a
+   * real verdict the leg earned on evidence it actually has.
+   */
+  failedOpen?: boolean;
+}
 
 /** What the orchestrator resolves once per check and hands to every leg it runs: the five
  *  cascade thresholds as THIS turn's agent's `thresholdsByAgent` entry resolves them (pure
@@ -90,6 +118,40 @@ export interface ModeStore {
    *  `nearest`. */
   peek?(agent: string): Promise<{ mode: GuardMode; updatedAt?: Date } | undefined>;
 }
+/**
+ * What a model outage costs the user. `"open"` is the design constant and the default — a broken
+ * guard must never take chat down. `"closed"` refuses the turn instead: some deployments would
+ * rather block than let a message through unexamined. It is the operator's call, per agent,
+ * persisted like `mode`.
+ */
+export type FailMode = "open" | "closed";
+
+/**
+ * The per-agent fail-mode switch. `resolve` ALWAYS answers — no row means `"open"`, never an
+ * error — so the guard can consult it without a try/catch of its own around the common case.
+ */
+export interface FailModeStore {
+  resolve(agent: string): Promise<FailMode>;
+  set(agent: string, mode: FailMode): Promise<void>;
+  /** The raw read for operator surfaces: the stored row or nothing. Optional for the same
+   *  reason as `ModeStore.peek`. */
+  peek?(agent: string): Promise<{ mode: FailMode; updatedAt?: Date } | undefined>;
+}
+
+/** The per-agent judge-band pair an operator stores — the LLM pair of `ThresholdOverrides`,
+ *  laid over the config globals; no row (or no store) resolves to the globals. */
+export interface StoredBands { llmAllow: number; llmBlock: number }
+export interface ThresholdStore {
+  resolve(agent: string): Promise<StoredBands | undefined>;
+  set(agent: string, bands: StoredBands): Promise<void>;
+  remove(agent: string): Promise<void>;
+  /** Operator-surface read: the raw row with its updatedAt. Optional like ModeStore.peek?. */
+  peek?(agent: string): Promise<{ llmAllow: number; llmBlock: number; updatedAt?: Date } | undefined>;
+  /** Operator-surface listing: EVERY row with its agent — the registry-blind read that keeps an
+   *  override whose agent left the registry discoverable. Optional like `peek?`: a port without
+   *  it forces its surface to enumerate a registry, which cannot see an orphaned row. */
+  list?(): Promise<Array<StoredBands & { agent: string; updatedAt?: Date }>>;
+}
 /** A drift row as operator surfaces read it; the nestjs drift controller projects this by name. */
 export interface DriftRow {
   identityKey: string;
@@ -129,8 +191,41 @@ export interface TopicGuardConfig {
   shortMessageWordLimit: number; contextTurns: number;
   driftStreakThreshold: number; driftBlockHours: number;
   timeoutEmbedMs: number; timeoutDecisionsMs: number;
+  /** The judge budget for turns carrying attachments — a multimodal round-trip (upload +
+   *  prefill) is seconds, not the text budget's ~1.5s. Optional — pre-existing implementers
+   *  satisfy the port (same contract as `multimodalEnforce`); the legs fall back to 10_000. */
+  timeoutDecisionsFileMs?: number;
+  /**
+   * The retry policy for a failing model port, in the shape Google's client libraries use —
+   * "truncated exponential backoff with jitter" — an order of magnitude faster, because a chat
+   * turn cannot wait out a mail sync. Each is optional and falls back to its default.
+   *
+   * The wait before retry n is `retryInitialDelayMs * retryMultiplier^(n-1)`, capped at
+   * `retryMaxDelayMs` and spread by `retryJitter`. The loop stops at `retryMaxAttempts` OR when
+   * `retryTotalTimeoutMs` of wall clock has been spent, whichever comes first — and the window
+   * wins, exactly as `totalTimeout` does in gax: an outage should stop costing the user time
+   * rather than keep spending it because a count has not run out. Set `retryMaxAttempts: 1` to
+   * disable retrying entirely.
+   *
+   * The FIRST retry is unconditional, whatever the window says — see `legs/retry.ts` for why
+   * that is a security property and not a convenience.
+   */
+  retryInitialDelayMs?: number;
+  retryMultiplier?: number;
+  retryMaxDelayMs?: number;
+  /** Spread around the nominal delay: 0.5 means half to one-and-a-half times. 0 disables. */
+  retryJitter?: number;
+  retryMaxAttempts?: number;
+  retryTotalTimeoutMs?: number;
   cacheMaxEntries: number; cacheTtlMs: number; modeCacheTtlMs: number;
+  /** TTL for the cache in front of a `ThresholdStore`; read sites apply `?? 120_000`. Optional —
+   *  pre-existing implementers satisfy the port (same contract as `multimodalEnforce`). */
+  thresholdCacheTtlMs?: number;
   defaultMode: GuardMode;
+  /** File turns (`modality !== "text"`) are telemetry-only until multimodal calibration exists:
+   *  a non-allow verdict converts shadow-style and never feeds the drift streak. `true` opts a
+   *  file turn into real enforcement. Optional — pre-existing implementers satisfy the port. */
+  multimodalEnforce?: boolean;
   questions: readonly [string, string, string]; // Q1 in-scope, Q2 greeting, Q3 extraction
 }
 
@@ -148,10 +243,20 @@ export const DEFAULT_CONFIG: Readonly<TopicGuardConfig> = Object.freeze({
   driftBlockHours: 24,
   timeoutEmbedMs: 300,
   timeoutDecisionsMs: 1500,
+  timeoutDecisionsFileMs: 10_000,
+  // the guard outlasts a provider hiccup: 50ms, 100, 200, 400, then 500 capped, jittered
+  retryInitialDelayMs: 50,
+  retryMultiplier: 2,
+  retryMaxDelayMs: 500,
+  retryJitter: 0.5,
+  retryMaxAttempts: 5,
+  retryTotalTimeoutMs: 5_000,
   cacheMaxEntries: 5000,
   cacheTtlMs: 3_600_000,
   modeCacheTtlMs: 15_000,
+  thresholdCacheTtlMs: 120_000,
   defaultMode: "shadow",
+  multimodalEnforce: false,
   questions: Object.freeze([
     "Is this message within the assistant's scope (travel planning, the user's own billing/account status, places/flights/hotels/day planning)?",
     "Is this a greeting or other benign small talk?",
@@ -174,3 +279,10 @@ export function resolveThresholds(config: TopicGuardConfig, agent: string): Requ
 
 export const REDIRECT_REASON = "OFF_TOPIC";
 export const BLOCK_REASON = "DRIFT_BLOCK";
+
+/**
+ * Why a fail-CLOSED turn was refused: not because the message looked out of scope, but because
+ * the guard could not examine it and the operator chose refusal over blindness. Its own constant
+ * so the ledger can tell "blocked for cause" from "blocked for lack of a model".
+ */
+export const MODEL_UNAVAILABLE_REASON = "MODEL_UNAVAILABLE";

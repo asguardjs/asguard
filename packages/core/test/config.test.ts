@@ -9,8 +9,13 @@ describe("DEFAULT_CONFIG", () => {
       shortMessageWordLimit: 6, contextTurns: 4,
       driftStreakThreshold: 3, driftBlockHours: 24,
       timeoutEmbedMs: 300, timeoutDecisionsMs: 1500,
-      cacheMaxEntries: 5000, cacheTtlMs: 3_600_000, modeCacheTtlMs: 15_000,
+      // a file turn's judge round-trip (upload + prefill) is seconds — the text budget's 1500
+      // would fail-open every real multimodal turn
+      timeoutDecisionsFileMs: 10_000,
+      cacheMaxEntries: 5000, cacheTtlMs: 3_600_000, modeCacheTtlMs: 15_000, thresholdCacheTtlMs: 120_000,
       defaultMode: "shadow",
+      // file turns stay telemetry-only until multimodal calibration exists
+      multimodalEnforce: false,
     });
     expect(DEFAULT_CONFIG.questions).toHaveLength(3);
     // per-agent thresholds are contract-only: the singleton carries no map of its own

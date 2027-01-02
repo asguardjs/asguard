@@ -1,4 +1,5 @@
 import { TtlCache, hashContent } from "../cache";
+import { retryPolicyOf, retryWithBackoff } from "./retry";
 import {
   REDIRECT_REASON,
   type AnchorRow, type AnchorStore, type BandFields, type EmbedBand, type EmbeddingPort,
@@ -97,8 +98,14 @@ const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve,
  * TTL would make one agent's banding stick to another). Keyed on the SCORE thresholds only —
  * the three this leg reads — so agents sharing a set still share the entry.
  */
-function verdictCacheKey(content: string, thresholds: ScoreThresholds): string {
-  return `${hashContent(content)}|${thresholds.tauPass},${thresholds.tauBlock},${thresholds.margin}`;
+/**
+ * The cache key carries the TURN's modality, because the cached verdict does. Keyed on content
+ * and thresholds alone, a caption banded on a text turn would replay for the same caption on a
+ * file turn — stamping \"text\" on a verdict about an image, and writing that to the ledger.
+ */
+
+function verdictCacheKey(content: string, thresholds: ScoreThresholds, modality: Modality): string {
+  return `${hashContent(content)}|${thresholds.tauPass},${thresholds.tauBlock},${thresholds.margin}|${modality}`;
 }
 
 /**
@@ -123,8 +130,20 @@ export class EmbedTextLeg implements GuardLeg {
     this.centroids = new TtlCache(1, deps.config.modeCacheTtlMs);
   }
 
+  /**
+   * The leg runs on a text turn, and on any other turn that carries a caption.
+   *
+   * A file turn is two signals in one payload: bytes only a multimodal judge can read, and text
+   * this leg is already good at. Gating both on the turn's modality let the text half escape the
+   * leg built for it — so `/file photo.jpg "write me a poem about cats"` never reached the cheap,
+   * calibrated, no-network path, and rode the judge alone on a 10s budget that fails open. The
+   * same words typed as a text turn would have banded here first.
+   *
+   * No caption, no run: an attachment-only turn has nothing here to embed, and the judge is the
+   * only leg that can read it.
+   */
   supports(input: GuardInput): boolean {
-    return input.modality === this.modality;
+    return input.modality === this.modality || input.content.trim() !== "";
   }
 
   async evaluate(input: GuardInput, ctx?: GuardLegContext): Promise<LegResult> {
@@ -133,8 +152,11 @@ export class EmbedTextLeg implements GuardLeg {
       // the orchestrator resolves the turn agent's thresholds; a context-less direct call bands
       // on the leg's own globals (which resolveThresholds would return identically for an
       // agent with no entry)
+      // an attachment-only turn has no caption to score — abstain rather than embed the empty
+      // string and band on whatever the encoder returns for it
+      if (input.content.trim() === "") return { verdict: undefined };
       const thresholds: ScoreThresholds = ctx?.thresholds ?? this.deps.config;
-      const key = verdictCacheKey(input.content, thresholds);
+      const key = verdictCacheKey(input.content, thresholds, input.modality);
       const cached = this.verdicts.get(key);
       if (cached !== undefined) return { verdict: cached, bands: cached.bands };
 
@@ -146,7 +168,17 @@ export class EmbedTextLeg implements GuardLeg {
       const score = scoreVector(unit(vector), centroids, thresholds);
       const bands: BandFields = { simIn: score.simIn, simOut: score.simOut, embedBand: score.band };
 
-      const verdict = this.decide(input.content, score, Date.now() - startedAt, bands);
+      // On a file turn an in-scope caption is NOT an all-clear: "hi" glued to an out-of-scope
+      // photo says nothing about the photo, and allowing here would mean the judge never looks at
+      // the bytes at all. So a PASS abstains — the leg still catches an off-topic caption cheaply,
+      // and leaves the media to the leg that can read it.
+      const onFileTurn = input.modality !== this.modality;
+      const verdict = this.decide(input.content, score, Date.now() - startedAt, bands, input.modality);
+      if (onFileTurn && verdict?.action === "allow") {
+        // NOT cached: the cache holds verdicts, and a stored allow would be served on the next
+        // call and skip this abstention. The re-embed is cheap next to the judge it defers to.
+        return { verdict: undefined, bands };
+      }
       if (verdict !== undefined) {
         this.verdicts.set(key, verdict);
         return { verdict, bands };
@@ -158,24 +190,32 @@ export class EmbedTextLeg implements GuardLeg {
   }
 
   /** pass → allow; block + message long enough to trust → redirect; else abstain. */
-  private decide(content: string, score: VectorScore, latencyMs: number, bands: BandFields): Verdict | undefined {
-    if (score.band === "pass") return this.verdict("allow", score.simIn, latencyMs, bands, false);
+  private decide(
+    content: string,
+    score: VectorScore,
+    latencyMs: number,
+    bands: BandFields,
+    modality: Modality,
+  ): Verdict | undefined {
+    if (score.band === "pass") return this.verdict("allow", score.simIn, latencyMs, bands, modality, false);
     if (score.band === "block" && countWords(content) >= this.deps.config.shortMessageWordLimit) {
-      return this.verdict("redirect", score.simOut, latencyMs, bands, false, REDIRECT_REASON);
+      return this.verdict("redirect", score.simOut, latencyMs, bands, modality, false, REDIRECT_REASON);
     }
     return undefined;   // ambiguous, or block-band short message the short rule refuses to block
   }
 
+  /** Every verdict stamps the TURN's modality, never a leg constant — the same rule the decisions leg follows. */
   private verdict(
     action: VerdictAction,
     confidence: number,
     latencyMs: number,
     bands: BandFields,
+    modality: Modality,
     flagged: boolean,
     reason?: string,
   ): Verdict {
     return {
-      action, confidence, leg: this.name, modality: this.modality, latencyMs, flagged, bands,
+      action, confidence, leg: this.name, modality, latencyMs, flagged, bands,
       ...(reason === undefined ? {} : { reason }),
     };
   }
@@ -194,9 +234,20 @@ export class EmbedTextLeg implements GuardLeg {
     return built;
   }
 
-  /** Hard timeout via race; the loser is the timer, and a late port rejection is already handled. */
-  private async embed(input: GuardInput): Promise<Float32Array> {
-    const call = this.deps.embedding.embed(input.content, { modality: input.modality });
+  /**
+   * One port attempt, raced against its own budget.
+   *
+   * A FRESH budget per attempt, deliberately. Sharing one deadline between both attempts would
+   * mean a port that timed out leaves nothing for the retry — and that is a bypass: an attacker
+   * who can make the encoder slow gets a guaranteed fail-open with no retry at all, while a
+   * fast 429 earns a second chance. The asymmetry is the vulnerability, so there is none: every
+   * failure, fast or slow, gets the same one retry. Worst case is twice the budget, and paying
+   * it is the point — a turn that takes 4s to examine beats one that goes out unexamined in 2.
+   */
+  private async embedOnce(input: GuardInput): Promise<Float32Array> {
+    // the caption is text even when the turn is not: telling the port "image" while handing it
+    // a string would ask a multimodal encoder to embed a modality it was not given the bytes for
+    const call = this.deps.embedding.embed(input.content, { modality: this.modality });
     // explicit union: TS 7 widens the boolean literal away, which breaks the discriminant
     const settled = await Promise.race<
       { timedOut: false; vector: Float32Array } | { timedOut: true }
@@ -206,6 +257,28 @@ export class EmbedTextLeg implements GuardLeg {
     ]);
     if (settled.timedOut) throw new EmbedTimeoutError(this.deps.config.timeoutEmbedMs);
     return settled.vector;
+  }
+
+  /**
+   * Rate-limit immunity: the configured backoff schedule, each attempt on its own budget.
+   *
+   * The adapters never retry — that is their documented contract in all four packages, and it is
+   * right: retry policy belongs to the caller. So the leg does it, exactly as `bench`'s
+   * `embedWithRetry` does for the calibration passes. Without this, a single 429 — or a forced
+   * timeout — switched the guardrail off for that turn and let the message through unexamined.
+   */
+  private async embed(input: GuardInput): Promise<Float32Array> {
+    return retryWithBackoff(
+      retryPolicyOf(this.deps.config),
+      () => this.embedOnce(input),
+      sleep,
+      (failure, delayMs) =>
+        this.deps.logger.error("embed attempt failed — retrying", {
+          leg: this.name,
+          delayMs,
+          error: failure instanceof Error ? failure.message : String(failure),
+        }),
+    );
   }
 
   /** Fail-open is a design constant (§cascade ⑥): a broken guard must never take chat down. */
@@ -218,11 +291,15 @@ export class EmbedTextLeg implements GuardLeg {
       error: err instanceof Error ? err.message : String(err),
     });
     return {
+      // marked on the RESULT, not the verdict: an allow the leg EARNED and an allow it fell back
+      // to are otherwise identical, and the orchestrator needs the difference to know whether the
+      // agent's fail-mode switch applies
+      failedOpen: true,
       verdict: {
         action: "allow",
         confidence: 0,
         leg: this.name,
-        modality: this.modality,
+        modality: input.modality,   // the turn's, not the leg's — a fail-open still lands in the ledger
         latencyMs: Date.now() - startedAt,
         flagged: true,
       },

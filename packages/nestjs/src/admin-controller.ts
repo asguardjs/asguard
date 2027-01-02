@@ -98,6 +98,10 @@ export class GuardAdminController {
       // the console caller may have no identity: an omitted key is core's anonymous turn
       identityKey: body.identityKey ?? "",
       agent: body.agent,
+      // the file-turn fields ride through only when named — a text turn forwards exactly what
+      // it always did (an absent modality is core's "text")
+      ...(body.modality === undefined ? {} : { modality: body.modality }),
+      ...(body.attachments === undefined ? {} : { attachments: body.attachments }),
     });
     return this.toResult(verdict);
   }

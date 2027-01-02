@@ -5,8 +5,8 @@
 - `createPgStores()` — replaces the in-memory `StoresBundle` defaults; one
   factory, every option documented in this package's README.
 - Per-store factories: `createPgAnchorStore`, `createPgDriftStore`,
-  `createPgModeStore`, plus the pg verdict sink — compose them only when
-  `createPgStores()` genuinely doesn't fit.
+  `createPgModeStore`, `createPgThresholdStore`, plus the pg verdict sink —
+  compose them only when `createPgStores()` genuinely doesn't fit.
 - `toPgVector` / `fromPgVector` / `assertUnitVector` — the pgvector boundary;
   `AsguardPgError` for typed failures; `ledger-read` backs the admin API's
   ledger queries.

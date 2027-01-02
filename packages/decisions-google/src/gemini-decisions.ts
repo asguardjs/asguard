@@ -83,6 +83,14 @@ export function createGeminiDecisions(opts: GeminiDecisionsOptions): DecisionPor
 
   return {
     ask: async (input: GuardInput, questions: readonly string[]): Promise<DecisionAnswer[]> => {
+      // the v1 slice is text-only: an attachment arriving here would be dropped unheard,
+      // so refuse before any SDK call — evidence loss must throw, never degrade
+      if (input.attachments?.length) {
+        throw new AsguardAdapterError(
+          "MALFORMED_INPUT",
+          "gemini-decision-1 accepts text turns only — attachments need createGeminiDecisionsV2",
+        );
+      }
       // one flat array of TextContent blocks: the context turns oldest-first, the current
       // message last — the decisions API has no role/parts envelope, only ordered blocks
       const inputBlocks = [
@@ -121,7 +129,7 @@ export function createGeminiDecisions(opts: GeminiDecisionsOptions): DecisionPor
   };
 }
 
-/** Clamp into 0..1: 1 stays 1, -0.5 becomes 0. */
-function clamp01(value: number): number {
+/** Clamp into 0..1: 1 stays 1, -0.5 becomes 0. Exported for internal reuse — the v2 adapter (gemini-decisions-v2) shares it. */
+export function clamp01(value: number): number {
   return Math.min(1, Math.max(0, value));
 }

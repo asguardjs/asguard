@@ -8,7 +8,7 @@ import { createPgAnchorStore } from "../src/pg-anchor-store";
 import { createPgVerdictSink, type PgSinkInput } from "../src/pg-verdict-sink";
 import { AsguardPgError } from "../src/error";
 import { provisionAnchors, provisionVerdicts } from "../src/schema";
-import { corpusModelVersions, getVerdict, ledgerStats, recentVerdicts } from "../src/ledger-read";
+import { corpusModelVersions, getVerdict, judgePairRows, ledgerStats, recentVerdicts } from "../src/ledger-read";
 import { describePg, PG_URL } from "./pg-harness";
 
 /** A minimal verdict: only core's required `Verdict` fields plus the port's two identity keys. */
@@ -56,10 +56,11 @@ function unitVector768(): Float32Array {
   return vector;
 }
 
-/** The exact key set of a `VerdictRecord` — the twelve `LedgerRow` fields plus four row-only extras. */
+/** The exact key set of a `VerdictRecord` — the seventeen `LedgerRow` fields plus four row-only extras. */
 const RECORD_KEYS = [
-  "action", "agent", "decisionsP", "embedBand", "embedModel", "embedding", "flagged",
-  "id", "identityKey", "lang", "latencyMs", "leg", "messageId", "originalAction", "sessionId", "ts",
+  "action", "agent", "confidence", "decisionsBand", "decisionsP", "embedBand", "embedModel",
+  "embedding", "flagged", "id", "identityKey", "lang", "latencyMs", "leg", "messageId",
+  "modality", "originalAction", "sessionId", "ts", "v2Band", "v2P",
 ].sort();
 
 /**
@@ -155,11 +156,12 @@ describePg("ledger read surface", () => {
 
     const summary = await ledgerStats({ pool });
 
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       total: 3,
       allowed: 2,
       deflected: 1,
       ambiguous: 1,
+      failedOpen: 0, // none of these fixtures failed open — the count is a real zero, not a default
       byLeg: { "embed-text": 1, orchestrator: 2 },
     });
   });
@@ -189,11 +191,12 @@ describePg("ledger read surface", () => {
 
     const summary = await ledgerStats({ pool });
 
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       total: 4,
       allowed: 1,
       deflected: 3, // redirect literal + block literal + the would-have-block
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: { decisions: 1, drift: 1, orchestrator: 2 },
     });
   });
@@ -203,27 +206,29 @@ describePg("ledger read surface", () => {
 
     const summary = await ledgerStats({ pool });
 
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       total: 1,
       allowed: 1,
       deflected: 0,
       ambiguous: 1, // the band bucket, NOT a third exclusive pile
+      failedOpen: 0,
       byLeg: { "embed-text": 1 },
     });
   });
 
   it("an empty ledger reads as zeros with an empty byLeg — and the feed is empty", async () => {
-    expect(await ledgerStats({ pool })).toEqual({
+    expect(await ledgerStats({ pool })).toMatchObject({
       total: 0,
       allowed: 0,
       deflected: 0,
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: {},
     });
     expect(await recentVerdicts({ pool })).toEqual([]);
   });
 
-  it("recentVerdicts is newest-first, carries the effective action, and exposes exactly twelve fields — no raw text", async () => {
+  it("recentVerdicts is newest-first, carries the effective action, and exposes exactly seventeen fields — no raw text", async () => {
     await seed(pool, { leg: "orchestrator", agent: "ledger-read/oldest" });
     await pause(5);
     await seed(pool, {
@@ -264,11 +269,14 @@ describePg("ledger read surface", () => {
     expect(newest.ts).toBeInstanceOf(Date);
     expect(newest.identityKey).toBe("ledger-read/identity");
     expect(newest.sessionId).toBe("s-feed"); // mapped from session_id, verbatim
+    expect(newest.modality).toBe("text");
+    expect(newest.confidence).toBeCloseTo(0.77, 5);
 
     const middle = rows[1]!;
     expect(middle.action).toBe("redirect"); // literal — nothing was rewritten
     expect(middle.originalAction).toBeNull();
     expect(middle.decisionsP).toBeCloseTo(0.98, 5); // float4 column — never compared exactly
+    expect(middle.decisionsBand).toBeNull(); // the row banded without naming a band
     expect(middle.sessionId).toBeNull(); // the row carries no session, the field still exists
 
     const oldest = rows[2]!;
@@ -277,12 +285,15 @@ describePg("ledger read surface", () => {
     expect(oldest.embedBand).toBeNull();
     expect(oldest.decisionsP).toBeNull();
     expect(oldest.sessionId).toBeNull();
+    expect(oldest.v2P).toBeNull(); // no v2 twin ran on this verdict
+    expect(oldest.v2Band).toBeNull();
 
-    // Privacy pin, by shape: exactly these twelve fields — any stowaway key (`content`,
+    // Privacy pin, by shape: exactly these seventeen fields — any stowaway key (`content`,
     // `utterance`, …) fails, because the ledger has nowhere for a user's words.
     const expectedKeys = [
-      "action", "agent", "decisionsP", "embedBand", "flagged", "id", "identityKey",
-      "latencyMs", "leg", "originalAction", "sessionId", "ts",
+      "action", "agent", "confidence", "decisionsBand", "decisionsP", "embedBand", "flagged",
+      "id", "identityKey", "latencyMs", "leg", "modality", "originalAction", "sessionId", "ts",
+      "v2Band", "v2P",
     ].sort();
     for (const row of rows) {
       expect(Object.keys(row).sort()).toEqual(expectedKeys);
@@ -405,7 +416,7 @@ describePg("ledger read surface", () => {
     });
   });
 
-  it("getVerdict returns the full record — the twelve LedgerRow fields plus lang, messageId, and the round-tripped embedding with its stamp", async () => {
+  it("getVerdict returns the full record — the seventeen LedgerRow fields plus lang, messageId, and the round-tripped embedding with its stamp", async () => {
     await seed(pool, {
       leg: "embed-text",
       flagged: true,
@@ -421,7 +432,7 @@ describePg("ledger read surface", () => {
     const record = await getVerdict({ pool }, await idByAgent(pool, "ledger-read/by-id-embedded"));
     expect(record).toBeDefined();
 
-    // The twelve `LedgerRow` fields, carrying the same semantics the feed promises.
+    // The seventeen `LedgerRow` fields, carrying the same semantics the feed promises.
     expect(record!.ts).toBeInstanceOf(Date);
     expect(record!.agent).toBe("ledger-read/by-id-embedded");
     expect(record!.identityKey).toBe("ledger-read/identity");
@@ -448,11 +459,11 @@ describePg("ledger read surface", () => {
     expect(record!.embedding!.vector[767]).toBeCloseTo(0.5, 6);
     expect(record!.embedding!.modelVersion).toBe("ledger-read-m1");
 
-    // The shape pin: exactly the twelve feed fields plus the four row-only extras.
+    // The shape pin: exactly the seventeen feed fields plus the four row-only extras.
     expect(Object.keys(record!).sort()).toEqual(RECORD_KEYS);
   });
 
-  it("a verdict without an embedding carries no vector and null provenance — and the shape stays sixteen keys", async () => {
+  it("a verdict without an embedding carries no vector and null provenance — and the shape stays twenty-one keys", async () => {
     await seed(pool, { leg: "orchestrator", agent: "ledger-read/by-id-plain" });
 
     const record = await getVerdict({ pool }, await idByAgent(pool, "ledger-read/by-id-plain"));
@@ -466,6 +477,142 @@ describePg("ledger read surface", () => {
 
     // The key set never grows or shrinks with a row's contents.
     expect(Object.keys(record!).sort()).toEqual(RECORD_KEYS);
+  });
+
+  it("the v2 pair rides the feed AND the record — and a row without one reads null on every field", async () => {
+    // The twin leg's telemetry, exactly as a judge-pair verdict bands it: a raw probability
+    // and its band, beside the v1 decisions pair for a later calibration fit to compare.
+    await seed(pool, {
+      modality: "image",
+      confidence: 0.31,
+      bands: { decisionsP: 0.7, decisionsBand: "redirect", v2P: 0.42, v2Band: "abstain" },
+      agent: "ledger-read/v2-pair",
+    });
+    await pause(5);
+    await seed(pool, { agent: "ledger-read/v2-absent" }); // no v2 twin ran on this verdict
+
+    const rows = await recentVerdicts({ pool });
+    const pair = rows.find((row) => row.agent === "ledger-read/v2-pair")!;
+    expect(pair.modality).toBe("image");
+    expect(pair.confidence).toBeCloseTo(0.31, 5);
+    expect(pair.decisionsBand).toBe("redirect");
+    expect(pair.v2P).toBeCloseTo(0.42, 5); // float4 column — never compared exactly
+    expect(pair.v2Band).toBe("abstain");
+
+    const absent = rows.find((row) => row.agent === "ledger-read/v2-absent")!;
+    expect(absent.modality).toBe("text");
+    expect(absent.confidence).toBeCloseTo(0.77, 5);
+    expect(absent.decisionsBand).toBeNull();
+    expect(absent.v2P).toBeNull();
+    expect(absent.v2Band).toBeNull();
+
+    const record = await getVerdict({ pool }, await idByAgent(pool, "ledger-read/v2-pair"));
+    expect(record).toBeDefined();
+    expect(record!.modality).toBe("image");
+    expect(record!.confidence).toBeCloseTo(0.31, 5);
+    expect(record!.decisionsBand).toBe("redirect");
+    expect(record!.v2P).toBeCloseTo(0.42, 5);
+    expect(record!.v2Band).toBe("abstain");
+  });
+
+  // The calibration read: the pair projection only, the effective action included — the fit
+  // labels shadow rows by what they meant, never by what shadow wrote.
+  it("judgePairRows projects exactly the pair columns and reports the effective action", async () => {
+    await seed(pool, {
+      leg: "decisions",
+      confidence: 0.9,
+      bands: { decisionsP: 0.98, decisionsBand: "redirect", v2P: 0.1 },
+      signals: { originalAction: "redirect" }, // shadow wrote the literal `allow`
+      agent: "pair/shadow-decisions",
+    });
+    await seed(pool, { leg: "decisions", bands: { decisionsBand: "abstain", v2P: 0.5 }, agent: "pair/carveout" });
+    await seed(pool, { action: "block", leg: "drift", bands: { v2P: 0.95 }, agent: "pair/block" });
+    await seed(pool, {
+      modality: "image",
+      leg: "decisions",
+      bands: { decisionsBand: "allow", v2P: 0.2 },
+      agent: "pair/image",
+    });
+    await seed(pool, { agent: "pair/no-twin" });
+
+    const rows = await judgePairRows({ pool });
+
+    // No leg filter, no v2 filter: the reader is faithful, exclusions are the labeler's job.
+    expect(rows).toHaveLength(5);
+    expect(rows[0]!.agent).toBe("pair/no-twin"); // newest first — ts DESC with id DESC behind it
+
+    const shadow = rows.find((row) => row.agent === "pair/shadow-decisions")!;
+    expect(shadow.action).toBe("redirect"); // COALESCE — the literal column said allow
+    expect(shadow.decisionsBand).toBe("redirect");
+    expect(shadow.v2P).toBeCloseTo(0.1, 5); // float4 column — never compared exactly
+    expect(shadow.confidence).toBeCloseTo(0.9, 5);
+    expect(shadow.modality).toBe("text");
+    expect(shadow.leg).toBe("decisions");
+    expect(shadow.flagged).toBe(false);
+    expect(shadow.ts).toBeInstanceOf(Date);
+
+    // The projection pin: nine fields and no more — no identityKey, sessionId, or reason,
+    // because the fit needs none of them and the ledger has nowhere for a user's words.
+    const pairKeys = [
+      "action", "agent", "confidence", "decisionsBand", "flagged", "leg", "modality", "ts", "v2P",
+    ].sort();
+    for (const row of rows) {
+      expect(Object.keys(row).sort()).toEqual(pairKeys);
+    }
+  });
+
+  it("judgePairRows is unbounded by default, and honors an explicit limit and a sinceTs floor", async () => {
+    for (let i = 0; i < 12; i += 1) {
+      await seed(pool, { agent: `pair/limit-${String(i).padStart(2, "0")}` });
+      await pause(3); // distinct ts values, so "the last N written" is well-defined
+    }
+
+    // No default cap: a fit that asked for the ledger must not silently read its newest ten.
+    expect(await judgePairRows({ pool })).toHaveLength(12);
+    expect((await judgePairRows({ pool }, { limit: 3 })).map((row) => row.agent)).toEqual([
+      "pair/limit-11",
+      "pair/limit-10",
+      "pair/limit-09",
+    ]);
+    expect(await judgePairRows({ pool }, { limit: 0 })).toEqual([]);
+
+    await pause(10);
+    const cutoff = new Date();
+    await pause(10);
+    await seed(pool, { bands: { v2P: 0.3 }, agent: "pair/since-a" });
+    await pause(3);
+    await seed(pool, { bands: { v2P: 0.6 }, agent: "pair/since-b" });
+
+    const since = await judgePairRows({ pool }, { sinceTs: cutoff });
+    expect(since.map((row) => row.agent)).toEqual(["pair/since-b", "pair/since-a"]);
+    expect(since[0]!.v2P).toBeCloseTo(0.6, 5);
+  });
+
+  it("judgePairRows breaks a same-instant tie by id DESC — the feed's tiebreak rides the projection too", async () => {
+    await seed(pool, { bands: { v2P: 0.1 }, agent: "pair/tie-lower-id" });
+    await pause(5);
+    await seed(pool, { bands: { v2P: 0.2 }, agent: "pair/tie-higher-id" });
+
+    // The sink cannot mint a tie (one transaction per row), so both rows are pinned to a single
+    // instant — with the clock out of the picture, only the `id DESC` tiebreak can order them.
+    await pool.query(`UPDATE "asguard".asguard_verdicts SET ts = now() WHERE agent LIKE 'pair/tie-%'`);
+
+    const rows = await judgePairRows({ pool });
+    expect(rows.map((row) => row.agent)).toEqual(["pair/tie-higher-id", "pair/tie-lower-id"]);
+  });
+
+  it("judgePairRows honors a custom schema — ITS verdict rows, and the default ledger stays out", async () => {
+    await seed(
+      pool,
+      { leg: "decisions", bands: { decisionsBand: "allow", v2P: 0.4 }, agent: "pair/custom" },
+      CUSTOM_SCHEMA,
+    );
+
+    const rows = await judgePairRows({ pool }, { schema: CUSTOM_SCHEMA });
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.agent).toBe("pair/custom");
+    expect(rows[0]!.action).toBe("allow");
+    expect(await judgePairRows({ pool })).toEqual([]);
   });
 
   it("an id that names no row reads undefined — the contract for 'no such verdict'", async () => {
@@ -519,11 +666,12 @@ describePg("ledger read surface", () => {
     await seed(pool, { agent: "ledger-read/custom-2", leg: "decisions" }, CUSTOM_SCHEMA);
 
     const summary = await ledgerStats({ pool }, { schema: CUSTOM_SCHEMA });
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       total: 2,
       allowed: 2,
       deflected: 0,
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: { "embed-text": 1, decisions: 1 },
     });
     expect((await recentVerdicts({ pool }, { schema: CUSTOM_SCHEMA })).map((r) => r.agent)).toEqual([
@@ -572,11 +720,12 @@ describePg("ledger read surface", () => {
     await seed(pool, { agent: "ledger-read/inlet" });
 
     // The dual inlet is the factory's contract: a caller with only a URL never builds a Pool.
-    expect(await ledgerStats({ connectionString: PG_URL as string })).toEqual({
+    expect(await ledgerStats({ connectionString: PG_URL as string })).toMatchObject({
       total: 1,
       allowed: 1,
       deflected: 0,
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: { "embed-text": 1 },
     });
     expect(await recentVerdicts({ connectionString: PG_URL as string })).toHaveLength(1);
@@ -681,4 +830,68 @@ describe("ledger read argument validation", () => {
     await recentVerdicts(deps, { limit: 0 }).catch(() => "the poisoned pool rejects the query");
     expect(attempts()).toBe(1);
   });
+
+  it("judgePairRows refuses a non-identifier schema and a non-integer limit before any pool access", async () => {
+    const { deps, attempts } = poisonedPool();
+    for (const schema of ['asguard"; DROP SCHEMA', "asguard ledger"]) {
+      const failure = await judgePairRows(deps, { schema })
+        .then(() => null)
+        .catch((err: unknown) => err);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(AsguardPgError);
+      // the schema guard's own message — the read surface reuses it, never forks it
+      expect((failure as Error).message).toContain("schema must match");
+    }
+    for (const limit of [-1, 1.5]) {
+      const failure = await judgePairRows(deps, { limit })
+        .then(() => null)
+        .catch((err: unknown) => err);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toBeInstanceOf(AsguardPgError);
+      expect((failure as Error).message).toContain("limit");
+      expect((failure as Error).message).toContain(String(limit));
+    }
+    expect(attempts()).toBe(0); // four refusals, zero round trips
+  });
+
+  it("judgePairRows surfaces PG_UNREACHABLE with the original error as cause", async () => {
+    const dead = new Pool({
+      connectionString: "postgres://postgres:asguard@127.0.0.1:5999/postgres",
+      connectionTimeoutMillis: 1000,
+    });
+    try {
+      const failure = await judgePairRows({ pool: dead })
+        .then(() => null)
+        .catch((err: unknown) => err);
+      expect(failure).toBeInstanceOf(AsguardPgError);
+      expect((failure as AsguardPgError).code).toBe("PG_UNREACHABLE");
+      expect((failure as AsguardPgError).cause).toBeInstanceOf(Error);
+    } finally {
+      await dead.end();
+    }
+  });
 });
+
+// describePg, not a bare describe: without ASGUARD_PG_TEST_URL this must SKIP with the rest of
+// the file rather than try to reach a database that was never promised
+describePg("ledger read surface — the band distribution per modality", () => {
+  it("counts embed_band and failed_open per modality, so caption drift is answerable", async () => {
+    const pool = new Pool({ connectionString: PG_URL as string, statement_timeout: 5000 });
+    try {
+      await pool.query(`TRUNCATE "asguard".asguard_verdicts`);
+      // a text turn that banded pass, a file turn that banded block, and one that failed open.
+      // The band rides in `bands`, which is where the sink reads it from.
+      await seed(pool, { modality: "text", bands: { embedBand: "pass" } });
+      await seed(pool, { modality: "image", bands: { embedBand: "block" } });
+      await seed(pool, { leg: "decisions", modality: "image", failedOpen: true });
+
+      const summary = await ledgerStats({ pool });
+
+      expect(summary.byModality.text).toEqual({ total: 1, embedPass: 1, embedAmbiguous: 0, embedBlock: 0, failedOpen: 0 });
+      expect(summary.byModality.image).toEqual({ total: 2, embedPass: 0, embedAmbiguous: 0, embedBlock: 1, failedOpen: 1 });
+    } finally {
+      await pool.end();
+    }
+  });
+});
+

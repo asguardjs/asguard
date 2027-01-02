@@ -12,6 +12,10 @@ export {
   DEFAULT_REDIRECT_COPY,
   DEFAULT_BLOCK_COPY,
   type AgentStatus,
+  type StoredThreshold,
+  type ThresholdFlip,
+  type ThresholdSource,
+  type ThresholdView,
 } from "./service";
 // DTO classes — bodies the ValidationPipe validates and replies Swagger documents. Classes,
 // not interfaces: they have to exist at runtime for both to read.
@@ -38,6 +42,8 @@ export { AnchorAdminController } from "./anchor-admin-controller";
 // The drift surface (memory-store-native, works on every boot) and the pg observability surface.
 export { DriftAdminController } from "./drift-admin-controller";
 export { ObservabilityAdminController } from "./observability-admin-controller";
+// The judge-bands surface: mounted separately, like every other operator controller.
+export { ThresholdsAdminController } from "./thresholds-admin-controller";
 export {
   DriftEntryDto,
   DriftListResult,
@@ -45,6 +51,13 @@ export {
   LedgerSummaryDto,
   VerdictRecordDto,
   VerdictsResult,
+  StoredThresholdDto,
+  StoredThresholdsResult,
+  ThresholdBandsDto,
+  ThresholdFlipDto,
+  ThresholdFlipResponse,
+  ThresholdsBody,
+  ThresholdViewDto,
 } from "./admin-dto";
 export { AsguardModule, type AsguardModuleOptions } from "./module";
 // The number `buildAsguardOpenAPIDocument` stamps as info.version, pinned to package.json by a test.
