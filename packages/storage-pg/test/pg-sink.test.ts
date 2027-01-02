@@ -7,6 +7,7 @@ import type { StoresBundle } from "@asguardjs/asguard-core";
 import { createPgStores } from "../src/create-pg-stores";
 import { createPgDriftStore } from "../src/pg-drift-store";
 import { createPgAnchorStore } from "../src/pg-anchor-store";
+import { createPgFailModeStore } from "../src/pg-fail-mode-store";
 import { createPgModeStore } from "../src/pg-mode-store";
 import { createPgThresholdStore } from "../src/pg-threshold-store";
 import { createPgVerdictSink, type PgSinkInput } from "../src/pg-verdict-sink";
@@ -47,6 +48,7 @@ const DDL_COLUMNS = [
   "sim_in", "sim_out", "embed_band", "decisions_p", "decisions_band", "latency_ms", "reason",
   "original_action", "embedding", "message_id", "lang", "session_id", "embed_model", "created_at",
   "v2_p", "v2_band",
+  "failed_open",
 ];
 
 /** The single row the case just wrote, by its agent key — the ledger's only read path here. */
@@ -90,13 +92,14 @@ describePg("pg verdict sink", () => {
   const make = async (): Promise<StoresBundle> => {
     await pool.query(
       "TRUNCATE \"asguard\".asguard_anchors, \"asguard\".asguard_agent_modes, \"asguard\".asguard_drift, " +
-        '"asguard".asguard_thresholds, "asguard".asguard_verdicts',
+        '"asguard".asguard_fail_modes, "asguard".asguard_thresholds, "asguard".asguard_verdicts',
     );
     return {
       anchorStore: createPgAnchorStore(pool),
       modeStore: createPgModeStore(pool),
       driftStore: createPgDriftStore(pool),
       thresholdStore: createPgThresholdStore(pool),
+      failModeStore: createPgFailModeStore(pool),
       verdictSink: createPgVerdictSink(pool),
     };
   };
@@ -296,9 +299,9 @@ describePg("pg verdict sink", () => {
     );
     const columns = result.rows.map((row) => row.column_name).sort();
 
-    // The exact DDL list (CREATE TABLE plus the additive ALTERs: embed_model, then the v2
-    // pair), no more, no less: a new column means the schema moved and this pin must be
-    // re-cut.
+    // The exact DDL list (CREATE TABLE plus the additive ALTERs: embed_model, session_id, the
+    // v2 pair, then failed_open), no more, no less: a new column means the schema moved and
+    // this pin must be re-cut.
     expect(columns).toEqual([...DDL_COLUMNS].sort());
 
     for (const forbidden of ["content", "text", "utterance", "message"]) {
@@ -369,6 +372,26 @@ describePg("pg verdict sink", () => {
       expect((failure as AsguardPgError).cause).toBeInstanceOf(Error);
     } finally {
       await dead.end();
+    }
+  });
+});
+
+// describePg, not a bare describe: without ASGUARD_PG_TEST_URL this must SKIP with the rest of
+// the file rather than try to reach a database that was never promised
+describePg("pg verdict sink — a fail-open is a column, not a log line", () => {
+  it("a marked verdict lands failed_open = true, and the ledger can count it", async () => {
+    const pool = new Pool({ connectionString: PG_URL as string, statement_timeout: 5000 });
+    try {
+      const sink = createPgVerdictSink(pool);
+      await pool.query(`TRUNCATE "asguard".asguard_verdicts`);
+      await sink.write(minimalVerdict({ failedOpen: true }));
+      await sink.write(minimalVerdict({}));
+      const row = await pool.query(
+        `SELECT count(*) FILTER (WHERE failed_open)::int AS marked, count(*) FILTER (WHERE failed_open IS NULL)::int AS unmarked FROM "asguard".asguard_verdicts`,
+      );
+      expect(row.rows[0]).toEqual({ marked: 1, unmarked: 1 });
+    } finally {
+      await pool.end();
     }
   });
 });

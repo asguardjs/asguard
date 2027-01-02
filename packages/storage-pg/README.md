@@ -77,9 +77,9 @@ console.log(stores.info);
 
 ## Schema
 
-The five tables live under a **dedicated schema — `"asguard"` by default — and never in
+The six tables live under a **dedicated schema — `"asguard"` by default — and never in
 `public`**. Provisioning starts with `CREATE SCHEMA IF NOT EXISTS "asguard"` and every
-statement this package runs (the DDL, all five stores' SQL, retention's DELETE) is
+statement this package runs (the DDL, all six stores' SQL, retention's DELETE) is
 schema-qualified, so asguard's tables coexist with your own under one schema and nothing in
 `public` is ever touched. Name your own with the `schema` option:
 
@@ -240,9 +240,31 @@ playground or any other consumer:
 import { ledgerStats, recentVerdicts } from "@asguardjs/asguard-storage-pg";
 
 const stats = await ledgerStats({ connectionString: process.env.DATABASE_URL });
-// { total, allowed, deflected, ambiguous, byLeg: { "embed-text": 12, … } }
+// {
+//   total, allowed, deflected, ambiguous,
+//   failedOpen,                                  // turns that went out UNEXAMINED
+//   byLeg: { "embed-text": 12, … },
+//   byModality: { image: { total, embedPass, embedAmbiguous, embedBlock, failedOpen }, … },
+// }
 const rows = await recentVerdicts({ pool }, { schema: "myapp_asguard", limit: 20 });
 ```
+
+### Two counts worth reading together
+
+`failedOpen` is how many verdicts exist only because the guard **could not evaluate** — a
+port was down, timed out, or answered garbage. It is not `flagged`: flagged means "allowed
+despite a signal that would have deflected", which an allow the guard *earned* can also be.
+`failed_open` is its own column, arriving by the same additive `ALTER` as `embed_model`,
+and pre-column rows read `NULL` rather than `false` — they are not "known not to have
+failed open", they are "from before anyone asked".
+
+`byModality` is the band distribution per modality. **A nonzero `embedBlock` on a non-text
+modality is a false deflection waiting to be found**: the embed thresholds were fitted on
+typed messages, and the bench's `judge-rows` excludes every non-text row, so the fit has
+never seen a caption. Read it before you refit anything — if captions band ambiguous and
+pass almost always, there is nothing to fix.
+
+Both reach the playground's `/ledger` and the NestJS admin `GET /ledger`.
 
 `ledgerStats` is the calibration view, **bucketed on the effective action** —
 `COALESCE(original_action, action)`. In shadow (the ship state, and the posture dogfooding

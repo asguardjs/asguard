@@ -785,6 +785,42 @@ export class LedgerSummaryDto {
     example: { "embed-text": 60, decisions: 30, drift: 10 },
   })
   byLeg!: Record<string, number>;
+
+  @ApiProperty({
+    description: "Verdicts that exist only because the guard could not evaluate — a port was "
+      + "down, timed out, or answered garbage. Overlaps allowed and deflected: a fail-closed "
+      + "turn is counted in both. This is the number that says how much protection was actually "
+      + "delivered, as opposed to how many verdicts were written.",
+    type: Number,
+  })
+  failedOpen!: number;
+
+  @ApiProperty({
+    description: "The embed-band distribution per modality. A nonzero block count on a "
+      + "non-text modality is a false deflection waiting to be found — the thresholds were "
+      + "fitted on typed messages, and never saw a caption.",
+    required: false,
+    nullable: true,
+  })
+  byModality!: Record<string, ModalityBandsDto>;
+}
+
+/** One modality's slice of the ledger: how its verdicts banded, and how many went unexamined. */
+export class ModalityBandsDto {
+  @ApiProperty({ description: "Every verdict the ledger holds for this modality.", type: Number })
+  total!: number;
+
+  @ApiProperty({ description: "embed_band = 'pass'.", type: Number })
+  embedPass!: number;
+
+  @ApiProperty({ description: "embed_band = 'ambiguous'.", type: Number })
+  embedAmbiguous!: number;
+
+  @ApiProperty({ description: "embed_band = 'block'.", type: Number })
+  embedBlock!: number;
+
+  @ApiProperty({ description: "Verdicts for this modality that failed open.", type: Number })
+  failedOpen!: number;
 }
 
 // The judge-bands surface. The service's own types (`ThresholdView`, `ThresholdFlip`,

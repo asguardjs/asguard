@@ -4,6 +4,7 @@ import {
   type GuardInput, type GuardLeg, type GuardLegContext, type LegResult, type LoggerPort, type Modality,
   type ThresholdOverrides, type TopicGuardConfig, type Verdict, type VerdictAction,
 } from "../types";
+import { retryPolicyOf, retryWithBackoff } from "./retry";
 
 /** The five thresholds a context (or the deps' globals) always carries in full. */
 type ResolvedThresholds = Required<ThresholdOverrides>;
@@ -157,15 +158,38 @@ export class DecisionsLeg implements GuardLeg {
     const budget = input.attachments?.length
       ? (this.deps.config.timeoutDecisionsFileMs ?? 10_000)
       : this.deps.config.timeoutDecisionsMs;
-    const call = this.deps.decisions.ask(escalated, this.deps.config.questions);
+    return retryWithBackoff(
+      retryPolicyOf(this.deps.config),
+      () => this.askOnce(escalated, budget),
+      sleep,
+      (failure, delayMs) =>
+        this.deps.logger.error("decisions attempt failed — retrying", {
+          leg: this.name,
+          budgetMs: budget,
+          delayMs,
+          error: failure instanceof Error ? failure.message : String(failure),
+        }),
+    );
+  }
+
+  /**
+   * One port attempt, raced against its own budget.
+   *
+   * A FRESH budget per attempt, deliberately. Sharing one deadline would mean a timed-out port
+   * leaves nothing for the retry — a bypass, since an attacker who can make the judge slow would
+   * get a guaranteed fail-open while a fast 429 earned a second chance. Every failure gets the
+   * same one retry; the worst case is twice the budget, and paying it is the point.
+   */
+  private async askOnce(input: GuardInput, budgetMs: number): Promise<DecisionAnswer[]> {
+    const call = this.deps.decisions.ask(input, this.deps.config.questions);
     // explicit union: TS 7 widens the boolean literal away, which breaks the discriminant
     const settled = await Promise.race<
       { timedOut: false; answers: DecisionAnswer[] } | { timedOut: true }
     >([
       call.then((answers) => ({ timedOut: false as const, answers })),
-      sleep(budget).then(() => ({ timedOut: true as const })),
+      sleep(budgetMs).then(() => ({ timedOut: true as const })),
     ]);
-    if (settled.timedOut) throw new DecisionTimeoutError(budget);
+    if (settled.timedOut) throw new DecisionTimeoutError(budgetMs);
     return settled.answers;
   }
 
@@ -179,6 +203,10 @@ export class DecisionsLeg implements GuardLeg {
       error: err instanceof Error ? err.message : String(err),
     });
     return {
+      // marked on the RESULT, not the verdict: an allow the leg EARNED and an allow it fell back
+      // to are otherwise identical, and the orchestrator needs the difference to know whether the
+      // agent's fail-mode switch applies
+      failedOpen: true,
       verdict: {
         action: "allow",
         confidence: 0,

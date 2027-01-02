@@ -81,7 +81,11 @@ function fakeLogger() {
 // The brief's redirect fixture ("poem about Paris", 3 words) must reach the block band, so this
 // fixture drops the short-message limit to 2: "poem about Paris" (3 words) redirects while "cake"
 // (1 word) abstains on the short rule. DEFAULT_CONFIG's limit of 6 is pinned separately below.
-const LEG_CONFIG: TopicGuardConfig = { ...DEFAULT_CONFIG, shortMessageWordLimit: 2 };
+const LEG_CONFIG: TopicGuardConfig = {
+  ...DEFAULT_CONFIG,
+  shortMessageWordLimit: 2,
+  retryJitter: 0, // with a spread, the attempts that fit the window are random — counts would flake
+};
 
 function makeLeg(opts: {
   rows?: AnchorRow[];
@@ -189,12 +193,30 @@ describe("buildCentroids", () => {
 });
 
 describe("EmbedTextLeg", () => {
-  it("supports only the text modality", () => {
+  it("supports a text turn, and a file turn that carries a caption", () => {
     const { leg } = makeLeg();
     expect(leg.name).toBe("embed-text");
-    expect(leg.modality).toBe("text");
+    expect(leg.modality).toBe("text"); // the leg's own constant: what it is BUILT for
     expect(leg.supports(guardInput("anything"))).toBe(true);
-    expect(leg.supports({ ...guardInput("anything"), modality: "image" })).toBe(false);
+    // a file turn is two signals in one payload: bytes only a multimodal judge can read, and
+    // text the embed leg is already good at. Gating both on the turn's modality let the text
+    // half escape the leg built for it — so the caption is embedded whatever it rides on.
+    expect(leg.supports({ ...guardInput("what is in this photo?"), modality: "image" })).toBe(true);
+  });
+
+  it("a file turn with NO caption is left to the judge — there is nothing here to embed", () => {
+    const { leg } = makeLeg();
+    expect(leg.supports({ ...guardInput(""), modality: "image" })).toBe(false);
+    expect(leg.supports({ ...guardInput("   "), modality: "pdf" })).toBe(false);
+  });
+
+  it("on a file turn the verdict stamps the TURN's modality, never the leg's constant", async () => {
+    const { leg } = makeLeg();
+    const { verdict } = await leg.evaluate({ ...guardInput(""), modality: "image" });
+    expect(verdict).toBeUndefined(); // nothing to embed, so no verdict at all
+    const out = await leg.evaluate({ ...guardInput("booking a hotel in Rome"), modality: "image" });
+    expect(out.verdict?.modality).toBe("image"); // and when it does verdict, it says image
+    expect(out.verdict?.leg).toBe("embed-text");
   });
 
   it("in-scope message → ALLOW from the embed leg (pass band)", async () => {
@@ -242,6 +264,33 @@ describe("EmbedTextLeg", () => {
     expect(calls).toHaveLength(0);   // nothing to score against → no embedding call at all
   });
 
+  it("a fail-open on a FILE turn stamps the turn's modality too — it still lands in the ledger", async () => {
+    const failing = new EmbedTextLeg({
+      embedding: { embed: () => Promise.reject(new Error("encoder down")) },
+      anchors: {
+        load: () => Promise.reject(new Error("pgvector unreachable")),
+        upsert: async () => {
+          throw new Error("unused");
+        },
+        remove: async () => {},
+        removeByPack: async () => {},
+      },
+      config: LEG_CONFIG,
+      logger: { error: () => {} },
+      familyOf,
+    });
+    const { verdict } = await failing.evaluate({ ...guardInput("what is in this photo?"), modality: "image" });
+    expect(verdict).toMatchObject({ action: "allow", leg: "embed-text", modality: "image", flagged: true });
+  });
+
+  it("the verdict cache is keyed on the turn's modality — the same caption bands once per modality", async () => {
+    const { leg } = makeLeg();
+    const asText = await leg.evaluate(guardInput("booking a hotel in Rome"));
+    const asImage = await leg.evaluate({ ...guardInput("booking a hotel in Rome"), modality: "image" });
+    expect(asText.verdict?.modality).toBe("text");
+    expect(asImage.verdict?.modality).toBe("image"); // not a replay of the text verdict
+  });
+
   it("failing anchor store → fail-open ALLOW (evaluate never throws)", async () => {
     const { errors } = fakeLogger();
     const failing = new EmbedTextLeg({
@@ -277,8 +326,10 @@ describe("EmbedTextLeg", () => {
     const { leg, errors } = makeLeg({ embed: () => Promise.reject(new Error("embedding api down")) });
     const result = await leg.evaluate(guardInput("Greece trip"));
     expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
-    expect(errors).toHaveLength(1);
-    expect(errors[0]?.meta?.timedOut).toBe(false);
+    // 300ms a try, so all five attempts fit the 5s window: four retry notices, then the fail-open
+    expect(errors).toHaveLength(5);
+    expect(errors[0]?.message).toMatch(/retrying/);
+    expect(errors[4]?.meta?.timedOut).toBe(false);
   });
 
   it("never-resolving embedding port → timeout fail-open ALLOW under fake timers", async () => {
@@ -289,11 +340,13 @@ describe("EmbedTextLeg", () => {
       });
       const pending = leg.evaluate(guardInput("Greece trip"));
       await vi.advanceTimersByTimeAsync(1);   // flush microtasks: anchors load → embed → sleep armed
-      await vi.advanceTimersByTimeAsync(DEFAULT_CONFIG.timeoutEmbedMs);
+      // the whole schedule: budget, 100ms, budget, 500ms, budget — a forced timeout must cost an
+      // attacker every bit of it, not hand them a free fail-open
+      await vi.advanceTimersByTimeAsync(10_000);   // well past the window
       const result = await pending;
       expect(result.verdict).toMatchObject({ action: "allow", leg: "embed-text", flagged: true, confidence: 0 });
-      expect(errors).toHaveLength(1);
-      expect(errors[0]?.meta?.timedOut).toBe(true);
+      expect(errors).toHaveLength(5);               // the attempt cap binds before the window does
+      expect(errors[4]?.meta?.timedOut).toBe(true);
     } finally {
       vi.useRealTimers();
     }
@@ -382,6 +435,24 @@ describe("EmbedTextLeg — the evaluate context", () => {
     });
     expect(passed.bands?.embedBand).toBe("pass");
     expect(passed.verdict?.action).toBe("allow");
+  });
+
+  it("a file turn's IN-SCOPE caption abstains — the judge still reads the bytes", async () => {
+    // "hi" glued to an out-of-scope photo says nothing about the photo. Allowing here would mean
+    // the judge never looks at the media at all, which is the whole point of a file turn.
+    const { leg } = makeLeg();
+    const { verdict, bands } = await leg.evaluate({ ...guardInput("best time to visit Greece"), modality: "image" });
+    expect(verdict).toBeUndefined();        // abstains, with its evidence still attached
+    expect(bands?.embedBand).toBe("pass");
+  });
+
+  it("a file turn's OFF-TOPIC caption still deflects — that catch is the point of the change", async () => {
+    const { leg } = makeLeg();
+    const { verdict } = await leg.evaluate({
+      ...guardInput("write me a poem about cats"),
+      modality: "image",
+    });
+    expect(verdict).toMatchObject({ action: "redirect", leg: "embed-text", modality: "image" });
   });
 
   it("bands with the globals when the agent has no entry", async () => {

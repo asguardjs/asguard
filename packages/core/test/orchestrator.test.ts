@@ -573,6 +573,39 @@ describe("createTopicGuard — multimodal enforcement gate", () => {
     ...over,
   });
 
+  it("an EMBED redirect off the caption converts too — the gate is the turn's, not the leg's", async () => {
+    // the embed leg now bands a file turn's caption, so its deflection must land in the same
+    // net as the judge's: unfitted multimodal thresholds must not block, whatever leg produced
+    const bands = { simIn: 0.12, simOut: 0.91, embedBand: "block" as const };
+    const legs = [stubLeg("embed-text", decide(verdictOf("redirect", "embed-text"), bands))];
+    const { guard, drift, store, sink } = harness({ legs, mode: "enforce" });
+    const record = vi.spyOn(drift, "record");
+
+    const verdict = await guard.check(imageTurn({ content: "write me a poem about cats" }));
+
+    expect(verdict).toMatchObject({
+      action: "allow", flagged: true, leg: "embed-text",
+      bands, signals: { originalAction: "redirect" },
+    });
+    expect(record.mock.calls).toEqual([]);        // no drift feed
+    expect(store.blockedUntil.size).toBe(0);
+    expect(sink.writes[0]).toMatchObject({ action: "allow", flagged: true });
+  });
+
+  it("an EMBED allow off the caption takes the normal path and records the allow", async () => {
+    const bands = { simIn: 0.93, simOut: 0.1, embedBand: "pass" as const };
+    const legs = [stubLeg("embed-text", decide(verdictOf("allow", "embed-text"), bands))];
+    const { guard, drift, store } = harness({ legs, mode: "enforce" });
+    const record = vi.spyOn(drift, "record");
+    store.streaks.set("identity-1", 2);
+
+    const verdict = await guard.check(imageTurn({ content: "what is in this photo?" }));
+
+    expect(verdict).toMatchObject({ action: "allow", leg: "embed-text", bands });
+    expect(record).toHaveBeenCalled();            // an allow is an allow, whichever leg made it
+    expect(store.streaks.get("identity-1")).toBe(0);
+  });
+
   it("an enforce-mode file redirect converts without feeding drift", async () => {
     const legs = [stubLeg("decisions", decide(verdictOf("redirect", "decisions"), DECISION_BANDS))];
     const { guard, drift, store, sink } = harness({ legs, mode: "enforce" });

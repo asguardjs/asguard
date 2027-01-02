@@ -27,7 +27,7 @@ export type PgSinkInput = Verdict & { agent: string; identityKey: string } & {
 const VERDICT_COLUMNS = [
   "agent", "identity_key", "modality", "action", "leg", "flagged", "confidence",
   "sim_in", "sim_out", "embed_band", "decisions_p", "decisions_band", "v2_p", "v2_band",
-  "latency_ms", "reason", "original_action", "message_id", "lang", "session_id",
+  "latency_ms", "reason", "original_action", "failed_open", "message_id", "lang", "session_id",
 ] as const;
 
 const EMBEDDING_COLUMN = "embedding";
@@ -97,6 +97,7 @@ export function createPgVerdictSink(pool: Pool, opts: PgVerdictSinkOpts = {}): V
         Math.round(verdict.latencyMs), // integer column — a fractional latency rounds, never truncates
         verdict.reason ?? null,
         originalAction,
+        verdict.failedOpen ?? null,
         verdict.messageId ?? null,
         verdict.lang ?? null,
         verdict.sessionId ?? null,

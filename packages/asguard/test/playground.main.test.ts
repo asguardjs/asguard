@@ -104,7 +104,10 @@ const pgBundle = (closes: number[] = [], sink?: VerdictSink): PgStores => {
 
 const ledgerSummary: LedgerSummary = {
   total: 2, allowed: 1, deflected: 1, ambiguous: 0, byLeg: { "embed-text": 2 },
-};
+
+    failedOpen: 0,
+    byModality: {},
+  };
 
 const ledgerRow = (over: Partial<LedgerRow> = {}): LedgerRow => ({
   id: 7,

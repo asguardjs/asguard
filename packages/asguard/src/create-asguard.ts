@@ -562,6 +562,9 @@ export function createAsguardFromPorts(deps: {
     // every memory bundle carries one, and a consumer `stores:` partial that nils the field
     // leaves it undefined, which is core's pre-API cascade (no read, no cache, no overlay)
     thresholds: bundle.thresholdStore,
+    // the operator's fail-mode switch. Optional on the bundle, so a pre-existing stores object
+    // still satisfies the shape and the cascade simply fails open, as it always did
+    ...(bundle.failModeStore && { failModes: bundle.failModeStore }),
     config,
     logger,
   });

@@ -211,6 +211,66 @@ judge leg that never decides:
   converts — allow + `flagged` + `signals.originalAction`, even in enforce mode — and never
   feeds the drift streak, until you pass `multimodalEnforce: true`.
 
+## A file turn's caption goes through the embed leg
+
+A file turn is two signals in one payload: bytes only a multimodal judge can read, and text
+the embed leg is already good at. Both used to be gated on the turn's modality, so the text
+half escaped the leg built for it: `/file photo.jpg "write me a poem about cats"` never
+reached the cheap, calibrated path, and rode the judge alone.
+
+Now `supports()` admits any turn that carries a caption. Two rules keep that safe:
+
+- **An in-scope caption ABSTAINS on a file turn.** "hi" glued to an out-of-scope photo says
+  nothing about the photo; allowing there would mean the judge never looks at the bytes.
+- **An off-topic caption still deflects** — that catch is the point of the change.
+
+The media itself never passes embeddings and never could: the embed port takes a `string`.
+
+## Retrying a failing model port
+
+Both legs retry a failing port through **truncated exponential backoff with jitter** — the
+shape Google's client libraries use, an order of magnitude faster, because a chat turn
+cannot wait out a mail sync.
+
+| knob | default | meaning |
+|---|---|---|
+| `retryInitialDelayMs` | 50 | wait before the first retry |
+| `retryMultiplier` | 2 | growth per retry |
+| `retryMaxDelayMs` | 500 | cap on any single wait |
+| `retryJitter` | 0.5 | spread: half to one-and-a-half times. 0 disables |
+| `retryMaxAttempts` | 5 | hard bound on attempts. 1 disables retrying |
+| `retryTotalTimeoutMs` | 5000 | wall clock the whole loop may spend |
+
+The window wins over the attempt cap, and the last wait is cut to land on the deadline rather
+than skipped. **Jitter is not decoration**: without it every instance that failed together
+retries together, and the provider's 429 becomes a self-inflicted stampede.
+
+**The first retry is unconditional, whatever the window says.** An earlier cut skipped it when
+the port had timed out, on the grounds that the budget was spent. That was a bypass: a fast
+429 earned a second attempt while a *slow* failure earned none, so an attacker who could make
+the model hang got a guaranteed fail-open with zero retries.
+
+The adapters never retry. That is their documented contract in all four packages, and it is
+right: retry policy belongs to the caller.
+
+## Fail mode: what an outage costs the user
+
+Fail-open is the design constant and the default — a broken guard must never take chat down.
+But it is a decision, and some deployments would rather refuse a turn than let one through
+unexamined. `FailModeStore` mirrors `ModeStore`: `resolve` always answers (no row means
+`"open"`, never an error), `set` persists, `peek` reads raw. **Per agent, like mode.**
+
+- **Resolved lazily** — only when a leg actually fails, so the healthy path never pays a
+  settings read. Uncached, so a flip lands on the very next turn.
+- **The switch itself fails open.** An unreachable row reads `"open"`: a store that is down
+  must not be able to block chat, or the switch becomes a single point of blockage.
+- **A block is a real verdict.** It flows through mode semantics like any other, so shadow
+  converts it. `MODEL_UNAVAILABLE_REASON` keeps "blocked for cause" tellable from "blocked
+  for lack of a model".
+
+Every verdict produced this way carries `failedOpen: true`, which storage-pg persists as its
+own ledger column — so "how many turns went out unexamined" is a query, not a log-grep.
+
 ## Surface
 
 - `createTopicGuard(deps)` — the cascade: ordered legs, first decisive verdict wins, mode
@@ -219,6 +279,8 @@ judge leg that never decides:
 - `DecisionsLeg` — the L2b judge leg: calibrated bands, greeting carve-out, fail-open.
 - `bandOf` — the banding rule the decisions leg and its twin share: `p >= llmAllow` →
   `"allow"`, `p <= llmBlock` → `"redirect"`, else `"abstain"`.
+- `FailMode`, `FailModeStore` — the per-agent fail-mode switch; `MODEL_UNAVAILABLE_REASON` —
+  why a fail-closed turn was refused.
 - `JudgePairLeg`, `JudgePairLegDeps` — the verdict-less v2 twin: always abstains, bands
   `v2P`/`v2Band`, deterministic `samplingRate`, declared `modalities` (see
   [the judge-pair twin and file turns](#the-judge-pair-twin-and-file-turns)).

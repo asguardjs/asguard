@@ -142,7 +142,11 @@ const ACTION_SGR: Readonly<Record<Verdict["action"], readonly string[]>> = {
   block: [SGR.red],
 };
 
-export function formatVerdict(verdict: Verdict, latencyMs: number): string {
+export function formatVerdict(
+  verdict: Verdict,
+  latencyMs: number,
+  mode?: "shadow" | "enforce",
+): string {
   // the rules and the gutter recede, so the values are what the eye lands on
   const bar = paint("│ ", SGR.dim);
   const action = paint(verdict.action, ...(ACTION_SGR[verdict.action] ?? []));
@@ -153,12 +157,29 @@ export function formatVerdict(verdict: Verdict, latencyMs: number): string {
     `${bar}leg        ${paint(verdict.leg, SGR.cyan)}`,
     `${bar}confidence ${verdict.confidence?.toFixed(2) ?? "n/a"}   latency ${latencyMs}ms`,
   ];
-  if (verdict.bands?.embedBand) lines.push(`${bar}embed band ${verdict.bands.embedBand}  (simIn ${verdict.bands.simIn?.toFixed(2)}, simOut ${verdict.bands.simOut?.toFixed(2)})`);
-  if (verdict.bands?.decisionsP !== undefined) lines.push(`${bar}judge p    ${verdict.bands.decisionsP.toFixed(2)}`);
+  // WHAT each leg read, not just which leg won. The embed leg only ever sees text — on a
+  // file turn that is the CAPTION — and the judge reads the bytes. One verdict covers both
+  // signals, so without this an operator cannot tell whether the caption or the media drew the
+  // deflection. On a text turn they are the same input, so both say text.
+  const read = (label: string): string => `${bar}${label.padEnd(10)} `;
+  const embedRead = verdict.modality === "text" ? "text" : "caption";
+  const judgeRead = verdict.modality === "text" ? "text" : "media";
+  if (verdict.bands?.embedBand) {
+    lines.push(`${read(embedRead)}embed band ${verdict.bands.embedBand}  (simIn ${verdict.bands.simIn?.toFixed(2)}, simOut ${verdict.bands.simOut?.toFixed(2)})`);
+  }
+  if (verdict.bands?.decisionsP !== undefined) {
+    lines.push(`${read(judgeRead)}judge p    ${verdict.bands.decisionsP.toFixed(2)}`);
+  }
   // the v2 twin's pair — telemetry only (the twin never verdicts), which is why it renders
   // beside the deciding judge's line instead of replacing it
-  if (verdict.bands?.v2P !== undefined) lines.push(`${bar}pair p     ${verdict.bands.v2P.toFixed(2)}  (band ${verdict.bands.v2Band})`);
-  if (verdict.signals?.originalAction) lines.push(`${bar}would have ${verdict.signals.originalAction}  (shadow mode)`);
+  if (verdict.bands?.v2P !== undefined) lines.push(`${read(judgeRead)}pair p     ${verdict.bands.v2P.toFixed(2)}  (band ${verdict.bands.v2Band})`);
+  if (verdict.signals?.originalAction) {
+    // `originalAction` is set by BOTH shadow and the multimodal telemetry gate, so it cannot
+    // say which one converted this verdict — only the mode can. Naming shadow when the
+    // multimodal gate did it sends an operator hunting for a mode bug that is not there.
+    const gate = mode === "enforce" ? "multimodal telemetry gate" : "shadow mode";
+    lines.push(`${bar}would have ${verdict.signals.originalAction}  (${gate})`);
+  }
   if (verdict.reason) lines.push(`${bar}reason     ${verdict.reason}`);
   lines.push(paint(`└${"─".repeat(53)}`, SGR.dim));
   return lines.join("\n");
@@ -401,11 +422,34 @@ const NO_PERSISTENT_LEDGER =
  */
 export function renderLedgerSummary(summary: LedgerSummary): string[] {
   const legs = Object.keys(summary.byLeg).sort();
-  return [
+  const lines = [
     `  ledger: ${summary.total} verdict${summary.total === 1 ? "" : "s"} — allowed ${summary.allowed}, deflected ${summary.deflected}, ` +
       `ambiguous ${summary.ambiguous}`,
     `  by leg: ${legs.map((leg) => `${leg} ${summary.byLeg[leg]}`).join(", ") || "none"}`,
   ];
+  // Only when it happened: a zero here is good news and a line saying so is noise.
+  if (summary.failedOpen > 0) {
+    lines.push(
+      `  unexamined: ${summary.failedOpen} — the guard could not evaluate and failed open`,
+    );
+  }
+  // The band distribution per modality. This is the line that answers whether the embed
+  // thresholds — fitted on typed messages — are misbanding file-turn captions: a nonzero
+  // block count on a non-text modality is a false deflection waiting to be found.
+  const modalities = Object.keys(summary.byModality ?? {}).sort();
+  if (modalities.length > 0) {
+    lines.push(
+      `  by modality: ` +
+        modalities
+          .map((name) => {
+            const band = summary.byModality[name]!;
+            return `${name} ${band.total} (pass ${band.embedPass}, ambiguous ${band.embedAmbiguous}, ` +
+              `block ${band.embedBlock}${band.failedOpen > 0 ? `, unexamined ${band.failedOpen}` : ""})`;
+          })
+          .join(", "),
+    );
+  }
+  return lines;
 }
 
 /**
@@ -962,14 +1006,16 @@ export async function main(): Promise<void> {
       attachments: files.length === 0 ? undefined : files.map((file) => file.attachment),
     });
     state.verdicts.push(verdict);
-    console.log(formatVerdict(verdict, Date.now() - started));
+    console.log(formatVerdict(verdict, Date.now() - started, state.mode));
 
     const behavior = resolveAssistantBehavior(verdict, state.mode);
     if (behavior.kind === "scripted") {
       console.log(`\n🤖 ${behavior.line}\n`);
       return;
     }
-    console.log(behavior.flagged ? "\n🤖 answering anyway (shadow mode):\n" : "\n🤖 assistant:\n");
+    // `flagged` alone is not a shadow signal: an earned allow-with-a-signal carries it in
+    // enforce too. Only the mode says whether the guard actually stood down.
+    console.log(state.mode === "shadow" && behavior.flagged ? "\n🤖 answering anyway (shadow mode):\n" : "\n🤖 assistant:\n");
     try {
       const reply = await answerAsAssistant(text, files.map((file) => file.attachment));
       console.log(reply + "\n");

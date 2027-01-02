@@ -1,4 +1,4 @@
-// Schema-qualified storage: asguard's five tables live under a dedicated schema ("asguard" by
+// Schema-qualified storage: asguard's six tables live under a dedicated schema ("asguard" by
 // default), never in `public`. Gated cases provision into a THROWAWAY database (the "public
 // has none" assertion needs a clean slate); name-guard cases run un-gated on a poisoned pool.
 import { describe, expect, it } from "vitest";
@@ -17,16 +17,18 @@ import { runRetention } from "../src/retention";
 import { AsguardPgError } from "../src/error";
 import { describePg, withFreshDb } from "./pg-harness";
 
-/** The five tables asguard provisions, sorted — the complete inventory of a full provision. */
+/** The six tables asguard provisions, sorted — the complete inventory of a full provision. */
 const ALL_TABLES = [
   "asguard_agent_modes",
   "asguard_anchors",
   "asguard_drift",
+  "asguard_fail_modes",
   "asguard_thresholds",
   "asguard_verdicts",
 ];
 
-/** The always-provisioned inventory: everything but the ledger — the bands are not telemetry. */
+/** The always-provisioned inventory: everything but the ledger — the bands and the fail-mode
+ *  switch are not telemetry. */
 const ALWAYS_TABLES = ALL_TABLES.filter((name) => name !== "asguard_verdicts");
 
 /** Every asguard table living under `schema` — the schema-scoped inventory read. */
@@ -61,7 +63,7 @@ function anchorRow(cluster: string) {
 }
 
 describePg("schema-qualified storage", () => {
-  it("the default schema is asguard — the five tables land there and public keeps none", async () => {
+  it("the default schema is asguard — the six tables land there and public keeps none", async () => {
     await withFreshDb("asguard_schema_default", async (pool) => {
       const status = await provisionStores(pool);
       expect(status).toEqual({ ok: true });

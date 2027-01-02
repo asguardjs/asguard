@@ -156,11 +156,12 @@ describePg("ledger read surface", () => {
 
     const summary = await ledgerStats({ pool });
 
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       total: 3,
       allowed: 2,
       deflected: 1,
       ambiguous: 1,
+      failedOpen: 0, // none of these fixtures failed open — the count is a real zero, not a default
       byLeg: { "embed-text": 1, orchestrator: 2 },
     });
   });
@@ -190,11 +191,12 @@ describePg("ledger read surface", () => {
 
     const summary = await ledgerStats({ pool });
 
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       total: 4,
       allowed: 1,
       deflected: 3, // redirect literal + block literal + the would-have-block
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: { decisions: 1, drift: 1, orchestrator: 2 },
     });
   });
@@ -204,21 +206,23 @@ describePg("ledger read surface", () => {
 
     const summary = await ledgerStats({ pool });
 
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       total: 1,
       allowed: 1,
       deflected: 0,
       ambiguous: 1, // the band bucket, NOT a third exclusive pile
+      failedOpen: 0,
       byLeg: { "embed-text": 1 },
     });
   });
 
   it("an empty ledger reads as zeros with an empty byLeg — and the feed is empty", async () => {
-    expect(await ledgerStats({ pool })).toEqual({
+    expect(await ledgerStats({ pool })).toMatchObject({
       total: 0,
       allowed: 0,
       deflected: 0,
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: {},
     });
     expect(await recentVerdicts({ pool })).toEqual([]);
@@ -662,11 +666,12 @@ describePg("ledger read surface", () => {
     await seed(pool, { agent: "ledger-read/custom-2", leg: "decisions" }, CUSTOM_SCHEMA);
 
     const summary = await ledgerStats({ pool }, { schema: CUSTOM_SCHEMA });
-    expect(summary).toEqual({
+    expect(summary).toMatchObject({
       total: 2,
       allowed: 2,
       deflected: 0,
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: { "embed-text": 1, decisions: 1 },
     });
     expect((await recentVerdicts({ pool }, { schema: CUSTOM_SCHEMA })).map((r) => r.agent)).toEqual([
@@ -715,11 +720,12 @@ describePg("ledger read surface", () => {
     await seed(pool, { agent: "ledger-read/inlet" });
 
     // The dual inlet is the factory's contract: a caller with only a URL never builds a Pool.
-    expect(await ledgerStats({ connectionString: PG_URL as string })).toEqual({
+    expect(await ledgerStats({ connectionString: PG_URL as string })).toMatchObject({
       total: 1,
       allowed: 1,
       deflected: 0,
       ambiguous: 0,
+      failedOpen: 0,
       byLeg: { "embed-text": 1 },
     });
     expect(await recentVerdicts({ connectionString: PG_URL as string })).toHaveLength(1);
@@ -865,3 +871,27 @@ describe("ledger read argument validation", () => {
     }
   });
 });
+
+// describePg, not a bare describe: without ASGUARD_PG_TEST_URL this must SKIP with the rest of
+// the file rather than try to reach a database that was never promised
+describePg("ledger read surface — the band distribution per modality", () => {
+  it("counts embed_band and failed_open per modality, so caption drift is answerable", async () => {
+    const pool = new Pool({ connectionString: PG_URL as string, statement_timeout: 5000 });
+    try {
+      await pool.query(`TRUNCATE "asguard".asguard_verdicts`);
+      // a text turn that banded pass, a file turn that banded block, and one that failed open.
+      // The band rides in `bands`, which is where the sink reads it from.
+      await seed(pool, { modality: "text", bands: { embedBand: "pass" } });
+      await seed(pool, { modality: "image", bands: { embedBand: "block" } });
+      await seed(pool, { leg: "decisions", modality: "image", failedOpen: true });
+
+      const summary = await ledgerStats({ pool });
+
+      expect(summary.byModality.text).toEqual({ total: 1, embedPass: 1, embedAmbiguous: 0, embedBlock: 0, failedOpen: 0 });
+      expect(summary.byModality.image).toEqual({ total: 2, embedPass: 0, embedAmbiguous: 0, embedBlock: 1, failedOpen: 1 });
+    } finally {
+      await pool.end();
+    }
+  });
+});
+

@@ -1190,6 +1190,9 @@ describe("renderLedgerSummary — the /ledger render, pure", () => {
   const summary: LedgerSummary = {
     total: 12, allowed: 7, deflected: 5, ambiguous: 2,
     byLeg: { "embed-text": 4, decisions: 3, orchestrator: 5 },
+  
+    failedOpen: 0,
+    byModality: {},
   };
 
   it("renders the four buckets and the per-leg split as plain aligned lines", () => {
@@ -1206,27 +1209,27 @@ describe("renderLedgerSummary — the /ledger render, pure", () => {
   });
 
   it("an empty ledger reads all zeros with no legs — a real answer, never a crash", () => {
-    const out = renderLedgerSummary({ total: 0, allowed: 0, deflected: 0, ambiguous: 0, byLeg: {} }).join("\n");
+    const out = renderLedgerSummary({ total: 0, allowed: 0, deflected: 0, ambiguous: 0, byLeg: {}, failedOpen: 0, byModality: {} }).join("\n");
     expect(out).toContain("0 verdicts");
     expect(out).toContain("none");
     expect(out).not.toContain("undefined");
   });
 
   it("a one-verdict ledger reads singular — '1 verdict', never '1 verdicts'", () => {
-    const lines = renderLedgerSummary({ total: 1, allowed: 1, deflected: 0, ambiguous: 0, byLeg: { "embed-text": 1 } });
+    const lines = renderLedgerSummary({ total: 1, allowed: 1, deflected: 0, ambiguous: 0, byLeg: { "embed-text": 1 }, failedOpen: 0, byModality: {} });
     expect(lines[0]).toContain("1 verdict —");
     expect(lines[0]).not.toContain("1 verdicts");
   });
 
   it("legs are sorted by name so the line is stable regardless of row order", () => {
-    const lines = renderLedgerSummary({ ...summary, byLeg: { orchestrator: 5, "embed-text": 4, decisions: 3 } });
+    const lines = renderLedgerSummary({ ...summary, byLeg: { orchestrator: 5, "embed-text": 4, decisions: 3 }, failedOpen: 0, byModality: {} });
     const legLine = lines.find((l) => l.includes("embed-text")) as string;
     expect(legLine.indexOf("decisions")).toBeLessThan(legLine.indexOf("embed-text"));
     expect(legLine.indexOf("embed-text")).toBeLessThan(legLine.indexOf("orchestrator"));
   });
 
   it("a fully-shadow ledger reads deflected for its rewritten rows — the view is the effective action", () => {
-    const lines = renderLedgerSummary({ total: 4, allowed: 0, deflected: 4, ambiguous: 1, byLeg: { "embed-text": 4 } });
+    const lines = renderLedgerSummary({ total: 4, allowed: 0, deflected: 4, ambiguous: 1, byLeg: { "embed-text": 4 }, failedOpen: 0, byModality: {} });
     expect(lines.join("\n")).toContain("deflected 4");
   });
 });
@@ -1292,7 +1295,7 @@ describe("the /ledger + /verdicts handlers", () => {
   // double and the REPL passes nothing, so the default is the real storage-pg read.
   const pgDeps: PgDeps = { connectionString: "postgres://u:p@localhost:5432/demo" };
   const wiredState = (): SessionState => ({ ...sessionState(pgBundle()), pgDeps });
-  const summary: LedgerSummary = { total: 2, allowed: 1, deflected: 1, ambiguous: 0, byLeg: { "embed-text": 2 } };
+  const summary: LedgerSummary = { total: 2, allowed: 1, deflected: 1, ambiguous: 0, byLeg: { "embed-text": 2 }, failedOpen: 0, byModality: {} };
 
   it("/ledger, pg wired: reads through the session's pgDeps and schema, prints the buckets", async () => {
     const read = vi.fn(async () => summary);
@@ -1543,5 +1546,94 @@ describe("the verdict box in colour — semantic, not decorative", () => {
   it("with colour off there is not a single escape in the box", () => {
     setStyleEnabled(false);
     expect(formatVerdict(verdictFixture, 42)).not.toContain("\x1b[");
+  });
+});
+
+describe("renderLedgerSummary — the two measurements", () => {
+  const base = {
+    total: 12, allowed: 9, deflected: 3, ambiguous: 2,
+    byLeg: { "embed-text": 5, decisions: 7 },
+    failedOpen: 0,
+    byModality: {},
+  };
+
+  it("an all-clear ledger prints neither line — a zero unexamined is good news, not a headline", () => {
+    expect(renderLedgerSummary(base)).toHaveLength(2);
+  });
+
+  it("a nonzero unexamined count prints, and so does the per-modality band split", () => {
+    const lines = renderLedgerSummary({
+      ...base,
+      failedOpen: 3,
+      byModality: {
+        image: { total: 5, embedPass: 3, embedAmbiguous: 1, embedBlock: 1, failedOpen: 2 },
+        text: { total: 7, embedPass: 6, embedAmbiguous: 1, embedBlock: 0, failedOpen: 1 },
+      },
+    });
+    expect(lines[2]).toContain("unexamined: 3");
+    expect(lines[3]).toContain("by modality:");
+    // each modality carries its own bands, and its own unexamined count when it has one
+    expect(lines[3]).toContain("image 5 (pass 3, ambiguous 1, block 1, unexamined 2)");
+    expect(lines[3]).toContain("text 7 (pass 6, ambiguous 1, block 0, unexamined 1)");
+  });
+
+  it("a modality split with no unexamined rows still prints the bands", () => {
+    const lines = renderLedgerSummary({
+      ...base,
+      byModality: { text: { total: 7, embedPass: 7, embedAmbiguous: 0, embedBlock: 0, failedOpen: 0 } },
+    });
+    expect(lines[2]).toContain("by modality:");
+    expect(lines[2]).toContain("text 7 (pass 7, ambiguous 0, block 0)");
+  });
+});
+
+describe("a converted verdict names the gate that converted it", () => {
+  const converted: Verdict = {
+    action: "allow", confidence: 0.95, leg: "decisions", modality: "image",
+    latencyMs: 12, flagged: true,
+    signals: { originalAction: "redirect" },
+  };
+
+  it("in SHADOW the box says shadow mode — that gate really did convert it", () => {
+    expect(formatVerdict(converted, 12, "shadow")).toContain("(shadow mode)");
+  });
+
+  it("in ENFORCE the box names the multimodal telemetry gate instead — shadow never ran", () => {
+    const box = formatVerdict(converted, 12, "enforce");
+    expect(box).not.toContain("shadow mode");
+    expect(box).toContain("multimodal telemetry gate");
+  });
+
+  it("with no mode given the old wording stands — a library caller keeps its output", () => {
+    expect(formatVerdict(converted, 12)).toContain("(shadow mode)");
+  });
+});
+
+describe("the verdict box names WHAT each leg read", () => {
+  const bands = {
+    simIn: 0.71, simOut: 0.62, embedBand: "ambiguous" as const,
+    decisionsP: 0.05, decisionsBand: "redirect" as const,
+  };
+
+  it("on a file turn the caption and the media are labelled apart", () => {
+    const box = formatVerdict(
+      { action: "allow", confidence: 0.95, leg: "decisions", modality: "image", latencyMs: 12, flagged: true, bands },
+      12,
+      "enforce",
+    );
+    expect(box).toContain("caption    embed band ambiguous");
+    expect(box).toContain("media      judge p");
+  });
+
+  it("on a text turn both legs read the same thing, so both say text", () => {
+    const box = formatVerdict(
+      { action: "allow", confidence: 0.95, leg: "decisions", modality: "text", latencyMs: 12, flagged: false, bands },
+      12,
+      "enforce",
+    );
+    expect(box).toContain("text       embed band ambiguous");
+    expect(box).toContain("text       judge p");
+    expect(box).not.toContain("caption");
+    expect(box).not.toContain("media");
   });
 });

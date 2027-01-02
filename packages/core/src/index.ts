@@ -24,7 +24,7 @@ export {
   type AnchorRow, type Attachment, type AnchorStore, type BandFields, type DecisionAnswer,
   type DecisionBand, type DecisionPort, type DriftRow, type DriftStore, type EmbedBand,
   type EmbeddingPort, type GuardInput, type GuardLeg, type GuardLegContext, type GuardMode,
-  type LegResult, type LoggerPort, type Modality, type ModeStore,
+  type FailMode, type FailModeStore, type LegResult, type LoggerPort, type Modality, type ModeStore,
   type StoredBands, type ThresholdOverrides, type ThresholdStore, type TopicGuardConfig,
   type Verdict, type VerdictAction, type VerdictSink,
 } from "./types";
